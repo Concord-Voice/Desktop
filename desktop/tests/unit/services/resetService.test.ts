@@ -310,6 +310,32 @@ describe('resetService', () => {
   });
 
   describe('gracefulReset', () => {
+    it('gracefulReset ends the call in the voice store, so App no longer counts it as in voice', () => {
+      const voice = useVoiceStore.getState();
+      voice.setActiveChannel('voice-1', 'Lounge', 'srv-1');
+      voice.setConnectionState('connected');
+      voice.addParticipant({
+        userId: 'u2',
+        username: 'other',
+        isMuted: false,
+        isDeafened: false,
+        serverMuted: false,
+        serverDeafened: false,
+        isVideoOn: false,
+        isScreenSharing: false,
+        isSpeaking: false,
+      });
+      expect(useVoiceStore.getState().activeChannelId).toBe('voice-1');
+      expect(Object.keys(useVoiceStore.getState().participants)).toEqual(['u2']);
+
+      gracefulReset();
+
+      const after = useVoiceStore.getState();
+      expect(after.activeChannelId).toBeNull();
+      expect(['connected', 'reconnecting']).not.toContain(after.connectionState);
+      expect(after.participants).toEqual({});
+    });
+
     it('gracefulReset clears the preserved media-policy interrupt so it cannot leak into the next account (#2153)', () => {
       useVoiceStore.getState().setMediaPolicyInterrupt({ reason: 'evicted', rejoinAt: 1_900_000 });
       gracefulReset();

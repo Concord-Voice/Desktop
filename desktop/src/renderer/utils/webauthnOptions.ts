@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { base64urlToBuffer } from './crypto/base64url';
+import { getCredential, refusalElapsedMs } from './webauthnCeremony';
 
 // The server's `webauthn_options` for an MFA challenge. Sign-in, session
 // refresh and SSO all send the same shape, so every screen that offers a
@@ -43,11 +44,135 @@ const WebAuthnServerOptionsSchema = z.union([
   z.object({ publicKey: WebAuthnRequestSchema }).transform(({ publicKey }) => publicKey),
 ]);
 
+const MAX_CREDENTIAL_DESCRIPTORS = 64;
+
+const WebAuthnCredentialDescriptorSchema = z.object({
+  type: z.literal('public-key'),
+  id: z.string().min(1).max(1366),
+  transports: z.array(AuthenticatorTransportSchema).max(6).optional(),
+});
+
+const WebAuthnCreationRequestSchema = z.object({
+  challenge: z.string().min(1).max(1024),
+  timeout: z.number().nonnegative().optional(),
+  rp: z.object({
+    id: z.string().min(1).max(253),
+    name: z.string().min(1).max(256),
+  }),
+  user: z.object({
+    id: z.string().min(1).max(1024),
+    name: z.string().min(1).max(256),
+    displayName: z.string().min(1).max(256),
+  }),
+  pubKeyCredParams: z
+    .array(
+      z.object({
+        type: z.literal('public-key'),
+        alg: z.number().int(),
+      })
+    )
+    .min(1)
+    .max(16),
+  excludeCredentials: z
+    .array(WebAuthnCredentialDescriptorSchema)
+    .max(MAX_CREDENTIAL_DESCRIPTORS)
+    .optional(),
+  authenticatorSelection: z
+    .object({
+      authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
+      residentKey: z.enum(['discouraged', 'preferred', 'required']).optional(),
+      requireResidentKey: z.boolean().optional(),
+      userVerification: z.enum(['discouraged', 'preferred', 'required']).optional(),
+    })
+    .optional(),
+  attestation: z.enum(['none', 'indirect', 'direct', 'enterprise']).optional(),
+});
+
+const WebAuthnCreationServerOptionsSchema = z.union([
+  WebAuthnCreationRequestSchema,
+  z.object({ publicKey: WebAuthnCreationRequestSchema }).transform(({ publicKey }) => publicKey),
+]);
+
+/** Parse and RP-bind server WebAuthn creation options, stripping extensions and unknown keys. */
+export function parseCreationOptions(
+  serverOptions: unknown,
+  apiBase: string
+): PublicKeyCredentialCreationOptions {
+  const parsed = WebAuthnCreationServerOptionsSchema.safeParse(serverOptions);
+  if (!parsed.success) throw new Error('Server returned invalid WebAuthn options.');
+  const pk = parsed.data;
+  if (!rpIdBelongsTo(pk.rp.id, apiBase)) {
+    throw new Error('Server returned WebAuthn options for another server.');
+  }
+  const opts: PublicKeyCredentialCreationOptions = {
+    challenge: base64urlToBuffer(pk.challenge),
+    rp: { id: pk.rp.id, name: pk.rp.name },
+    user: {
+      id: base64urlToBuffer(pk.user.id),
+      name: pk.user.name,
+      displayName: pk.user.displayName,
+    },
+    pubKeyCredParams: pk.pubKeyCredParams.map(({ type, alg }) => ({ type, alg })),
+  };
+  if (pk.timeout !== undefined) opts.timeout = pk.timeout;
+  if (pk.excludeCredentials) {
+    opts.excludeCredentials = pk.excludeCredentials.map((cred) => ({
+      type: cred.type,
+      id: base64urlToBuffer(cred.id),
+      transports: cred.transports?.map((transport) => transport as AuthenticatorTransport),
+    }));
+  }
+  if (pk.authenticatorSelection) {
+    opts.authenticatorSelection = { ...pk.authenticatorSelection };
+  }
+  if (pk.attestation) {
+    opts.attestation = pk.attestation;
+  }
+  return opts;
+}
+
+/** Validate and strip already-decoded creation options before invoking `navigator.credentials.create`. */
+export function sanitizeCreationOptions(
+  options: PublicKeyCredentialCreationOptions,
+  apiBase: string
+): PublicKeyCredentialCreationOptions {
+  if (typeof options.rp?.id !== 'string' || !rpIdBelongsTo(options.rp.id, apiBase)) {
+    throw new Error('Server returned WebAuthn options for another server.');
+  }
+  if (
+    options.excludeCredentials &&
+    options.excludeCredentials.length > MAX_CREDENTIAL_DESCRIPTORS
+  ) {
+    throw new Error('Server returned invalid WebAuthn options.');
+  }
+  const safe: PublicKeyCredentialCreationOptions = {
+    challenge: options.challenge,
+    rp: { id: options.rp.id, name: options.rp.name },
+    user: options.user,
+    pubKeyCredParams: options.pubKeyCredParams,
+  };
+  if (options.timeout !== undefined) safe.timeout = options.timeout;
+  if (options.excludeCredentials) safe.excludeCredentials = options.excludeCredentials;
+  if (options.authenticatorSelection) safe.authenticatorSelection = options.authenticatorSelection;
+  if (options.attestation) safe.attestation = options.attestation;
+  return safe;
+}
+
 // The one known deployment whose relying party is not its API host: the
 // official service, API `api.concordvoice.chat` (main's PRODUCTION_API_BASE)
 // with rpId `concordvoice.chat`. A self-hosted server with that layout offers
 // no security key until a server can prove such a mapping.
 const OFFICIAL_RP_IDS = new Map([['api.concordvoice.chat', 'concordvoice.chat']]);
+
+/** Whether `apiBase` is the official service. */
+export function isOfficialService(apiBase: string): boolean {
+  try {
+    const { protocol, host } = new URL(apiBase);
+    return protocol === 'https:' && OFFICIAL_RP_IDS.has(host);
+  } catch {
+    return false;
+  }
+}
 
 /** Whether `rpId` is the relying party of `apiBase`: its host, or the official mapping. */
 export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
@@ -57,8 +182,8 @@ export function rpIdBelongsTo(rpId: string, apiBase: string): boolean {
   } catch {
     return false;
   }
-  const id = rpId.toLowerCase();
-  return id === host || OFFICIAL_RP_IDS.get(host) === id;
+  // Exact, as in main (ipc/webauthn.ts): Chromium treats another spelling as another party.
+  return rpId === host || OFFICIAL_RP_IDS.get(host) === rpId;
 }
 
 /** `apiBase` is the server the assertion will be sent to. */
@@ -150,7 +275,7 @@ function mayReachTouchId(cred: PublicKeyCredentialDescriptor): boolean {
 }
 
 /**
- * `navigator.credentials.get` for every assertion ceremony. With Touch ID
+ * Runs every assertion ceremony. With Touch ID
  * enabled (`platformAuthenticator.ts`), Electron dispatches to it at once, and
  * when it holds no matching credential it fails the whole request within
  * milliseconds, before a security key can even blink. A refusal that fast is
@@ -168,12 +293,12 @@ export async function getAssertion(
 ): Promise<Credential | null> {
   const started = Date.now();
   try {
-    return await navigator.credentials.get({ publicKey, signal });
+    return await getCredential(publicKey, signal);
   } catch (err) {
     const fastRefusal =
       err instanceof DOMException &&
       err.name === 'NotAllowedError' &&
-      Date.now() - started < TOUCH_ID_MISS_MS;
+      refusalElapsedMs(err, Date.now() - started) < TOUCH_ID_MISS_MS;
     const creds = publicKey.allowCredentials ?? [];
     if (!fastRefusal || !creds.some(mayReachTouchId)) throw err;
     const roaming = creds
@@ -183,9 +308,6 @@ export async function getAssertion(
         return { ...cred, transports: kept.length > 0 ? kept : ROAMING_TRANSPORTS };
       });
     if (roaming.length === 0) throw err;
-    return navigator.credentials.get({
-      publicKey: { ...publicKey, allowCredentials: roaming },
-      signal,
-    });
+    return getCredential({ ...publicKey, allowCredentials: roaming }, signal);
   }
 }

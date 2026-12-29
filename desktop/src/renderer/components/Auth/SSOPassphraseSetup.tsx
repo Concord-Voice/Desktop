@@ -40,6 +40,8 @@ import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import type { CredentialOwner } from '../../../main/ipcContract';
+import { useLegalUrls } from '../../stores/ui/clientConfigStore';
+import SafeLink from '../Markdown/SafeLink';
 import './SSOPassphraseSetup.css';
 
 interface CompleteRegistrationErrorBody {
@@ -139,9 +141,13 @@ const SSOPassphraseSetup: React.FC = () => {
   const [username, setUsername] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tokenExpired, setTokenExpired] = useState(false);
+  const { termsUrl, privacyPolicyUrl } = useLegalUrls();
 
   // Defensive: only render in the register_required phase. Routing into this
   // component happens in AuthFlow (Task 21); a wrong-state render would imply
@@ -158,7 +164,13 @@ const SSOPassphraseSetup: React.FC = () => {
   const passphraseStrong = passphrase.length >= 12;
   const matches = passphrase === confirm && passphrase.length > 0;
   const usernameValid = username.length >= 3;
-  const valid = passphraseStrong && matches && usernameValid;
+  const valid =
+    passphraseStrong &&
+    matches &&
+    usernameValid &&
+    ageConfirmed &&
+    termsAccepted &&
+    privacyAccepted;
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -297,6 +309,7 @@ const SSOPassphraseSetup: React.FC = () => {
         runtimeServerSelectionIsCurrent(requestSelection) &&
         useAuthStore.getState().authGeneration === admittedGeneration
       ) {
+        useAuthStore.getState().setSignupMfaPromptPending?.(true);
         setSSOState({ phase: 'idle' });
       } else {
         await cleanupIssuedSession();
@@ -321,6 +334,8 @@ const SSOPassphraseSetup: React.FC = () => {
           wrappedPrivateKey: keys.wrappedPrivateKey,
           keyDerivationSalt: keys.keyDerivationSalt,
           publicKey: publicKeyBase64,
+          termsAccepted,
+          privacyAccepted,
         },
         requestSelection
       );
@@ -422,6 +437,40 @@ const SSOPassphraseSetup: React.FC = () => {
           {confirm.length > 0 && !matches && (
             <span className="sso-passphrase-setup__field-error">Passphrases do not match</span>
           )}
+        </div>
+
+        <div className="sso-passphrase-setup__field">
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={ageConfirmed}
+              onChange={(ev) => setAgeConfirmed(ev.target.checked)}
+              disabled={submitting}
+            />
+            <span className="checkbox-title">I confirm I am at least 16 years old</span>
+          </label>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={termsAccepted}
+              onChange={(ev) => setTermsAccepted(ev.target.checked)}
+              disabled={submitting}
+            />
+            <span className="checkbox-title">
+              I accept the <SafeLink href={termsUrl}>Terms of Service</SafeLink>
+            </span>
+          </label>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={privacyAccepted}
+              onChange={(ev) => setPrivacyAccepted(ev.target.checked)}
+              disabled={submitting}
+            />
+            <span className="checkbox-title">
+              I accept the <SafeLink href={privacyPolicyUrl}>Privacy Policy</SafeLink>
+            </span>
+          </label>
         </div>
 
         {error && (

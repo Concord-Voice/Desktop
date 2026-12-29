@@ -89,7 +89,7 @@ export function __resetSelfHealState(): void {
 function getPrimaryWebContents(): Electron.WebContents | null {
   // #86: the remote SPA runs only in the saas connection's view. The shell is a
   // BaseWindow whose views are not BrowserWindows, so a BrowserWindow.getAllWindows()
-  // scan would find the splash or a PiP instead and reload THAT to bundled.
+  // scan would find the splash or a call pop-out instead and reload THAT to bundled.
   const saas = liveConnections().find((record) => record.serviceId === SAAS_SERVICE_ID);
   if (!saas || saas.webContents.isDestroyed()) return null;
   return saas.webContents;
@@ -105,11 +105,8 @@ function getPrimaryWebContents(): Electron.WebContents | null {
  * sequence of preceding log lines, not inside this helper's message.
  */
 async function loadBundledFallback(wc: Electron.WebContents): Promise<void> {
-  // Clear SPA state so PiP and origin-only consumers see a consistent
-  // "not in remote-SPA mode" signal once the renderer has fallen back to
-  // bundled. Without this, a stale `remoteSpaUrl` from an earlier
-  // successful remote load would cause PiP to keep loading the (broken)
-  // remote SPA after the main window already swapped to bundled.
+  // Clear SPA state so its consumers see a consistent "not in remote-SPA mode"
+  // signal once the renderer has fallen back to bundled.
   setRemoteSpaState(null);
   // #830 review: in dev mode the app:// scheme is unregistered (the
   // registration in main.ts is gated on app.isPackaged). Self-heal SHOULDN'T
@@ -140,8 +137,6 @@ async function attemptRemoteLoad(wc: Electron.WebContents, url: string): Promise
     await wc.loadURL(url, SPA_NO_CACHE_LOAD_OPTIONS);
     // Refresh SPA state — recovery may have landed on a different SHA than
     // the original load (e.g., if a deploy ran between failure and retry).
-    // PiP needs the current full URL to reach the same nginx route the
-    // main window is now serving.
     setRemoteSpaState(url);
     return true;
   } catch (err) {
@@ -220,7 +215,7 @@ async function performRecovery(wc: Electron.WebContents | null): Promise<SelfHea
 }
 
 export function attemptSelfHeal(req: SelfHealRequest): Promise<SelfHealOutcome> {
-  // #86 RT3: a failure seen in another connection's view (or a PiP) is not evidence
+  // #86 RT3: a failure seen in another connection's view (or a pop-out) is not evidence
   // that the saas view's SPA is broken, and must not reload it or drop it to bundled.
   // Checked before the in-flight join, so a refused request neither starts a recovery
   // nor takes the slot a genuine trigger would then collapse into. With no saas view

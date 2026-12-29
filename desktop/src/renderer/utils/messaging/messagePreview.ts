@@ -19,6 +19,10 @@ interface MessagePreviewOptions {
 
 function genericCallLabel(payload: CallEventPayload): string {
   switch (payload.status) {
+    case 'started':
+      return 'Voice call started';
+    case 'answered':
+      return 'Voice call answered';
     case 'completed':
       return 'Voice call';
     case 'missed':
@@ -38,7 +42,11 @@ export function formatCallEventPreview(payload: CallEventPayload, currentUserId?
   const callerUserId = payload.caller_user_id;
   if (!callerUserId || !currentUserId) return genericCallLabel(payload);
 
-  if (payload.status === 'completed') {
+  if (payload.status === 'started') {
+    return callerUserId === currentUserId ? 'Outbound call started' : 'Inbound call started';
+  }
+
+  if (payload.status === 'answered' || payload.status === 'completed') {
     if (callerUserId === currentUserId) return 'Outbound call answered';
     return 'Inbound call answered';
   }

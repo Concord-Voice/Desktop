@@ -10,6 +10,8 @@ import {
 import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { isValidUUID } from '../../utils/runtime/uuid';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -71,6 +73,8 @@ function purgeMissingServerState(
   const fetchedServerIds = new Set(fetchedServers.map((server) => server.id));
   for (const server of currentServers) {
     if (fetchedServerIds.has(server.id)) continue;
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${server.id}`);
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${server.id}`);
     useChannelStore.getState().removeServerChannels(server.id);
     useVoiceStore.getState().pruneServerVoiceState(server.id);
     useUnreadStore.getState().clearServerUnread(server.id);
@@ -262,6 +266,8 @@ const serverStore = create<ServerState>()(
 
         removeServer: (serverId: string) => {
           for (const journal of serverFetchJournals) journal.removedIds.add(serverId);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${serverId}`);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${serverId}`);
           const { activeServerId } = get();
           useChannelStore.getState().removeServerChannels(serverId);
           useVoiceStore.getState().pruneServerVoiceState(serverId);
@@ -291,6 +297,14 @@ const serverStore = create<ServerState>()(
       {
         name: 'concord-servers',
         partialize: (state) => ({ activeServerId: state.activeServerId }),
+        merge: (persistedState, currentState) => {
+          const persisted = (persistedState ?? {}) as Partial<ServerState>;
+          const activeServerId =
+            typeof persisted.activeServerId === 'string' && isValidUUID(persisted.activeServerId)
+              ? persisted.activeServerId
+              : null;
+          return { ...currentState, activeServerId };
+        },
       }
     ),
     { name: 'ServerStore' }

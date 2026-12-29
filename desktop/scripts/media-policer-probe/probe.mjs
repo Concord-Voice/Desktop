@@ -83,9 +83,7 @@ function launch(opts) {
 // ── CDP ────────────────────────────────────────────────────────────────────
 async function connect(port) {
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const page = targets.find(
-    (t) => t.type === 'page' && t.url.startsWith(DEV_ORIGIN) && !t.url.includes('#/pip/')
-  );
+  const page = targets.find((t) => t.type === 'page' && t.url.startsWith(DEV_ORIGIN));
   if (!page) throw new Error(`no ${DEV_ORIGIN} page on CDP port ${port}`);
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {

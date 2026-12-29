@@ -630,4 +630,16 @@ describe('AddFriendModal initialCode (#945)', () => {
       expect(screen.getByRole('status')).toHaveTextContent('You are now friends with alice!');
     });
   });
+
+  it('rejects non-alphanumeric 8-character codes without calling preview or invite APIs', async () => {
+    const mockPreview = vi.fn();
+    useFriendStore.setState({ previewFriendCode: mockPreview });
+    render(<AddFriendModal isOpen={true} onClose={mockOnClose} initialCode="bad/code" />);
+
+    await vi.waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid code');
+    });
+    expect(mockPreview).not.toHaveBeenCalled();
+    expect(mockApiFetch).not.toHaveBeenCalled();
+  });
 });

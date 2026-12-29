@@ -133,9 +133,59 @@ run_refresh bump
 [ "$RC" -eq 0 ] && [ "$OUTPUTS" = "has_changes=true" ] \
   && ok "a lockfile-only change reports has_changes=true" \
   || bad "a lockfile-only change should pass with has_changes=true" "rc=$RC outputs=$OUTPUTS"$'\n'"$OUT"
-[ "$(cat "$WORK/npm.log")" = "$REPO/desktop|update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund|ignore=true|age=7" ] \
+[ "$(cat "$WORK/npm.log")" = "$REPO/desktop|update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- dep|ignore=true|age=7" ] \
   && ok "npm update runs once, in desktop/, lockfile-only, scripts off, 7-day window" \
   || bad "npm update was not run as required in desktop/" "$(cat "$WORK/npm.log")"
+
+# glob and minimatch must never be named: a bare update swaps the file: compat
+# adapters for registry copies. Nested paths and scoped names still count.
+run_refresh none 1 "node_modules/glob:1.0.0 node_modules/@x/y:1.0.0 node_modules/@x/y/node_modules/minimatch:11.0.13 node_modules/glob-parent:6.0.2"
+[ "$(cut -d'|' -f2 "$WORK/npm.log")" = "update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- @x/y dep glob-parent" ] \
+  && ok "npm update names every locked package except glob and minimatch" \
+  || bad "npm update must name every package but glob and minimatch" "$(cat "$WORK/npm.log")"
+
+# A name locked at two paths is passed once.
+run_refresh none 1 "node_modules/a/node_modules/dep:0.9.0"
+[ "$(cut -d'|' -f2 "$WORK/npm.log")" = "update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- dep" ] \
+  && ok "a package locked at two paths is named once" \
+  || bad "a package locked at two paths must be named once" "$(cat "$WORK/npm.log")"
+
+# A lockfile key is data from main. A node_modules/ key whose name is not a
+# plain package name (an option such as --registry, a newline that would split
+# it into two names) stops the run before npm sees it, and so does an entry jq
+# cannot read, which would otherwise empty the list into a bare npm update.
+# A key outside node_modules/ names no package and never reaches npm.
+crafted_run() { # $1 = jq program over the lockfile, [$2 = key, as $k]; sets OUT, RC
+  REPO=$(make_repo)
+  ( cd "$REPO/desktop" && jq -c --arg k "${2:-}" "$1" package-lock.json > l && mv l package-lock.json && git commit -qam crafted )
+  : > "$WORK/npm.log"; : > "$WORK/gh_output"
+  OUT=$(cd "$REPO" && PATH="$WORK/bin:$PATH" NPM_STUB_MODE=bump NPM_STUB_LOG="$WORK/npm.log" \
+        GITHUB_OUTPUT="$WORK/gh_output" npm_config_ignore_scripts=true npm_config_min_release_age=7 \
+        bash "$WORK/refresh.sh" 2>&1); RC=$?
+}
+for key in 'node_modules/--registry=https://registry.invalid/' 'node_modules/--dry-run' $'node_modules/zz\nglob'; do
+  crafted_run '.packages[$k] = {version: "1.0.0"}' "$key"
+  [ "$RC" -ne 0 ] && [ ! -s "$WORK/npm.log" ] && [ ! -s "$WORK/gh_output" ] && grep -q 'is not an npm package path' <<<"$OUT" \
+    && ok "lockfile key $(printf '%q' "$key") stops the run before npm" \
+    || bad "lockfile key $(printf '%q' "$key") must stop the run before npm" "rc=$RC npm: $(cat "$WORK/npm.log")"$'\n'"$OUT"
+done
+crafted_run '.packages[$k] = {name: "@x/glob-compat", version: "1.0.0"}' 'tools/glob-compat'
+[ "$RC" -eq 0 ] && [ "$(cut -d'|' -f2 "$WORK/npm.log")" = "update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- dep" ] \
+  && ok "a key outside node_modules/ never reaches npm" \
+  || bad "a key outside node_modules/ must not be passed to npm" "rc=$RC npm: $(cat "$WORK/npm.log")"$'\n'"$OUT"
+# An npm alias of glob or minimatch (glob-modern, minimatch-modern) is left out too.
+crafted_run '.packages["node_modules/glob-modern"] = {name: "glob", version: "14.0.6"} | .packages["node_modules/minimatch-modern"] = {name: "minimatch", version: "11.0.10"}'
+[ "$RC" -eq 0 ] && [ "$(cut -d'|' -f2 "$WORK/npm.log")" = "update --package-lock-only --ignore-scripts --min-release-age=7 --no-audit --no-fund -- dep" ] \
+  && ok "npm aliases of glob and minimatch are not named" \
+  || bad "npm aliases of glob and minimatch must not be named" "rc=$RC npm: $(cat "$WORK/npm.log")"$'\n'"$OUT"
+crafted_run '.packages = ({"": .packages[""], "node_modules/aaa": "x"} + (.packages | del(.[""])))'
+[ "$RC" -ne 0 ] && [ ! -s "$WORK/npm.log" ] && [ ! -s "$WORK/gh_output" ] \
+  && ok "a lockfile entry jq cannot read stops the run before a bare npm update" \
+  || bad "an unreadable lockfile entry must not reach a bare npm update" "rc=$RC npm: $(cat "$WORK/npm.log")"$'\n'"$OUT"
+crafted_run '.packages = {"": .packages[""], "node_modules/glob": {version: "1.0.0"}, "node_modules/minimatch": {version: "1.0.0"}}'
+[ "$RC" -ne 0 ] && [ ! -s "$WORK/npm.log" ] && grep -q 'names no package to update' <<<"$OUT" \
+  && ok "a lockfile with nothing but glob and minimatch stops the run before a bare npm update" \
+  || bad "an empty name list must not reach a bare npm update" "rc=$RC npm: $(cat "$WORK/npm.log")"$'\n'"$OUT"
 
 run_refresh none
 [ "$RC" -eq 0 ] && [ "$OUTPUTS" = "has_changes=false" ] \
@@ -286,7 +336,7 @@ printf '{"name":"r","lockfileVersion":3,"packages":{"":{"name":"r"},"node_module
 rm -f /tmp/pr-body.md
 OUT=$(cd "$REPO" && TRIGGER=schedule bash "$WORK/render.sh" 2>&1); RC=$?
 BODY=$(cat /tmp/pr-body.md 2>/dev/null || true)
-[ "$RC" -eq 0 ] && grep -qF '`main`. 2 lockfile entries changed.' <<<"$BODY" && grep -qF 'trigger: `schedule`' <<<"$BODY" \
+[ "$RC" -eq 0 ] && grep -qF 'except `glob` and `minimatch`. 2 lockfile entries changed.' <<<"$BODY" && grep -qF 'trigger: `schedule`' <<<"$BODY" \
   && ok "the PR body counts the changed lockfile entries" \
   || bad "the PR body is wrong" "rc=$RC"$'\n'"$OUT"$'\n'"$BODY"
 
@@ -338,7 +388,9 @@ grep -qF -- '--author app/dependabot' <<<"$GUARD_JOB" \
   || bad "the contention guard must ignore PRs not opened by Dependabot from this repository"
 
 for job in guard refresh open-pr; do
-  if job_block "$job" | grep -qE '^    permissions:$' && job_block "$job" | grep -qxF '      contents: read'; then
+  # Here-strings, not a pipe: grep -q exits at its match, and pipefail then fails on awk's SIGPIPE.
+  block=$(job_block "$job")
+  if grep -qE '^    permissions:$' <<<"$block" && grep -qxF '      contents: read' <<<"$block"; then
     ok "the $job job declares contents: read"
   else
     bad "the $job job must declare its own permissions with contents: read"

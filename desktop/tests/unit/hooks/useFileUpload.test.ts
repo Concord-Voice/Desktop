@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { deferred } from '../../helpers/deferred';
 import { resetAllStores } from '../../helpers/store-helpers';
 import { renderHook, act } from '@testing-library/react';
@@ -11,9 +14,11 @@ import {
 import {
   FREE_ATTACHMENT_BYTES,
   PREMIUM_ATTACHMENT_BYTES,
+  LEGACY_UPLOAD_PATH_CEILING_BYTES,
   IMAGE_STRIP_MAX_BYTES,
   resolveAttachmentLimit,
 } from '@/renderer/utils/policy/entitlementLimits';
+import { serverEntitlementsFor } from '@/renderer/utils/policy/serverEntitlements';
 import { useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import {
@@ -2091,5 +2096,137 @@ describe('useFileUpload — envelope version negotiation', () => {
   it('selects v3 only when the server advertises it', async () => {
     const ctx = (await uploadWithVersions([2, 3])) as { envelopeVersion?: number };
     expect(ctx.envelopeVersion).toBe(3);
+  });
+});
+
+describe('useFileUpload — serverMaxUploadBytes (server-axis upload lift)', () => {
+  beforeEach(() => {
+    resetAllStores();
+    vi.clearAllMocks();
+    setChunkedCapability(true);
+  });
+
+  function mapServerMaxUploadBytes(tier: string): number {
+    const raw = serverEntitlementsFor(tier).maxUploadBytes;
+    return raw < 0 ? PREMIUM_ATTACHMENT_BYTES : raw;
+  }
+
+  it.each([
+    { tier: 'mach1', label: 'Mach 1 (256 MiB)', expectedBytes: 268_435_456 },
+    { tier: 'mach2', label: 'Mach 2 (512 MiB)', expectedBytes: 536_870_912 },
+    { tier: 'mach3', label: 'Mach 3 (1 GiB)', expectedBytes: 1_073_741_824 },
+    {
+      tier: 'selfhost',
+      label: 'Self-Hosted (unset, 1 GiB)',
+      expectedBytes: PREMIUM_ATTACHMENT_BYTES,
+    },
+  ])(
+    'lifts a free (32 MiB) user to $label when chunkedUploadSupported is true',
+    async ({ tier, expectedBytes }) => {
+      const serverMaxUploadBytes = mapServerMaxUploadBytes(tier);
+      const { result } = renderHook(() => useFileUpload({ serverMaxUploadBytes }));
+
+      expect(result.current.limit).toEqual({
+        limitBytes: expectedBytes,
+        source: 'entitlement',
+        entitlementBytes: expectedBytes,
+      });
+
+      // Above the 32 MiB free floor and right at the lifted server limit are accepted.
+      let okOutcome = { accepted: -1, rejections: [] as AttachmentRejection[] };
+      await act(async () => {
+        okOutcome = await result.current.addFiles([
+          sizedFile('above-free.bin', 40 * 1024 * 1024),
+          sizedFile('at-server-limit.bin', expectedBytes),
+        ]);
+      });
+      expect(okOutcome).toEqual({ accepted: 2, rejections: [] });
+
+      // One byte above the lifted server limit is rejected as over-limit.
+      let overOutcome = { accepted: -1, rejections: [] as AttachmentRejection[] };
+      await act(async () => {
+        overOutcome = await result.current.addFiles([
+          sizedFile('over-server-limit.bin', expectedBytes + 1),
+        ]);
+      });
+      expect(overOutcome.accepted).toBe(0);
+      expect(overOutcome.rejections).toHaveLength(1);
+      expect(overOutcome.rejections[0]).toMatchObject({
+        kind: 'over-limit',
+        fileName: 'over-server-limit.bin',
+        fileSize: expectedBytes + 1,
+      });
+    }
+  );
+
+  it('keeps a free (32 MiB) user at 32 MiB on Groundspeed or when serverMaxUploadBytes is omitted', async () => {
+    const { result: groundspeedResult } = renderHook(() =>
+      useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('groundspeed') })
+    );
+    expect(groundspeedResult.current.limit.limitBytes).toBe(FREE_ATTACHMENT_BYTES);
+
+    const { result: omittedResult } = renderHook(() => useFileUpload());
+    expect(omittedResult.current.limit.limitBytes).toBe(FREE_ATTACHMENT_BYTES);
+
+    let outcome = { accepted: -1, rejections: [] as AttachmentRejection[] };
+    await act(async () => {
+      outcome = await groundspeedResult.current.addFiles([
+        sizedFile('too-big-for-free.bin', 40 * 1024 * 1024),
+      ]);
+    });
+    expect(outcome.accepted).toBe(0);
+    expect(outcome.rejections[0]).toMatchObject({ kind: 'over-limit' });
+  });
+
+  it('keeps a free user at the user-axis floor when chunkedUploadSupported is false', () => {
+    setChunkedCapability(false);
+    const { result } = renderHook(() =>
+      useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('mach3') })
+    );
+
+    expect(result.current.limit).toEqual({
+      limitBytes: FREE_ATTACHMENT_BYTES,
+      source: 'entitlement',
+      entitlementBytes: FREE_ATTACHMENT_BYTES,
+    });
+  });
+
+  it("follows the self-hosted operator's own limit over both plan axes", () => {
+    useClientConfigStore.getState().setServerCapabilities(
+      ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features: {},
+        customizedSettings: [
+          { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
+        ],
+      })
+    );
+    const { result } = renderHook(() =>
+      useFileUpload({ serverMaxUploadBytes: mapServerMaxUploadBytes('selfhost') })
+    );
+    expect(result.current.limit).toMatchObject({
+      limitBytes: 52_428_800,
+      source: 'server-setting',
+    });
+  });
+
+  it('updates resolved limit and validation without churning addFiles identity when serverMaxUploadBytes changes', async () => {
+    const { result, rerender } = renderHook(
+      ({ serverMaxUploadBytes }: { serverMaxUploadBytes?: number }) =>
+        useFileUpload({ serverMaxUploadBytes }),
+      { initialProps: { serverMaxUploadBytes: FREE_ATTACHMENT_BYTES } }
+    );
+    const initialAddFiles = result.current.addFiles;
+
+    rerender({ serverMaxUploadBytes: mapServerMaxUploadBytes('mach3') });
+
+    expect(result.current.addFiles).toBe(initialAddFiles);
+    expect(result.current.limit.limitBytes).toBe(1_073_741_824);
+
+    let outcome = { accepted: -1, rejections: [] as AttachmentRejection[] };
+    await act(async () => {
+      outcome = await result.current.addFiles([sizedFile('lifted.bin', 512 * 1024 * 1024)]);
+    });
+    expect(outcome).toEqual({ accepted: 1, rejections: [] });
   });
 });

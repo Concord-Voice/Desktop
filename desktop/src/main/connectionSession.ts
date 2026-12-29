@@ -42,13 +42,15 @@
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. `assertDefaultSessionIsSaas`
 //    throws for any webContents on `defaultSession` whose binding does not resolve to
-//    the `saas` service — unbound included.
+//    the `saas` service — unbound included. The official service's security-key window
+//    (`webauthnCeremony.ts`) is unbound there by design and is never passed to it.
 //
 // 6. ONLY THE FOREGROUND PRIMARY REACHES THE OS BROWSER (C6b). The gate's `window.open`
 //    and `will-navigate` externalization admits the sender `open-external` admits: the
 //    foreground connection's bound primary, resolved at each event. A background
-//    primary or a PiP is denied without externalizing. Breaks if the check is the
-//    binding alone, since both events can be raised by script with no click.
+//    primary is denied without externalizing. Breaks if the check is the binding alone,
+//    since both events can be raised by script with no click. The one `window.open` that
+//    opens a window is the call pop-out (`callPopoutResponse`), from the same sender.
 //
 // Calls that carry NO webContents — a permission check made off-document (Electron
 // documents `notifications` checks and service-worker checks as always `null`) and
@@ -62,7 +64,15 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, net, session, shell, type Session, type WebContents } from 'electron';
+import {
+  app,
+  net,
+  session,
+  shell,
+  type Session,
+  type WebContents,
+  type WindowOpenHandlerResponse,
+} from 'electron';
 import {
   SAAS_SERVICE_ID,
   type ConnectionId,
@@ -85,8 +95,10 @@ import {
   isSelfHostedSessionRequestAllowed,
   selfHostedSessionRouteFor,
 } from './selfHostedSessionRoute';
-import { handleCacheProtocolRequest } from './spaCache/cacheProtocol';
+import { handleChannelCacheProtocolRequest } from './spaCache/cacheProtocol';
 import { SPA_CACHE_HOST, SPA_CACHE_SCHEME } from './spaCache/manifestSchema';
+import { activeCeremonyOriginForSession } from './webauthnCeremony';
+import type { UpdateChannel } from '../shared/updateChannel';
 
 /**
  * What `decideFor` knows about the asking frame beyond its connection (#87). `role` is
@@ -114,32 +126,60 @@ export interface CaptureArbiter {
   ): boolean;
 }
 
-/** #87: off-document checks deny these outright (RC-5). Mirrors `CAPTURE_PERMISSIONS`. */
-const OFF_DOCUMENT_DENIED: ReadonlySet<string> = new Set(['media', 'display-capture']);
-
-/** Today's policy: deny `geolocation`, allow the rest. */
-const DENIED_PERMISSIONS: ReadonlySet<string> = new Set(['geolocation']);
-
-/** Device classes today's handler permits (`hid` carries WebAuthn security keys). */
-const PERMITTED_DEVICE_TYPES: ReadonlySet<string> = new Set([
-  'camera',
-  'microphone',
-  'speaker',
-  'hid',
+/** Explicit allowlist of non-capture, non-clipboard permissions used by the renderer. */
+const ALLOWED_PRIMARY_PERMISSIONS: ReadonlySet<string> = new Set([
+  'notifications',
+  'fullscreen',
+  'speaker-selection',
 ]);
+
+/** Capture permissions delegated to captureLeaseArbiter once installed. */
+const CAPTURE_DEFAULT_PERMISSIONS: ReadonlySet<string> = new Set(['media', 'display-capture']);
+
+/** Off-document (`wc === null`) permission checks allowed (Chromium notifications check). */
+const OFF_DOCUMENT_ALLOWED: ReadonlySet<string> = new Set(['notifications']);
+
+/** FIDO2/CTAP2 HID usage page (WebAuthn security keys only). */
+const FIDO_HID_USAGE_PAGE = 0xf1d0;
 
 /** One path segment: `profiles/<dirKey>/session` must not climb out of `profiles/`. */
 const SAFE_DIR_KEY = /^[0-9A-Za-z_-]+$/;
 
-function staticPolicyAllows(permission: string): boolean {
-  return !DENIED_PERMISSIONS.has(permission);
+function isFidoHidDevice(
+  device: { collections?: ReadonlyArray<{ usagePage?: number }> } | null | undefined
+): boolean {
+  return (
+    Array.isArray(device?.collections) &&
+    device.collections.some((c) => c?.usagePage === FIDO_HID_USAGE_PAGE)
+  );
 }
 
-/** An unbound requester (`ref === null`) is denied; otherwise today's policy. */
+function originOfUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function staticPolicyAllows(permission: string, ctx?: ArbiterContext): boolean {
+  if (CAPTURE_DEFAULT_PERMISSIONS.has(permission)) return true;
+  if (!ALLOWED_PRIMARY_PERMISSIONS.has(permission)) return false;
+  if (ctx !== undefined && (ctx.role !== 'primary' || ctx.isMainFrame !== true)) return false;
+  return true;
+}
+
+/** An unbound requester (`ref === null`) is denied; otherwise explicit allowlist. */
 export const defaultCaptureArbiter: CaptureArbiter = Object.freeze({
-  decide(ref: ConnectionRef | null, permission: string): boolean {
+  decide(
+    ref: ConnectionRef | null,
+    permission: string,
+    _details?: unknown,
+    ctx?: ArbiterContext
+  ): boolean {
     if (ref === null) return false;
-    return staticPolicyAllows(permission);
+    return staticPolicyAllows(permission, ctx);
   },
 });
 
@@ -168,6 +208,8 @@ export interface ConnectionSessionDeps {
   isPackaged: boolean;
   /** The asar renderer root `app://concord` serves from. */
   bundleRoot: string;
+  /** Immutable channel captured at startup; governs spa-cache:// and remote SPA navigation. */
+  launchChannel?: UpdateChannel;
   /** The verified LKG cache directory; `null` serves nothing. */
   getLiveDir(): string | null;
   /** The active remote SPA's canonical origin, or `null`. */
@@ -177,6 +219,16 @@ export interface ConnectionSessionDeps {
   getService(id: ServiceId): ServiceRecord | undefined;
   /** The foreground connection, or null (connectionRegistry `foreground`). */
   foreground(): ConnectionRecord | null;
+  /**
+   * The allow response for a call pop-out, or null to refuse it (callPopoutWindows.ts).
+   * Asked only once every check on the opener has passed.
+   */
+  admitCallPopout(
+    opener: WebContents,
+    record: ConnectionRecord,
+    service: ServiceRecord,
+    frameName: string
+  ): WindowOpenHandlerResponse | null;
 }
 
 /** `saas` → `defaultSession`; a self-hosted service → its own `fromPath` session. */
@@ -212,7 +264,7 @@ const CLIPBOARD_PERMISSIONS: ReadonlySet<string> = new Set([
 /**
  * #199 re-expressed for #86: "the live main window's main frame" is the FOREGROUND
  * connection's bound primary, asking from its main frame at a URL permitted for its
- * service kind. A PiP, a background view, a subframe and an unbound webContents are
+ * service kind. A background view, a subframe and an unbound webContents are
  * denied. What breaks it: routing clipboard through the arbiter, which #87 replaces.
  */
 function clipboardAllowed(wc: WebContents, details: unknown, deps: ConnectionSessionDeps): boolean {
@@ -254,10 +306,23 @@ function decideFor(
   }
 }
 
-/** An off-document check (`wc === null`): capture denied, the rest the static policy. */
+/** An off-document check (`wc === null`): explicit allowlist (`notifications` only). */
 function offDocumentCheckAllows(permission: string): boolean {
-  if (CLIPBOARD_PERMISSIONS.has(permission) || OFF_DOCUMENT_DENIED.has(permission)) return false;
-  return staticPolicyAllows(permission);
+  return OFF_DOCUMENT_ALLOWED.has(permission);
+}
+
+function isRequestingOriginPermitted(
+  wc: WebContents,
+  requestingOrigin: string,
+  deps: ConnectionSessionDeps
+): boolean {
+  if (!requestingOrigin) return true;
+  const record = boundRecord(wc, deps);
+  if (!record) return false;
+  const service = deps.getService(record.serviceId);
+  if (!service) return false;
+  const candidate = requestingOrigin.endsWith('/') ? requestingOrigin : `${requestingOrigin}/`;
+  return isPermittedFrameUrlForKind(candidate, service.kind, deps.remoteSpaOrigin());
 }
 
 /**
@@ -292,32 +357,54 @@ function registerPermissionHandlers(ses: Session, deps: ConnectionSessionDeps): 
 
   // Chromium queries this synchronously to verify grants; a document check resolves
   // its binding like a request. `null` is an off-document check (module header).
-  ses.setPermissionCheckHandler((wc, permission, _requestingOrigin, details) =>
-    wc === null
-      ? offDocumentCheckAllows(permission)
-      : decideFor(wc, permission, details, deps, 'check')
-  );
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    if (wc === null) return offDocumentCheckAllows(permission);
+    if (!isRequestingOriginPermitted(wc, requestingOrigin, deps)) return false;
+    return decideFor(wc, permission, details, deps, 'check');
+  });
 
-  // Device checks carry an origin and no webContents (module header).
-  ses.setDevicePermissionHandler((details) => PERMITTED_DEVICE_TYPES.has(details.deviceType));
+  // Device checks carry an origin and no webContents: grant HID only while a WebAuthn
+  // ceremony is active on this session, for that exact origin and a FIDO2 device.
+  ses.setDevicePermissionHandler((details) => {
+    if (details.deviceType !== 'hid') return false;
+    const ceremonyOrigin = activeCeremonyOriginForSession(ses);
+    if (!ceremonyOrigin || details.origin !== ceremonyOrigin) return false;
+    return isFidoHidDevice(
+      details.device as { collections?: ReadonlyArray<{ usagePage?: number }> } | null | undefined
+    );
+  });
 
-  // HID device selection: auto-select for WebAuthn hardware security keys in every
-  // connection, self-hosted views included.
+  // HID device selection: permit only FIDO2 security keys for the active WebAuthn
+  // ceremony's session and origin; never auto-select arbitrary HID devices.
   ses.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();
-    if (details.deviceList && details.deviceList.length > 0) {
-      callback(details.deviceList[0].deviceId);
-    } else {
+    const ceremonyOrigin = activeCeremonyOriginForSession(ses);
+    if (!ceremonyOrigin) {
       callback('');
+      return;
     }
+    const frameUrl = details.frame?.url;
+    if (!frameUrl || originOfUrl(frameUrl) !== ceremonyOrigin) {
+      callback('');
+      return;
+    }
+    const match = details.deviceList?.find((d) => isFidoHidDevice(d));
+    callback(match ? match.deviceId : '');
+  });
+
+  // A download opens the system Save dialog over the window that started it. A call pop-out is
+  // unbound and its page can start one with no click, so only a bound view may download.
+  ses.on('will-download', (event, _item, wc) => {
+    if (wc && deps.bindingFor(wc) === undefined) event.preventDefault();
   });
 }
 
-/** `spa-cache://` (#1870) — the VERIFIED last-known-good SPA cache, resolved per request. */
+/** `spa-cache://` (#1870, #95) — Model A single-channel (`prerelease`) LKG SPA cache. */
 function serveSpaCache(request: Request, deps: ConnectionSessionDeps): Promise<Response> {
-  const liveDir = deps.getLiveDir();
-  if (liveDir === null) return Promise.resolve(new Response(null, { status: 404 }));
-  return handleCacheProtocolRequest(request, () => liveDir);
+  if (deps.launchChannel !== 'prerelease') {
+    return Promise.resolve(new Response(null, { status: 404 }));
+  }
+  return handleChannelCacheProtocolRequest(request, 'prerelease');
 }
 
 function sourcePair(origin: string): readonly [string, string] {
@@ -503,10 +590,11 @@ function boundKind(wc: WebContents, deps: ConnectionSessionDeps): ServiceKind | 
 function isPermittedPackagedNavTarget(
   parsedUrl: URL,
   kind: ServiceKind,
-  spaOrigin: string | null
+  spaOrigin: string | null,
+  launchChannel: UpdateChannel | undefined
 ): boolean {
   if (parsedUrl.protocol === 'app:' && parsedUrl.host === 'concord') return true;
-  if (kind !== 'saas') return false;
+  if (kind !== 'saas' || launchChannel !== 'prerelease') return false;
   if (spaOrigin && parsedUrl.origin === spaOrigin) return true;
   return parsedUrl.protocol === `${SPA_CACHE_SCHEME}:` && parsedUrl.host === SPA_CACHE_HOST;
 }
@@ -515,7 +603,7 @@ function isPermittedPackagedNavTarget(
  * #86 C6b: may `wc` hand a URL to the OS browser? Only the FOREGROUND connection's bound
  * primary, the sender `open-external` admits (`app-global-mutate`). `window.open` and
  * `will-navigate` need no click, so without this a hidden connection's script could open
- * the OS browser over the visible one. A PiP has no link of its own and is refused, as
+ * the OS browser over the visible one. A call pop-out is unbound and is refused, as
  * `open-external` refuses it. Breaks if this reads the binding alone, or reads it at install.
  */
 function mayExternalize(wc: WebContents, deps: ConnectionSessionDeps): boolean {
@@ -557,7 +645,9 @@ function gateNavigation(
     return;
   }
   if (deps.isPackaged) {
-    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin())) return;
+    if (isPermittedPackagedNavTarget(parsedUrl, kind, deps.remoteSpaOrigin(), deps.launchChannel)) {
+      return;
+    }
   } else if (parsedUrl.hostname === 'localhost') {
     // Dev mode: allow any localhost port (HMR), block everything else.
     return;
@@ -570,13 +660,37 @@ function gateNavigation(
 }
 
 /**
+ * The allow response for a call pop-out, or null when this open is not one (spec
+ * 2026-12-23-pip-call-popout-design §3.2). The page can call `window.open` with no click, so
+ * the opener must be the document `registerIpc` would admit as `app-global-mutate`: the
+ * foreground connection's live primary, at a URL permitted for its kind. Must stay
+ * synchronous: an `await` between a check and the answer would answer for another document.
+ */
+function callPopoutResponse(
+  contents: WebContents,
+  url: string,
+  frameName: string,
+  deps: ConnectionSessionDeps
+): WindowOpenHandlerResponse | null {
+  if (url !== 'about:blank' || !mayExternalize(contents, deps)) return null;
+  const record = boundRecord(contents, deps);
+  const service = record ? deps.getService(record.serviceId) : undefined;
+  if (!record || !service) return null;
+  const openerUrl = contents.mainFrame.url;
+  if (!isPermittedFrameUrlForKind(openerUrl, service.kind, deps.remoteSpaOrigin())) return null;
+  return deps.admitCallPopout(contents, record, service, frameName);
+}
+
+/**
  * The navigation gate for one webContents (`web-contents-created`). Every in-app
- * `window.open` is denied; the foreground primary's https: target goes to the OS
- * browser (C6b), and any other document's is dropped. `will-navigate` admits only the
- * targets of the connection's kind.
+ * `window.open` is denied except a call pop-out; the foreground primary's https: target
+ * goes to the OS browser (C6b), and any other document's is dropped. `will-navigate`
+ * admits only the targets of the connection's kind.
  */
 export function installNavigationGate(contents: WebContents, deps: ConnectionSessionDeps): void {
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url, frameName }) => {
+    const popout = callPopoutResponse(contents, url, frameName, deps);
+    if (popout) return popout;
     if (mayExternalize(contents, deps)) externalizeHttps(url);
     return { action: 'deny' };
   });

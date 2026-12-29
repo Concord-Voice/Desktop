@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildReleaseSummary,
+  normalizeSemverTriple,
   parseChangelog,
   compareSemver,
   sectionsBetween,
+  stripUnreleasedSections,
   decideChangelogAction,
 } from '../../../src/renderer/services/system/changelog';
 
@@ -274,5 +277,78 @@ describe('decideChangelogAction', () => {
   });
   it('does nothing when current version is unparseable', () => {
     expect(decideChangelogAction('0.2.20', 'dev')).toEqual({ kind: 'none' });
+  });
+});
+
+describe('normalizeSemverTriple, stripUnreleasedSections, and buildReleaseSummary', () => {
+  it('normalizes prerelease and pilot tags for semver comparisons', () => {
+    expect(normalizeSemverTriple('0.7.0-pilot.1')).toBe('0.7.0');
+    expect(normalizeSemverTriple('v1.2.3')).toBe('1.2.3');
+    expect(compareSemver('0.6.1', '0.7.0-pilot.1')).toBeLessThan(0);
+    expect(decideChangelogAction('0.6.1', '0.7.0-pilot.1')).toEqual({ kind: 'show' });
+  });
+
+  it('strips [Prerelease] and [Unreleased] sections outside fenced code blocks', () => {
+    const raw = [
+      '# Changelog',
+      '',
+      '## [Prerelease]',
+      '',
+      'Unpublished summary.',
+      '',
+      '## [Unreleased] - 2026-12-24',
+      '- secret draft',
+      '',
+      '## [0.6.2] - 2026-12-24',
+      '',
+      'Real release summary.',
+      '',
+      '```markdown',
+      '## [Prerelease]',
+      'Keep this example inside code fence.',
+      '```',
+    ].join('\n');
+    const stripped = stripUnreleasedSections(raw);
+    expect(stripped).not.toContain('Unpublished summary.');
+    expect(stripped).not.toContain('secret draft');
+    expect(stripped).toContain('## [0.6.2] - 2026-12-24');
+    expect(stripped).toContain('Keep this example inside code fence.');
+  });
+
+  it('counts selected entries for both a single release and a jump over twelve releases', () => {
+    const single = buildReleaseSummary(
+      parseChangelog('## [0.7.0] - 2026-12-24\n\nCurrent summary.\n\n### Added\n- Feature\n'),
+      '0.7.0'
+    );
+    expect(single.counts).toEqual({ added: 1, changed: 0, fixed: 0, security: 0 });
+
+    const jumped = Array.from({ length: 13 }, (_, index) => {
+      const patch = 13 - index;
+      return `## [0.7.${patch}] - 2026-12-${String(24 - index).padStart(2, '0')}\n\nSummary ${patch}.\n\n### Fixed\n- Fix ${patch}.`;
+    }).join('\n\n');
+    const summary = buildReleaseSummary(parseChangelog(jumped), '0.7.13');
+    expect(summary.counts.fixed).toBe(13);
+  });
+
+  it('uses neutral missing-current copy rather than an intermediate preamble as current', () => {
+    const intermediate = parseChangelog(
+      '## [0.6.2] - 2026-12-23\n\nIntermediate release preamble.\n\n### Fixed\n- Intermediate fix.\n'
+    );
+    const summary = buildReleaseSummary(intermediate, '0.7.0');
+    expect(summary.headline).toMatch(/v0\.7\.0.*release notes.*unavailable/i);
+    expect(summary.headline).not.toContain('Intermediate release preamble.');
+  });
+
+  it('always builds a non-empty summary header even when sections are empty', () => {
+    const summary = buildReleaseSummary([], '0.7.0-pilot.1');
+    expect(summary.headline.length).toBeGreaterThan(0);
+    const withSections = buildReleaseSummary(
+      parseChangelog(
+        '## [0.7.0] - 2026-12-24\n\nHeadline here.\n\n### Added\n- Feature\n### Fixed\n- Bug\n'
+      ),
+      '0.7.0'
+    );
+    expect(withSections.headline).toBe('Headline here.');
+    expect(withSections.counts).toEqual({ added: 1, changed: 0, fixed: 1, security: 0 });
   });
 });

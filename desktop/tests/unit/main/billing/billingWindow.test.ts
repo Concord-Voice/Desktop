@@ -309,8 +309,13 @@ describe('openBillingWindow', () => {
     ).not.toHaveBeenCalled();
   });
 
-  it('cancels downloads and sends https ones to the OS browser', () => {
+  it('cancels downloads and sends https ones to the OS browser after user input', () => {
     void openBillingWindow(null, CHECKOUT);
+    views[0].webContents.emit(
+      'before-input-event',
+      { preventDefault: vi.fn() },
+      { type: 'mouseDown', key: '' }
+    );
     const item = { getURL: () => 'https://pay.stripe.com/invoice/x/pdf', cancel: vi.fn() };
     const event = { preventDefault: vi.fn() };
     billingSession.emit('will-download', event, item);
@@ -325,6 +330,11 @@ describe('openBillingWindow', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     openExternal.mockRejectedValueOnce(new Error('no handler'));
     void openBillingWindow(null, CHECKOUT);
+    views[0].webContents.emit(
+      'before-input-event',
+      { preventDefault: vi.fn() },
+      { type: 'mouseDown', key: '' }
+    );
     views[0].webContents.windowOpen!({ url: 'https://stripe.com/legal?token=abc' });
     await flush();
     const logged = error.mock.calls.flat().join(' ');
@@ -341,13 +351,24 @@ describe('openBillingWindow', () => {
     expect(billingSession.listenerCount('will-download')).toBe(0);
   });
 
-  it('externalizes https window.open and denies every popup', () => {
+  it('externalizes https window.open after user input, denies popups, and rate-limits bursts', () => {
     void openBillingWindow(null, CHECKOUT);
     const open = views[0].webContents.windowOpen!;
+    expect(open({ url: 'https://stripe.com/unprompted' })).toEqual({ action: 'deny' });
+    expect(openExternal).not.toHaveBeenCalled();
+    views[0].webContents.emit(
+      'before-input-event',
+      { preventDefault: vi.fn() },
+      { type: 'mouseDown', key: '' }
+    );
     expect(open({ url: 'https://stripe.com/legal' })).toEqual({ action: 'deny' });
     expect(openExternal).toHaveBeenCalledWith('https://stripe.com/legal');
     expect(open({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' });
     expect(openExternal).toHaveBeenCalledTimes(1);
+    open({ url: 'https://stripe.com/2' });
+    open({ url: 'https://stripe.com/3' });
+    open({ url: 'https://stripe.com/4' });
+    expect(openExternal).toHaveBeenCalledTimes(3);
   });
 
   it('resolves load_failed on a main-frame load failure only', async () => {

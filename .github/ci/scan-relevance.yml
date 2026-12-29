@@ -259,12 +259,24 @@ spa:
   - 'fixtures/policy/deployment/deploy-spa.sh'
 desktop:
   - 'desktop/**'
-  - 'scripts/security/override-range-lint.mjs'
   - '.github/workflows/build.yml'
-  - 'services/control-plane/internal/stepup/purpose.go'
-  # The desktop cross-language vector tests import both of these inputs.
-  - 'services/control-plane/internal/authoritycontract/testdata/vectors.json'
+  # Files outside desktop/ that its build, tests or CI steps read. Keep in step
+  # with the `desktop` filter in build.yml.
+  - '.github/workflows/build-desktop.yml'
+  - '.github/workflows/release.yml'
+  - '.claude/rules/domains/electron.md'
+  - 'ADD-ON-PERMISSION.md'
+  - 'CHANGELOG.md'
+  - 'LICENSE'
+  - 'NOTICE.md'
+  - 'docs/design/*-vectors.json'
+  - 'docs/legal/**'
+  - 'docs/privacy-policy.md'
+  - 'infrastructure/signing/**'
   - 'scripts/authority-vectors/**'
+  - 'scripts/build-emoji-shortcodes*.ts'
+  - 'scripts/security/**'
+  - 'services/control-plane/**'
 control_plane:
   - '.github/ci/docker-engine-packages.lock'
   - 'scripts/ci/install-docker-engine.sh'

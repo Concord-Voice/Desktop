@@ -291,7 +291,6 @@ describe('voiceService E2EE sender re-base (#1878 Task 5)', () => {
   });
 
   afterEach(() => {
-    svc.onMediaKeyVersionChanged = null;
     svc.cleanupTimersAndE2EE();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -338,10 +337,7 @@ describe('voiceService E2EE sender re-base (#1878 Task 5)', () => {
     e2eeMockState.channelKeyVersion = 5;
     await svc.initEncryptionCore(CHANNEL, 0);
     const enc = latestEncryption();
-    const onMediaKeyVersionChanged = vi.fn();
-    svc.onMediaKeyVersionChanged = onMediaKeyVersionChanged;
     expect(enc.getKeyVersion()).toBe(5);
-    expect(onMediaKeyVersionChanged).not.toHaveBeenCalled();
     workerPostMessage.mockClear();
 
     // A rotation to version 6 is announced. The re-base kicks off a by-version
@@ -366,7 +362,6 @@ describe('voiceService E2EE sender re-base (#1878 Task 5)', () => {
 
     expect(enc.setKeyVersion).toHaveBeenLastCalledWith(6);
     expect(enc.getKeyVersion()).toBe(6);
-    expect(onMediaKeyVersionChanged).toHaveBeenCalledExactlyOnceWith(6);
     // The worker is re-initialized at the new version.
     const reinit = workerPostMessage.mock.calls.map((c) => c[0]).find((m) => m?.type === 'init');
     expect(reinit).toMatchObject({ keyVersion: 6, currentKeyId: 0 });
@@ -1217,15 +1212,12 @@ describe('voiceService #1895 — legacy-path frame-key provisioning', () => {
       keyId: 100,
     });
     cbs.requestFrameKey('sender', 6, 0);
-    await expect(svc.deriveFrameKeyForPip('sender', 5, 100)).rejects.toThrow(
-      'frame-key request not admitted'
-    );
     expect(mockedE2EEService.getChannelKeyByVersion).not.toHaveBeenCalled();
     expect(mockedE2EEService.getChannelKeyMaterial).not.toHaveBeenCalled();
     expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
   });
 
-  it('shares one sender request budget across Worker, legacy, and PiP', async () => {
+  it('shares one sender request budget across Worker and legacy', async () => {
     e2eeMockState.channelKeyVersion = 5;
     await svc.initEncryptionCore(CHANNEL, 0);
     const enc = latestEncryption();
@@ -1234,17 +1226,15 @@ describe('voiceService #1895 — legacy-path frame-key provisioning', () => {
     );
     const cbs = svc.decryptRecoveryCallbacks();
     for (let i = 0; i < 8; i++) {
-      if (i % 3 === 0) {
+      if (i % 2 === 0) {
         svc.handleWorkerMessage({
           type: 'requestFrameKey',
           senderUserId: 'sender',
           keyVersion: 5,
           keyId: 0,
         });
-      } else if (i % 3 === 1) {
-        cbs.requestFrameKey('sender', 5, 0);
       } else {
-        await svc.deriveFrameKeyForPip('sender', 5, 0);
+        cbs.requestFrameKey('sender', 5, 0);
       }
       await drainMicrotasks(8);
     }
@@ -1259,149 +1249,47 @@ describe('voiceService #1895 — legacy-path frame-key provisioning', () => {
     expect(enc.addDecryptKeyAtVersion).toHaveBeenCalledTimes(8);
   });
 
-  // ── deriveFrameKeyForPip (2026-08-21 PiP E2EE gap) ──────────────────────────────────────
-  // A PiP BrowserWindow decrypts its own consumers but has no e2eeService, no
-  // IndexedDB private key and no CSK unwrap. It asks the main window for the one
-  // derived artifact it needs. Throwing here is how the PiP learns to fail
-  // closed, so the error paths matter as much as the happy one.
+  it('refuses departed and soft_disconnected peers across provisionFrameKey and requestRecovery (HIGH 2b)', async () => {
+    e2eeMockState.channelKeyVersion = 7;
+    await svc.initEncryptionCore(CHANNEL, 0);
+    const enc = latestEncryption();
+    enc.addDecryptKeyAtVersion.mockClear();
+    vi.mocked(mockedE2EEService.getChannelKeyMaterial).mockClear();
+    vi.mocked(mockedE2EEService.getChannelKeyByVersion).mockClear();
+    vi.mocked(mockedE2EEService.invalidateChannelKey).mockClear();
+    workerPostMessage.mockClear();
 
-  describe('deriveFrameKeyForPip', () => {
-    it('rejects initial PiP provision during sender rebase, then accepts a fresh current snapshot', async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      const enc = latestEncryption();
-      e2eeMockState.channelKeyVersion = 8;
-      enc.addDecryptKeyAtVersion.mockClear();
-
-      await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow(
-        'frame-key request superseded by rotation'
-      );
-      expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
-
-      enc.setKeyVersion(8);
-      await expect(svc.deriveFrameKeyForPip('alice')).resolves.toMatchObject({
-        keyVersion: 8,
-        keyId: 0,
-      });
-      expect(enc.addDecryptKeyAtVersion).toHaveBeenCalledWith(fakeCsk, 'alice', 8, 0);
+    // Mark 'alice' soft_disconnected and leave 'departed-peer' absent from participants
+    useVoiceStore.getState().updateParticipant('alice', {
+      connectionState: 'soft_disconnected',
+      disconnectedAt: '2026-12-10T21:00:00.000Z',
     });
 
-    it('refuses a partial frame-key pair before any CSK fetch', async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      vi.mocked(mockedE2EEService.getChannelKeyMaterial).mockClear();
-      await expect(svc.deriveFrameKeyForPip('alice', 7)).rejects.toThrow(
-        'incomplete frame-key request'
-      );
-      expect(mockedE2EEService.getChannelKeyMaterial).not.toHaveBeenCalled();
+    // 1. provisionFrameKey (worker requestFrameKey + legacy callback) ignores both
+    svc.handleWorkerMessage({
+      type: 'requestFrameKey',
+      senderUserId: 'alice',
+      keyVersion: 7,
+      keyId: 0,
+    });
+    svc.handleWorkerMessage({
+      type: 'requestFrameKey',
+      senderUserId: 'departed-peer',
+      keyVersion: 7,
+      keyId: 0,
     });
 
-    it("derives at the channel's current version and epoch when the PiP omits them", async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      const enc = latestEncryption();
-      enc.getCurrentKeyId.mockReturnValue(2);
-      const pipKey = { __pipKey: true } as unknown as CryptoKey;
-      enc.addDecryptKeyAtVersion.mockResolvedValueOnce(pipKey);
+    // 2. requestRecovery ignores both without invalidating channel key or scheduling addDecryptKeyForUser
+    svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'alice' });
+    svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'departed-peer' });
+    await drainMicrotasks(8);
 
-      const result = await svc.deriveFrameKeyForPip('alice');
-
-      expect(enc.addDecryptKeyAtVersion).toHaveBeenCalledWith(fakeCsk, 'alice', 7, 2);
-      // The PiP keys its Worker map by the pair actually used, so both come back.
-      expect(result).toEqual({ key: pipKey, keyVersion: 7, keyId: 2 });
-    });
-
-    it('rejects a PiP frame stamp for an older version without fetching a CSK', async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      const enc = latestEncryption();
-
-      await expect(svc.deriveFrameKeyForPip('alice', 5, 1)).rejects.toThrow(
-        'frame-key request not admitted'
-      );
-      expect(mockedE2EEService.getChannelKeyByVersion).not.toHaveBeenCalled();
-      expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
-    });
-
-    it('propagates a denied current CSK lookup and installs no PiP key', async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      const enc = latestEncryption();
-      enc.addDecryptKeyAtVersion.mockClear();
-      (mockedE2EEService.getChannelKeyMaterial as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-        new Error('key revoked for this member')
-      );
-
-      await expect(svc.deriveFrameKeyForPip('alice', 7, 0)).rejects.toThrow(
-        'key revoked for this member'
-      );
-      expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
-    });
-
-    it('rejects when there is no active voice channel', async () => {
-      await svc.initEncryptionCore(CHANNEL, 0);
-      useVoiceStore.setState({ activeChannelId: null });
-
-      await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow('no active voice channel');
-    });
-
-    it('rejects when E2EE is not initialized', async () => {
-      // No initEncryptionCore — mediaEncryption is null.
-      await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow(
-        'media encryption is not initialized'
-      );
-    });
-
-    it('refuses departed and soft_disconnected peers across provisionFrameKey, requestRecovery, and deriveFrameKeyForPip (HIGH 2b)', async () => {
-      e2eeMockState.channelKeyVersion = 7;
-      await svc.initEncryptionCore(CHANNEL, 0);
-      const enc = latestEncryption();
-      enc.addDecryptKeyAtVersion.mockClear();
-      vi.mocked(mockedE2EEService.getChannelKeyMaterial).mockClear();
-      vi.mocked(mockedE2EEService.getChannelKeyByVersion).mockClear();
-      vi.mocked(mockedE2EEService.invalidateChannelKey).mockClear();
-      workerPostMessage.mockClear();
-
-      // Mark 'alice' soft_disconnected and leave 'departed-peer' absent from participants
-      useVoiceStore.getState().updateParticipant('alice', {
-        connectionState: 'soft_disconnected',
-        disconnectedAt: '2026-12-10T21:00:00.000Z',
-      });
-
-      // 1. deriveFrameKeyForPip refuses both soft_disconnected and departed peers
-      await expect(svc.deriveFrameKeyForPip('alice')).rejects.toThrow(
-        'peer is not an active connected participant'
-      );
-      await expect(svc.deriveFrameKeyForPip('departed-peer')).rejects.toThrow(
-        'peer is not an active connected participant'
-      );
-
-      // 2. provisionFrameKey (worker requestFrameKey + legacy callback) ignores both
-      svc.handleWorkerMessage({
-        type: 'requestFrameKey',
-        senderUserId: 'alice',
-        keyVersion: 7,
-        keyId: 0,
-      });
-      svc.handleWorkerMessage({
-        type: 'requestFrameKey',
-        senderUserId: 'departed-peer',
-        keyVersion: 7,
-        keyId: 0,
-      });
-
-      // 3. requestRecovery ignores both without invalidating channel key or scheduling addDecryptKeyForUser
-      svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'alice' });
-      svc.handleWorkerMessage({ type: 'requestRecovery', senderUserId: 'departed-peer' });
-      await drainMicrotasks(8);
-
-      expect(mockedE2EEService.getChannelKeyMaterial).not.toHaveBeenCalled();
-      expect(mockedE2EEService.getChannelKeyByVersion).not.toHaveBeenCalled();
-      expect(mockedE2EEService.invalidateChannelKey).not.toHaveBeenCalled();
-      expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
-      expect(workerPostMessage).not.toHaveBeenCalledWith(
-        expect.objectContaining({ type: 'addDecryptKey' })
-      );
-    });
+    expect(mockedE2EEService.getChannelKeyMaterial).not.toHaveBeenCalled();
+    expect(mockedE2EEService.getChannelKeyByVersion).not.toHaveBeenCalled();
+    expect(mockedE2EEService.invalidateChannelKey).not.toHaveBeenCalled();
+    expect(enc.addDecryptKeyAtVersion).not.toHaveBeenCalled();
+    expect(workerPostMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'addDecryptKey' })
+    );
   });
 });

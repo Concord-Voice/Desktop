@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, act } from '../../../test-utils';
 import AttachmentDisplay, {
+  AUTO_PRELOAD_BUDGET_BYTES,
   VIDEO_PRELOAD_MAX_BYTES,
   __resetBlobCacheForTests,
 } from '@/renderer/components/Chat/AttachmentDisplay';
@@ -543,5 +544,47 @@ describe('text attachments preload into the collapsible text space', () => {
     );
     expect(screen.getByRole('button', { name: 'Download attachment' })).toBeInTheDocument();
     expect(mockApiFetch).not.toHaveBeenCalled();
+  });
+
+  it('bounds concurrent automatic preloads by AUTO_PRELOAD_BUDGET_BYTES and releases on settle', async () => {
+    const resolvers: Array<() => void> = [];
+    mockApiFetch.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() =>
+            resolve({
+              ok: true,
+              body: new ReadableStream<Uint8Array>(),
+              headers: new Headers({ 'X-File-Mime-Type': 'image/png' }),
+            })
+          );
+        })
+    );
+
+    const chunkSize = Math.floor(AUTO_PRELOAD_BUDGET_BYTES * 0.4);
+    const makePhoto = (id: string): AttachmentSummary => ({
+      id,
+      file_type: 'photo',
+      mime_type: 'image/png',
+      file_size: chunkSize,
+    });
+
+    render(
+      <AttachmentDisplay
+        attachments={[makePhoto('b1'), makePhoto('b2'), makePhoto('b3')]}
+        channelId="c"
+      />
+    );
+
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: /load image/i })).toBeInTheDocument();
+
+    act(() => {
+      for (const resolve of resolvers) resolve();
+    });
+    await waitFor(() => expect(document.querySelectorAll('img.attachment-image')).toHaveLength(2));
+
+    render(<AttachmentDisplay attachments={[makePhoto('b4')]} channelId="c" />);
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(3));
   });
 });

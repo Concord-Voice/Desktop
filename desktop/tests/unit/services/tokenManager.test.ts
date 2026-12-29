@@ -118,10 +118,12 @@ const {
   reserveCredentialOwner,
   credentialOwnerIsCurrent,
   storeRefreshTokenIfOwner,
+  stageRegistrationE2EEKeys,
   storeE2EEKeys,
   storeE2EEKeysIfOwner,
   restoreE2EEKeys,
   getCredentialCustodyState,
+  getCredentialIdentity,
   getCredentialApiBase,
   getCapabilities,
   stopProactiveRefresh,
@@ -1292,20 +1294,65 @@ describe.each([
 
     it('reopens the generic staging lane after an orphaned SSO reservation', () => {
       reserveCredentialOwner(API);
-      expect(storeE2EEKeys(keys)).toBe(false);
+      expect(stageRegistrationE2EEKeys(keys)).toEqual({ ok: false });
 
       expect(releaseCredentialReservation()).toBe(true);
-      expect(storeE2EEKeys(keys)).toBe(true);
+      const staged = stageRegistrationE2EEKeys(keys);
+      expect(staged.ok).toBe(true);
+      expect(storeE2EEKeys(keys)).toBe(false);
     });
 
-    it('lets the staged keys survive to storeRefreshToken adoption', async () => {
+    it('adopts staged keys only when storeRefreshToken presents the matching registrationNonce', async () => {
       reserveCredentialOwner(API);
       releaseCredentialReservation();
-      expect(storeE2EEKeys(keys)).toBe(true);
+      const staged = stageRegistrationE2EEKeys(keys);
+      expect(staged.ok).toBe(true);
+      if (!staged.ok) return;
 
-      storeRefreshToken({ refreshToken: 'rt-new', rememberMe: true, apiBase: API });
+      storeRefreshToken({
+        refreshToken: 'rt-new',
+        rememberMe: true,
+        apiBase: API,
+        registrationNonce: staged.registrationNonce,
+      });
 
       expect(await restoreE2EEKeys()).toEqual(keys);
+    });
+
+    it('refuses to adopt staged keys when registrationNonce is omitted or mismatched', async () => {
+      const staged = stageRegistrationE2EEKeys(keys);
+      expect(staged.ok).toBe(true);
+
+      // Missing nonce (e.g. a subsequent login after an abandoned signup).
+      storeRefreshToken({ refreshToken: 'rt-victim', rememberMe: false, apiBase: API });
+      expect(await restoreE2EEKeys()).toBeNull();
+
+      // Wrong nonce also refuses adoption and clears the stage.
+      clearTokens();
+      const staged2 = stageRegistrationE2EEKeys(keys);
+      expect(staged2.ok).toBe(true);
+      storeRefreshToken({
+        refreshToken: 'rt-wrong',
+        rememberMe: false,
+        apiBase: API,
+        registrationNonce: '00000000-0000-4000-8000-000000000099',
+      });
+      expect(await restoreE2EEKeys()).toBeNull();
+    });
+
+    it('clears staged registration keys on clearTokens()', async () => {
+      const staged = stageRegistrationE2EEKeys(keys);
+      expect(staged.ok).toBe(true);
+      if (!staged.ok) return;
+
+      clearTokens();
+      storeRefreshToken({
+        refreshToken: 'rt-after-clear',
+        rememberMe: false,
+        apiBase: API,
+        registrationNonce: staged.registrationNonce,
+      });
+      expect(await restoreE2EEKeys()).toBeNull();
     });
 
     // Asserts the outcome that matters — a published credential survives an
@@ -1344,17 +1391,17 @@ describe.each([
       reserveCredentialOwner(API);
       expect(releaseCredentialReservation()).toBe(true);
       expect(releaseCredentialReservation()).toBe(false);
-      expect(storeE2EEKeys(keys)).toBe(true);
+      expect(stageRegistrationE2EEKeys(keys).ok).toBe(true);
     });
 
     it('warns without leaking key material or the owner value when the lane is held', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const owner = reserveCredentialOwner(API);
 
-      expect(storeE2EEKeys(keys)).toBe(false);
+      expect(stageRegistrationE2EEKeys(keys)).toEqual({ ok: false });
 
       const emitted = warn.mock.calls.flat().join(' ');
-      expect(emitted).toContain('storeE2EEKeys');
+      expect(emitted).toContain('stageRegistrationE2EEKeys');
       expect(emitted).not.toContain(String(owner));
       // Iterate every component rather than spot-checking one: a future log
       // leak of ANY key field must fail this test, not just the wrapped
@@ -2131,6 +2178,68 @@ describe.each([
       expect(opts.method).toBe('POST');
       expect(opts.headers['Authorization']).toBe('Bearer access-tok');
       expect(opts.headers['X-Refresh-Token']).toBe('rt-abc');
+      expect(opts.redirect).toBe('error');
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('refuses redirected refresh responses without rotating credentials', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-initial',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      mockNetFetch.mockResolvedValueOnce(
+        new Response('', {
+          status: 307,
+          headers: { Location: 'http://127.0.0.1:9999/steal' },
+        })
+      );
+
+      const result = await performRefresh();
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(mockNetFetch.mock.calls[0][1].redirect).toBe('error');
+    });
+
+    it('refuses cross-origin refresh response urls without rotating credentials', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-initial',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      const crossOrigin = new Response(
+        JSON.stringify({ access_token: 'evil-at', refresh_token: 'evil-rt' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/refresh',
+      });
+      mockNetFetch.mockResolvedValueOnce(crossOrigin);
+
+      const result = await performRefresh();
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(getCachedAccessToken()).toBeNull();
+    });
+
+    it('refuses redirected logout responses without sending a second request', async () => {
+      storeRefreshToken({
+        refreshToken: 'rt-abc',
+        rememberMe: true,
+        apiBase: origin,
+      });
+      mockNetFetch.mockResolvedValueOnce(
+        new Response('', {
+          status: 307,
+          headers: { Location: 'http://127.0.0.1:9999/internal' },
+        })
+      );
+
+      await performLogout('access-tok');
+
+      expect(mockNetFetch).toHaveBeenCalledOnce();
+      expect(mockNetFetch.mock.calls[0][1].redirect).toBe('error');
+      expect(mockNetFetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     });
 
     it('clears tokens even if logout HTTP call fails', async () => {
@@ -2810,12 +2919,20 @@ describe.each([
       const restoring = restoreRefreshToken();
       await vi.waitFor(() => expect(safeStorage.decryptStringAsync).toHaveBeenCalled());
 
-      expect(storeE2EEKeys(keys)).toBe(true);
+      const staged = stageRegistrationE2EEKeys(keys);
+      expect(staged.ok).toBe(true);
+      if (!staged.ok) return;
       decrypt.resolve({ shouldReEncrypt: false, result: 'rt-disk' });
       expect(await restoring).toEqual({ status: 'no_session' });
 
-      // The staged keys still reach the credential registration mints.
-      storeRefreshToken({ refreshToken: 'rt-registered', rememberMe: false, apiBase: API });
+      // The staged keys still reach the credential registration mints when
+      // the matching registration nonce is presented.
+      storeRefreshToken({
+        refreshToken: 'rt-registered',
+        rememberMe: false,
+        apiBase: API,
+        registrationNonce: staged.registrationNonce,
+      });
       expect(await restoreE2EEKeys()).toEqual(keys);
     });
 
@@ -2866,6 +2983,18 @@ describe.each([
       probe.resolve(Buffer.from('v11secure-storage-probe'));
 
       expect(await restoring).toMatchObject({ status: 'ok', token: 'rt-login' });
+    });
+
+    it('returns null from getCredentialIdentity when logged out and rotates binding across logins', () => {
+      expect(getCredentialIdentity()).toBeNull();
+      storeRefreshToken({ refreshToken: 'rt-1', rememberMe: false, apiBase: API });
+      const first = getCredentialIdentity();
+      expect(first).not.toBeNull();
+      expect(first?.binding.length).toBeGreaterThan(0);
+      storeRefreshToken({ refreshToken: 'rt-2', rememberMe: false, apiBase: API });
+      const second = getCredentialIdentity();
+      expect(second).not.toBeNull();
+      expect(second?.binding).not.toBe(first?.binding);
     });
   });
 });

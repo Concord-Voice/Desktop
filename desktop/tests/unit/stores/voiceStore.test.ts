@@ -32,7 +32,6 @@ beforeEach(() => {
     channelVoiceMembers: {},
     serverVoiceCounts: {},
     voiceControlsPinned: false,
-    voiceControlsPoppedOut: false,
   });
   localStorage.clear();
 });
@@ -597,27 +596,6 @@ describe('voiceStore', () => {
     });
   });
 
-  // ===== PiP windows =====
-
-  describe('PiP windows', () => {
-    it('adds PiP window', () => {
-      useVoiceStore.getState().addPipWindow('pip-1');
-      expect(useVoiceStore.getState().pipWindows).toContain('pip-1');
-    });
-
-    it('prevents duplicate PiP windows', () => {
-      useVoiceStore.getState().addPipWindow('pip-1');
-      useVoiceStore.getState().addPipWindow('pip-1');
-      expect(useVoiceStore.getState().pipWindows).toHaveLength(1);
-    });
-
-    it('removes PiP window', () => {
-      useVoiceStore.getState().addPipWindow('pip-1');
-      useVoiceStore.getState().removePipWindow('pip-1');
-      expect(useVoiceStore.getState().pipWindows).toHaveLength(0);
-    });
-  });
-
   // ===== Stream focus =====
 
   describe('stream focus', () => {
@@ -640,11 +618,6 @@ describe('voiceStore', () => {
       expect(useVoiceStore.getState().voiceControlsPinned).toBe(false);
       useVoiceStore.getState().toggleVoiceControlsPinned();
       expect(useVoiceStore.getState().voiceControlsPinned).toBe(true);
-    });
-
-    it('sets voice controls popped out', () => {
-      useVoiceStore.getState().setVoiceControlsPoppedOut(true);
-      expect(useVoiceStore.getState().voiceControlsPoppedOut).toBe(true);
     });
 
     it('sets persistent text chat height', () => {

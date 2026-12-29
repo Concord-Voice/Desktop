@@ -60,6 +60,7 @@ const phoneMfaSchema = z.object({
   consentRetentionDays: z.number().int().min(1).max(3650),
   termsUrl: disclosureUrl,
   privacyUrl: disclosureUrl,
+  mobilePolicyUrl: disclosureUrl.optional(),
   recoverySupported: z.boolean(),
   enrollmentPolicyVersion,
 });
@@ -85,6 +86,10 @@ export const ServerCapabilitiesSchema = z.object({
     oauthProviders: z.array(z.string()),
     // A bad optional disclosure must disable only phone, preserving email and OAuth.
     phoneMfa: phoneMfaSchema.optional().catch(undefined),
+    mfaRequiredAtSignup: z.boolean().optional(),
+    passkeysSupported: z.boolean().optional(),
+    termsUrl: disclosureUrl.optional(),
+    privacyPolicyUrl: disclosureUrl.optional(),
   }),
   features: z.object({
     activityHistorySupported: z.boolean().optional(),
@@ -116,10 +121,40 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane supports Mach 2+ custom vanity invite links.
      *  Absent on older self-hosted servers. */
     vanityInvitesSupported: z.boolean().optional(),
+    /** Whether this control plane serves the Airspace public server directory.
+     *  Absent on older self-hosted servers, which have no directory routes. */
+    airspaceSupported: z.boolean().optional(),
+    /** Versioned member-management supplement and pruning contract. Unsupported
+     *  versions still parse so they cannot discard unrelated capabilities. */
+    memberManagement: z.number().int().nonnegative().optional(),
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
+    /** Most participants one group DM may hold, the creator included. Absent on
+     *  older servers, which hold 10: read it through `selectMaxGroupDMMembers`. */
+    maxGroupDMMembers: z.number().int().positive().optional().catch(undefined),
+    /** Versioned collection envelopes and cursor traversal. Only an explicit
+     *  true opts the renderer into `page=v1`; absent or false keeps the legacy
+     *  one-shot reads for older control planes. */
+    collectionPagesV1: z.boolean().optional(),
   }),
+  /** User-visible settings a self-hosted operator changed from their defaults.
+   *  Absent when there are none. An entry this build cannot read becomes null, so
+   *  a newer server's setting never hides one it does know. The server enforces
+   *  every setting, so this only drives limits and copy. */
+  customizedSettings: z
+    .array(
+      z
+        .object({
+          setting: z.string(),
+          value: z.number().int().positive(),
+          default: z.number().int().positive(),
+        })
+        .nullable()
+        .catch(null)
+    )
+    .optional()
+    .catch(undefined),
 });
 
 export type ServerCapabilities = z.infer<typeof ServerCapabilitiesSchema>;
@@ -171,6 +206,13 @@ export function mfaEnforcementCapabilityOf(
     : { status: 'confirmed-unsupported' };
 }
 
+/** Group DM limit of a server that does not state one. */
+const LEGACY_MAX_GROUP_DM_MEMBERS = 10;
+
+/** Most participants a group DM may hold on this server, the creator included. */
+export const selectMaxGroupDMMembers = (state: { maxGroupDMMembers?: number }): number =>
+  state.maxGroupDMMembers ?? LEGACY_MAX_GROUP_DM_MEMBERS;
+
 interface ClientConfig {
   minVersion: string;
   featureFlags: FeatureFlags;
@@ -182,6 +224,12 @@ interface ClientConfig {
 
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
+  /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
+   *  but the operator's limit still holds, so only a server switch clears this. */
+  customizedSettings: ServerCapabilities['customizedSettings'];
+  /** Kept through a failed poll like `customizedSettings`. Read it through
+   *  `selectMaxGroupDMMembers`. */
+  maxGroupDMMembers: number | undefined;
   activityHistoryCapability: ActivityHistoryCapabilityState;
   chunkedUploadCapability: ChunkedUploadCapabilityState;
   /** Set by the capabilities fetch on both paths, like the two above. */
@@ -206,6 +254,8 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaUrl: '',
   spaIpcContract: 0,
   serverCapabilities: null,
+  customizedSettings: undefined,
+  maxGroupDMMembers: undefined,
   activityHistoryCapability: { status: 'loading' },
   chunkedUploadCapability: { status: 'loading' },
   mfaEnforcementCapability: { status: 'loading' },
@@ -219,7 +269,16 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
-  setServerCapabilities: (serverCapabilities) => set({ serverCapabilities }),
+  setServerCapabilities: (serverCapabilities) =>
+    set(
+      serverCapabilities
+        ? {
+            serverCapabilities,
+            customizedSettings: serverCapabilities.customizedSettings,
+            maxGroupDMMembers: serverCapabilities.features.maxGroupDMMembers,
+          }
+        : { serverCapabilities }
+    ),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
   setChunkedUploadCapability: (chunkedUploadCapability) => set({ chunkedUploadCapability }),
   setMfaEnforcementCapability: (mfaEnforcementCapability) => set({ mfaEnforcementCapability }),
@@ -232,6 +291,8 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaUrl: '',
       spaIpcContract: 0,
       serverCapabilities: null,
+      customizedSettings: undefined,
+      maxGroupDMMembers: undefined,
       activityHistoryCapability: { status: 'loading' },
       chunkedUploadCapability: { status: 'loading' },
       mfaEnforcementCapability: { status: 'loading' },
@@ -246,6 +307,19 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
  *  server, a failed fetch, not yet loaded) reads false. */
 export function usePurgeKeepsPinned(): boolean {
   return useClientConfigStore((s) => s.serverCapabilities?.features.purgeKeepsPinned === true);
+}
+
+/** Whether the selected server explicitly negotiated cursor-based collection
+ * pages. Unknown, absent, and false deliberately retain the legacy endpoint
+ * behavior until the server advertises this version. */
+export function isCollectionPagesV1Enabled(
+  capabilities: ServerCapabilities | null | undefined
+): boolean {
+  return capabilities?.features.collectionPagesV1 === true;
+}
+
+export function useCollectionPagesV1Enabled(): boolean {
+  return useClientConfigStore((s) => isCollectionPagesV1Enabled(s.serverCapabilities));
 }
 
 /** Whether the connected server is CONFIRMED not to take `include_pinned` on a
@@ -294,6 +368,55 @@ export function useVanityInvitesUnsupported(): boolean {
   return useClientConfigStore((s) => isVanityInvitesUnsupported(s.serverCapabilities));
 }
 
+/** Whether the connected server is CONFIRMED not to serve Airspace. Fails open
+ *  while capabilities are loading, like `isVanityInvitesUnsupported`. */
+export function isAirspaceUnsupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities !== null && capabilities.features.airspaceSupported !== true;
+}
+
+export function useAirspaceUnsupported(): boolean {
+  return useClientConfigStore((s) => isAirspaceUnsupported(s.serverCapabilities));
+}
+
 export function usePhoneMfa(): PhoneMfaCapability | undefined {
   return useClientConfigStore((s) => s.serverCapabilities?.auth.phoneMfa);
+}
+
+export const DEFAULT_TERMS_URL = 'https://concordvoice.com/terms';
+export const DEFAULT_PRIVACY_POLICY_URL = 'https://concordvoice.com/privacy-policy';
+export const DEFAULT_MOBILE_POLICY_URL = 'https://concordvoice.com/mobile-terms';
+
+export function useMfaRequiredAtSignup(): boolean {
+  return useClientConfigStore((s) => s.serverCapabilities?.auth.mfaRequiredAtSignup === true);
+}
+
+export function usePasskeysSupported(): boolean {
+  return useClientConfigStore((s) => s.serverCapabilities?.auth.passkeysSupported === true);
+}
+
+export function useLegalUrls(): {
+  termsUrl: string;
+  privacyPolicyUrl: string;
+  mobilePolicyUrl: string;
+} {
+  const termsUrl = useClientConfigStore((s) => s.serverCapabilities?.auth.termsUrl);
+  const privacyPolicyUrl = useClientConfigStore((s) => s.serverCapabilities?.auth.privacyPolicyUrl);
+  const mobilePolicyUrl = useClientConfigStore(
+    (s) => s.serverCapabilities?.auth.phoneMfa?.mobilePolicyUrl
+  );
+  return {
+    termsUrl: termsUrl ?? DEFAULT_TERMS_URL,
+    privacyPolicyUrl: privacyPolicyUrl ?? DEFAULT_PRIVACY_POLICY_URL,
+    mobilePolicyUrl: mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL,
+  };
+}
+
+/** The per-file attachment limit a self-hosted operator set for everyone, or
+ *  undefined when the server uses the default. */
+export function useAttachmentLimitSetting(): { value: number; default: number } | undefined {
+  return (
+    useClientConfigStore((s) =>
+      s.customizedSettings?.find((c) => c?.setting === 'attachmentMaxBytes')
+    ) ?? undefined
+  );
 }

@@ -152,6 +152,22 @@ describe('ChannelList', () => {
     expect(mockFetch).toHaveBeenCalledWith('server-1');
   });
 
+  it('keeps an explicit retry available when a failed refresh retained channels', () => {
+    const mockFetch = vi.fn() as unknown as (serverId: string) => Promise<void>;
+    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      channels: [mockChannel],
+      isLoading: false,
+      error: 'Network error',
+      fetchChannels: mockFetch,
+    });
+    renderChannelList();
+
+    expect(screen.getByText('general')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Retry'));
+    expect(mockFetch).toHaveBeenCalledWith('server-1');
+  });
+
   // ── Rendering Channels ──
 
   it('renders text channels with hash icon', () => {

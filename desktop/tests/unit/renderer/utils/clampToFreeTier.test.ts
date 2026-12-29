@@ -249,6 +249,11 @@ describe('clampToFreeTier — #2163 screenshare res/fps tiered clamp', () => {
     expect(changed).toBe(false);
   });
 
+  it.each(['0x0', 'constructor'])('leaves the damaged resolution %s to capture', (res) => {
+    const settings = { ...FREE_SETTINGS, screenResolution: res, screenFrameRate: 60 };
+    expect(clampToFreeTier(settings, FREE_ENTITLEMENT)).toEqual({ settings, changed: false });
+  });
+
   it('is a no-op for a premium (native) entitlement', () => {
     const { settings, changed } = clampToFreeTier(
       { ...FREE_SETTINGS, screenResolution: '4K', screenFrameRate: 60 },

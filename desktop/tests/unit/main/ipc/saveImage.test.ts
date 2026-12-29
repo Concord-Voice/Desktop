@@ -18,6 +18,7 @@ vi.mock('node:fs/promises', () => {
 import { dialog, ipcMain } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { setForeground } from '@/main/connectionRegistry';
+import { _resetModalMutexForTesting, modalInFlight, tryAcquireModal } from '@/main/modalMutex';
 import { registerSaveImageHandler, safeImageName } from '@/main/ipc/saveImage';
 import { bindTestSender, type BoundSenderFixture } from './boundSenderFixture';
 
@@ -43,6 +44,7 @@ describe('image:saveAs IPC handler', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetModalMutexForTesting();
     mockWriteFile.mockResolvedValue(undefined);
     fx = bindTestSender();
     registerSaveImageHandler(() => null);
@@ -131,6 +133,56 @@ describe('image:saveAs IPC handler', () => {
     mockWriteFile.mockRejectedValue(new Error('ENOSPC'));
     const result = await handler(trusted(), new Uint8Array([1]).buffer, 'x.png');
     expect(result).toEqual({ ok: false, reason: 'write-failed' });
+  });
+
+  describe('the modal slot', () => {
+    const save = () => handler(trusted(), new Uint8Array([1]).buffer, 'x.png');
+
+    it('holds it while the dialog is open and frees it before the file is written', async () => {
+      let settle: (value: { canceled: boolean; filePath: string }) => void = () => {};
+      mockDialog.showSaveDialog.mockReturnValue(
+        new Promise((resolve) => {
+          settle = resolve;
+        })
+      );
+      const heldAtWrite: Array<string | null> = [];
+      mockWriteFile.mockImplementation(async () => {
+        heldAtWrite.push(modalInFlight());
+      });
+
+      const pending = save();
+      await vi.waitFor(() => expect(mockDialog.showSaveDialog).toHaveBeenCalledTimes(1));
+      expect(modalInFlight()).toBe('save-dialog');
+
+      settle({ canceled: false, filePath: '/tmp/pic.png' });
+      expect(await pending).toEqual({ ok: true });
+      expect(heldAtWrite).toEqual([null]);
+      expect(modalInFlight()).toBeNull();
+    });
+
+    it('frees it when the user cancels', async () => {
+      mockDialog.showSaveDialog.mockResolvedValue({ canceled: true });
+      await save();
+      expect(modalInFlight()).toBeNull();
+    });
+
+    it('frees it when the dialog rejects, and writes nothing', async () => {
+      mockDialog.showSaveDialog.mockRejectedValue(new Error('dialog failed'));
+      await expect(save()).rejects.toThrow('dialog failed');
+      expect(modalInFlight()).toBeNull();
+      expect(mockWriteFile).not.toHaveBeenCalled();
+    });
+
+    it('answers cancelled with no dialog while another modal holds it, and leaves it held', async () => {
+      const release = tryAcquireModal('billing');
+
+      expect(await save()).toEqual({ ok: true, canceled: true });
+
+      expect(mockDialog.showSaveDialog).not.toHaveBeenCalled();
+      expect(mockWriteFile).not.toHaveBeenCalled();
+      expect(modalInFlight()).toBe('billing');
+      release?.();
+    });
   });
 
   // #86: the dialog is modal over the shared window and the path the user picks gets the

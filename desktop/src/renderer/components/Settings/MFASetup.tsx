@@ -8,7 +8,9 @@ import {
   type ApiRequestContext,
 } from '../../services/system/requestContext';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { base64urlToBuffer, bufferToBase64url } from '../../utils/crypto/base64url';
+import { bufferToBase64url } from '../../utils/crypto/base64url';
+import { canRunWebAuthn, createCredential } from '../../utils/webauthnCeremony';
+import { parseCreationOptions } from '../../utils/webauthnOptions';
 import TOTPInput from '../Auth/TOTPInput';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
@@ -251,15 +253,12 @@ function classifyWebAuthnError(err: unknown): string {
 type PlatformAuthenticatorAvailability = 'available' | 'unsupported-origin' | 'unavailable';
 
 /**
- * Custom bundled and cached SPA origins cannot start any WebAuthn ceremony.
- * A supported origin still asks the browser whether a device authenticator exists.
+ * A page that can start no WebAuthn ceremony (a plain-http page, or a bundled one with a
+ * plain-http server or a shell without the security-key window) cannot enroll. Any other page still asks the
+ * browser whether a device authenticator exists.
  */
 async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticatorAvailability> {
-  const { protocol, hostname } = globalThis.location;
-  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
-  const supportsWebAuthn =
-    globalThis.isSecureContext && (protocol === 'https:' || (protocol === 'http:' && isLoopback));
-  if (!supportsWebAuthn) return 'unsupported-origin';
+  if (!canRunWebAuthn()) return 'unsupported-origin';
   if (typeof PublicKeyCredential === 'undefined') return 'unavailable';
 
   const isAvailable = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
@@ -272,7 +271,7 @@ async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticato
   }
 }
 
-type CreationOptions = PublicKeyCredentialCreationOptions & Record<string, unknown>;
+type CreationOptions = PublicKeyCredentialCreationOptions;
 
 /** The backup codes verify-setup answers with; none for any other body. */
 function readBackupCodes(data: unknown): string[] {
@@ -291,24 +290,12 @@ function readTotpSetup(data: unknown): { otpauthUrl: string; secret: string } | 
     : null;
 }
 
-/** The creation options registration begin answers with, or null for any other body. */
-function readCreationOptions(data: unknown): CreationOptions | null {
-  if (typeof data !== 'object' || data === null || !('publicKey' in data)) return null;
-  const { publicKey } = data;
-  return typeof publicKey === 'object' && publicKey !== null
-    ? (publicKey as CreationOptions)
-    : null;
-}
-
-/** Convert base64url-encoded fields in WebAuthn options to ArrayBuffers. */
-function decodeWebAuthnOptions(options: CreationOptions): void {
-  options.challenge = base64urlToBuffer(options.challenge as unknown as string);
-  const user = options.user as unknown as Record<string, unknown>;
-  user.id = base64urlToBuffer(user.id as string);
-  if (options.excludeCredentials) {
-    for (const cred of options.excludeCredentials as Array<{ id: unknown }>) {
-      cred.id = base64urlToBuffer(cred.id as string);
-    }
+/** The creation options registration begin answers with, validated against the selected server RP. */
+function parseBeginCreationOptions(data: unknown, apiBase: string): CreationOptions | null {
+  try {
+    return parseCreationOptions(data, apiBase);
+  } catch {
+    return null;
   }
 }
 
@@ -320,7 +307,7 @@ const REGISTRATION_TIMEOUT_MS = 60000;
  * Aborting `signal` closes the browser's prompt and ends the wait at once. The
  * timeout is cleared however the wait ends, so no timer outlives it.
  */
-async function createCredential(
+async function registerCredential(
   options: CreationOptions,
   signal: AbortSignal,
   timeoutMessage: string
@@ -341,7 +328,7 @@ async function createCredential(
   });
   try {
     const credential = (await Promise.race([
-      navigator.credentials.create({ publicKey: options, signal: ceremony.signal }),
+      createCredential(options, ceremony.signal),
       givenUp,
     ])) as PublicKeyCredential | null;
     if (!credential) throw new Error('No credential returned');
@@ -416,7 +403,7 @@ type WebAuthnStep = 'password' | 'registering' | 'done';
 
 interface MFASetupProps {
   method: SetupMethod;
-  credentialType?: 'hardware' | 'platform';
+  credentialType?: 'hardware' | 'platform' | 'passkey';
   /**
    * True if the user already has MFA enabled. Wording only: which code the
    * step asks for comes from `GET /mfa/step-up`, never from this.
@@ -700,7 +687,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
   // ── WebAuthn Flow ──────────────────────────────────────────────────
 
-  const keyName = credentialName || 'Security Key';
+  const keyName = credentialName || (credentialType === 'passkey' ? 'Passkey' : 'Security Key');
 
   /**
    * The browser ceremony and the finish request, once begin accepted. Never
@@ -716,13 +703,11 @@ const MFASetup: React.FC<MFASetupProps> = ({
     const ceremony = new AbortController();
     ceremonyRef.current = ceremony;
     try {
-      // Convert base64url fields for WebAuthn API
-      decodeWebAuthnOptions(options);
       const timeoutMessage =
         credentialType === 'platform'
           ? 'Registration timed out. Follow your device prompt and try again.'
-          : 'Registration timed out. Touch your security key or follow your browser prompt and try again.';
-      const credential = await createCredential(options, ceremony.signal, timeoutMessage);
+          : 'Registration timed out. Touch your security key or follow the prompt on your screen and try again.';
+      const credential = await registerCredential(options, ceremony.signal, timeoutMessage);
       if (ceremonyRef.current !== ceremony) return;
       await sendRegistrationFinish(credential, keyName, context);
       if (!apiRequestContextIsCurrent(context)) return;
@@ -753,7 +738,10 @@ const MFASetup: React.FC<MFASetupProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return result;
-    const options = result.kind === 'accepted' ? readCreationOptions(result.data) : null;
+    const options =
+      result.kind === 'accepted'
+        ? parseBeginCreationOptions(result.data, context.serverSelection.apiBase)
+        : null;
     if (options === null) return refuseBegin(result);
     // Show the "waiting for key" step before triggering the browser dialog
     setWebauthnStep('registering');
@@ -956,7 +944,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
   return (
     <div className="mfa-setup-wizard">
       <h3 tabIndex={-1} ref={headingRef}>
-        {credentialType === 'platform' ? 'Set Up Platform Authenticator' : 'Set Up Security Key'}
+        {webAuthnSetupHeading(credentialType)}
       </h3>
 
       {webauthnStep === 'password' &&
@@ -972,8 +960,14 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
       {webauthnStep === 'done' && (
         <div className="mfa-setup-step mfa-setup-success">
-          <h4>Security Key Registered!</h4>
-          <p>Your security key is now active and protecting your account.</p>
+          <h4>
+            {credentialType === 'passkey' ? 'Passkey Registered!' : 'Security Key Registered!'}
+          </h4>
+          <p>
+            {credentialType === 'passkey'
+              ? 'Your passkey is now active and can be used to sign in and verify your account.'
+              : 'Your security key is now active and protecting your account.'}
+          </p>
           <button className="btn btn-primary" onClick={onComplete}>
             Done
           </button>
@@ -1356,7 +1350,7 @@ const PlatformAuthenticatorPreflight: React.FC<{
 };
 
 /** Waiting prompt shown during WebAuthn key registration. */
-const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' }> = ({
+const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' | 'passkey' }> = ({
   credentialType,
 }) => (
   <>
@@ -1373,19 +1367,31 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
       <path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
     </svg>
     <p>
-      <strong>
-        {credentialType === 'platform'
-          ? 'Waiting for your platform authenticator...'
-          : 'Waiting for your security key...'}
-      </strong>
+      <strong>{webAuthnWaitingPrompt(credentialType)}</strong>
     </p>
     <p className="mfa-modal-desc">
-      {credentialType === 'platform'
-        ? 'Follow your device prompt to approve this key.'
-        : 'Touch your security key or follow your browser prompt.'}
+      {credentialType === 'passkey' || credentialType === 'platform'
+        ? 'Follow your device prompt to create and approve this credential.'
+        : 'Touch your security key or follow the prompt on your screen.'}
     </p>
   </>
 );
+
+function webAuthnSetupHeading(
+  credentialType: 'passkey' | 'platform' | 'hardware' | string
+): string {
+  if (credentialType === 'passkey') return 'Set Up Passkey';
+  if (credentialType === 'platform') return 'Set Up Platform Authenticator';
+  return 'Set Up Security Key';
+}
+
+function webAuthnWaitingPrompt(
+  credentialType: 'passkey' | 'platform' | 'hardware' | string
+): string {
+  if (credentialType === 'passkey') return 'Waiting for your passkey...';
+  if (credentialType === 'platform') return 'Waiting for your platform authenticator...';
+  return 'Waiting for your security key...';
+}
 
 // ── QR Code component (renders locally via canvas → data URL) ──────────
 

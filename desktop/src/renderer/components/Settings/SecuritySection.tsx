@@ -21,6 +21,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import PasswordChangeForm from '../Profile/PasswordChangeForm';
 import MFATierSelector, { WebAuthnCredential } from './MFATierSelector';
 import MFASetup from './MFASetup';
+import BackupEmailsSection from './BackupEmailsSection';
 import { submitMfaStepUp, type MfaSeamHandler } from './mfaStepUp';
 import ErrorBanner from './ErrorBanner';
 import BackupCodeDisplay from './BackupCodeDisplay';
@@ -108,6 +109,8 @@ async function readRevokeAnswer(response: Response): Promise<RevokeAnswer> {
 interface MFAStatusFetchResult {
   methods: string[];
   recoveryOnly: string[];
+  emailPhoneHardened?: boolean;
+  recoveryHardened: boolean;
   backupRemaining: number | undefined;
   backupEmail: string;
   credentials: WebAuthnCredential[];
@@ -127,6 +130,9 @@ async function fetchMFAStatusData(): Promise<MFAStatusFetchResult | null> {
     const result: MFAStatusFetchResult = {
       methods: data.methods || [],
       recoveryOnly: data.recovery_only_methods || [],
+      emailPhoneHardened:
+        typeof data.email_phone_hardened === 'boolean' ? data.email_phone_hardened : undefined,
+      recoveryHardened: data.recovery_hardened === true,
       backupRemaining: data.backup_codes_remaining,
       backupEmail: data.backup_email || '',
       credentials: [],
@@ -655,6 +661,8 @@ const SecuritySection: React.FC = () => {
     phoneMfaCapability,
     hasStandardFactor
   );
+  const [emailPhoneHardened, setEmailPhoneHardened] = useState<boolean>();
+  const [recoveryHardened, setRecoveryHardened] = useState(false);
   const [mfaRecoveryOnly, setMfaRecoveryOnly] = useState<string[]>([]);
   const [mfaBackupRemaining, setMfaBackupRemaining] = useState<number | undefined>();
   const [mfaWebauthnCredentials, setMfaWebauthnCredentials] = useState<WebAuthnCredential[]>([]);
@@ -666,9 +674,10 @@ const SecuritySection: React.FC = () => {
   const [mfaSetupMethod, setMfaSetupMethod] = useState<'totp' | 'webauthn' | 'email-sms' | null>(
     null
   );
-  const [webauthnCredentialType, setWebauthnCredentialType] = useState<'hardware' | 'platform'>(
-    'hardware'
-  );
+  const [webauthnCredentialType, setWebauthnCredentialType] = useState<
+    'hardware' | 'platform' | 'passkey'
+  >('hardware');
+  const [backupEmailsOpened, setBackupEmailsOpened] = useState(false);
   // A TOTP or key setup finished in this visit: what lets "Back to …" appear.
   const [mfaSetupCompleted, setMfaSetupCompleted] = useState(false);
 
@@ -722,7 +731,10 @@ const SecuritySection: React.FC = () => {
     }
     setMfaStatusLoad('ready');
     setMfaMethods(data.methods);
+    useAuthStore.getState().setHasMfaEnabled?.(data.methods.length > 0);
     setMfaRecoveryOnly(data.recoveryOnly);
+    setEmailPhoneHardened(data.emailPhoneHardened);
+    setRecoveryHardened(data.recoveryHardened);
     setMfaBackupRemaining(data.backupRemaining);
     setMfaBackupEmail(data.backupEmail);
     setMfaWebauthnCredentials(data.credentials);
@@ -948,7 +960,7 @@ const SecuritySection: React.FC = () => {
     const result = await submitMfaStepUp(
       '/api/v1/mfa/email-sms/disable',
       'POST',
-      {},
+      emailPhoneHardened !== undefined && mfaMethods.includes('email') ? { method: 'email' } : {},
       { password, mfaCode },
       { context }
     );
@@ -980,21 +992,22 @@ const SecuritySection: React.FC = () => {
     return result;
   };
 
-  // Nothing shows the flag while the hardened toggle is dormant, so an
-  // accepted change has no state to update.
-  const handleToggleRecoveryHardened: MfaSeamHandler<[enabled: boolean]> = (
+  const handleToggleRecoveryHardened: MfaSeamHandler<[enabled: boolean]> = async (
     enabled,
     password,
     mfaCode,
     context
-  ) =>
-    submitMfaStepUp(
+  ) => {
+    const result = await submitMfaStepUp(
       '/api/v1/mfa/recovery-hardened',
       'PUT',
-      { enabled },
+      { enabled, scope: 'email_phone' },
       { password, mfaCode },
       { context }
     );
+    if (result.kind === 'accepted' && apiRequestContextIsCurrent(context)) void fetchMFAStatus();
+    return result;
+  };
 
   const handleToggleRecoveryOnly: MfaSeamHandler<[method: string, recoveryOnly: boolean]> = async (
     method,
@@ -1073,6 +1086,8 @@ const SecuritySection: React.FC = () => {
         <MFATierSelector
           activeMethods={mfaMethods}
           recoveryOnlyMethods={mfaRecoveryOnly}
+          emailPhoneHardened={emailPhoneHardened}
+          recoveryHardened={recoveryHardened}
           backupCodesRemaining={mfaBackupRemaining}
           webauthnCredentials={mfaWebauthnCredentials}
           backupEmail={mfaBackupEmail}
@@ -1095,12 +1110,25 @@ const SecuritySection: React.FC = () => {
                 capability={phoneMfaCapability}
                 onEnrollmentStatus={setPhoneEnrolled}
                 hasStandardFactor={hasStandardFactor}
+                emailPhoneHardened={emailPhoneHardened}
                 onChanged={() => void fetchMFAStatus()}
               />
             ) : undefined
           }
         />
       )}
+      <details
+        className="backup-emails-disclosure"
+        onToggle={(e) => {
+          if (e.currentTarget.open && !backupEmailsOpened) setBackupEmailsOpened(true);
+        }}
+      >
+        <summary>Account &amp; Backup Emails</summary>
+        <BackupEmailsSection
+          autoLoad={backupEmailsOpened}
+          onChanged={() => void fetchMFAStatus()}
+        />
+      </details>
     </>
   );
 
@@ -1149,7 +1177,21 @@ const SecuritySection: React.FC = () => {
         <PasswordChangeForm />
       </CollapsibleSection>
 
-      <CollapsibleSection id="section-mfa" title="Multi-Factor Authentication">
+      <CollapsibleSection
+        id="section-mfa"
+        title="Multi-Factor Authentication"
+        badge={
+          mfaStatusLoad === 'ready' && mfaMethods.length === 0 ? (
+            <span
+              className="settings-nav-badge settings-nav-badge--warning"
+              title="Two-factor authentication is not enabled"
+              aria-label="Two-factor authentication is not enabled"
+            >
+              !
+            </span>
+          ) : undefined
+        }
+      >
         <p className="settings-section-description">
           Add an extra layer of security to your account. When enabled, you&apos;ll need both your
           password and a second factor to sign in.

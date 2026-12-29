@@ -165,7 +165,7 @@ describe('submitPendingSSOAgeAssurance', () => {
     }
   );
 
-  it('degrades silently on pre-v43 shells missing consumePendingAgeAssurance', async () => {
+  it('degrades silently on pre-v48 shells missing consumePendingAgeAssurance', async () => {
     (globalThis as unknown as { electron?: unknown }).electron = {
       ...originalElectron,
       sso: {},

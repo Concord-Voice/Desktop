@@ -86,6 +86,8 @@ export interface SSOCompleteRegistrationPayload {
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   publicKey: string;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
 }
 
 export interface SSOCompleteLinkPayload {
@@ -100,7 +102,7 @@ export interface SSOCompleteLinkPayload {
  * `/api/v1/auth/mfa/verify`, and conditionally stores the resulting credential
  * under that owner — no refresh token crosses back to the renderer. `code` is
  * the TOTP/backup value; `assertion` is the WebAuthn assertion collected by the
- * renderer's ceremony (main cannot perform `navigator.credentials.get`).
+ * renderer's ceremony, through main's security-key window on the bundled origins.
  */
 export interface SSOCompleteMFAPayload {
   provider: 'google' | 'apple';

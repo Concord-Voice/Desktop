@@ -184,6 +184,34 @@ describe('PhoneChallenge', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('radio', { name: 'WhatsApp' })).toBeChecked();
   });
+  it('explains a refused send and lets the user choose another route', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        response(422, { error: 'raw provider text', code: 'phone_route_unavailable' })
+      )
+      .mockResolvedValueOnce(response(202, receipt()));
+    mount();
+    fireEvent.click(screen.getByRole('radio', { name: 'WhatsApp' }));
+    fireEvent.click(sendButton());
+    await act(async () => {});
+    expect(screen.getByRole('alert')).toHaveTextContent(/isn’t available right now/i);
+    expect(screen.queryByText(/raw provider text/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /text message/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.click(sendButton());
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ route: 'text' });
+    expect(screen.getByText(/request accepted/i)).toBeInTheDocument();
+  });
+  it('mentions the text message fallback only when WhatsApp is offered', () => {
+    const { unmount } = mount();
+    expect(screen.getByText(/If WhatsApp cannot deliver a code/)).toBeInTheDocument();
+    unmount();
+    mount({ offer: { ...offer, routes: ['text'] } });
+    expect(screen.queryByText(/If WhatsApp cannot deliver a code/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Message and data rates may apply/)).toBeInTheDocument();
+  });
   it('uses a 429 Retry-After deadline without sending again before retry is available', async () => {
     fetchMock.mockResolvedValue(response(429, { error: 'Slow down' }, { 'Retry-After': '30' }));
     mount();

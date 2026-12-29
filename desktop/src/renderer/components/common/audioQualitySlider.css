@@ -225,8 +225,9 @@
 }
 
 .settings-tier-lock-glyph {
-  font-size: 0.85em;
-  margin-left: 3px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
   line-height: 1;
   vertical-align: middle;
 }
@@ -242,7 +243,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--bg-secondary, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--accent-secondary, var(--accent-primary));
+  border: 1px solid var(--border-color);
 }
 
 .settings-tier-lock-popover-text {
@@ -253,6 +254,9 @@
 /* L2: the inline chip surfaced after a locked ptime selection snaps back. */
 .settings-row-premium-note {
   display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 4px;
 }
 

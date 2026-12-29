@@ -201,14 +201,22 @@ const PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string }> = [
   },
 ];
 
+/** Upper bound on input length passed through PII sanitization regexes. */
+export const MAX_SANITIZE_INPUT_CHARS = 16_384;
+const SANITIZE_TRUNCATION_SUFFIX = '...[truncated]';
+
 /**
  * Sanitize a string by running each PII pattern in order. Returns the
  * sanitized copy; the input is not mutated. Empty / non-string inputs are
- * coerced to '' so callers can safely chain.
+ * coerced to '' so callers can safely chain. Oversized inputs are truncated
+ * before regex scanning to keep sanitization time bounded.
  */
 export function sanitize(input: string): string {
   if (typeof input !== 'string' || input.length === 0) return '';
-  let out = input;
+  let out =
+    input.length > MAX_SANITIZE_INPUT_CHARS
+      ? `${input.slice(0, MAX_SANITIZE_INPUT_CHARS)}${SANITIZE_TRUNCATION_SUFFIX}`
+      : input;
   for (const { re, replacement } of PATTERNS) {
     out = out.replace(re, replacement);
   }

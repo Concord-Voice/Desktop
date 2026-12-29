@@ -13,6 +13,7 @@ import {
   createJitteredRefetch,
   createPermissionRefresh,
   OWN_REFRESH_DEBOUNCE_MS,
+  ROLES_REFRESH_JITTER_MS,
   SERVER_REFRESH_JITTER_MS,
   type PermissionRefresh,
 } from '@/renderer/services/system/permissionRefresh';
@@ -617,5 +618,45 @@ describe('teardown', () => {
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1000);
     expect(fetchServerPermissions).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+  });
+});
+
+describe('rolesChanged', () => {
+  const fetchRoles = vi.fn();
+
+  beforeEach(() => {
+    fetchRoles.mockReset().mockResolvedValue(undefined);
+    usePermissionStore.setState({ fetchRoles });
+  });
+
+  it('ignores unknown servers without arming a timer', () => {
+    refresh.rolesChanged(UNKNOWN_SERVER);
+    expect(jitterMs).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(ROLES_REFRESH_JITTER_MS);
+    expect(fetchRoles).not.toHaveBeenCalled();
+  });
+
+  it('coalesces repeated events for the same known server using ROLES_REFRESH_JITTER_MS', () => {
+    refresh.rolesChanged(SERVER_A);
+    refresh.rolesChanged(SERVER_A);
+
+    expect(jitterMs).toHaveBeenCalledExactlyOnceWith(ROLES_REFRESH_JITTER_MS);
+    vi.advanceTimersByTime(1000);
+    expect(fetchRoles).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+  });
+
+  it('clears pending role timers on dispose and authGeneration change', () => {
+    refresh.rolesChanged(SERVER_A);
+    refresh.dispose();
+    vi.advanceTimersByTime(ROLES_REFRESH_JITTER_MS);
+    expect(fetchRoles).not.toHaveBeenCalled();
+
+    const next = createPermissionRefresh({ jitterMs });
+    next.rolesChanged(SERVER_A);
+    useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+    vi.advanceTimersByTime(ROLES_REFRESH_JITTER_MS);
+    expect(fetchRoles).not.toHaveBeenCalled();
+    next.dispose();
   });
 });

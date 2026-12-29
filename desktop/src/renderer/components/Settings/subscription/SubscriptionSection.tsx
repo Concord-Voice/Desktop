@@ -111,7 +111,7 @@ const SubscriptionSection: React.FC = () => {
           )}
           <RememberedDisclosure
             id="subscription-benefits"
-            summary="View benefits"
+            summary={BILLING_COPY.compareFeaturesSummary}
             className="subscription-benefits"
             summaryClassName="subscription-benefits-summary"
           >

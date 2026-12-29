@@ -169,6 +169,7 @@ describe('Login key-recovery prompt under App routing gate (#2346)', () => {
     vi.mocked(e2eeService.wasTornDownSince).mockReturnValue(false);
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
+      features: {},
     });
   });
 

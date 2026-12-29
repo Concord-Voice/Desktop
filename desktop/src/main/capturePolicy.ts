@@ -6,8 +6,8 @@
 // a live record, and (e) the capture-lease holder, or able to take the §5.2 legacy
 // implicit lease right now. (a)-(d) are checked here, in that order, BEFORE any lease
 // question: `legacyAcquire` GRANTS as a side effect and its contract is "the caller has
-// proven a primary main frame", so asking it first would hand a PiP or a subframe of a
-// free foreground connection the lease. Breaks if a lease call moves above the frame
+// proven a primary main frame", so asking it first would hand a subframe of a free
+// foreground connection the lease. Breaks if a lease call moves above the frame
 // checks, or if a missing `ctx` is read as permissive.
 //
 // A CHECK is a status query and never takes a lease. Under 'bound-primary-main-frame'

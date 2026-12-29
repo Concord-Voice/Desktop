@@ -25,6 +25,7 @@ import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { runRecoveryModule } from '../../utils/runtime/runRecoveryModule';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
+import { markAllAuthenticatedMediaStale } from '../ui/useAuthenticatedMediaUrl';
 import {
   beginPostLoginHydrationGuard,
   isHydrationLifecycleCurrent,
@@ -507,6 +508,7 @@ function handleReconnected(
         if (!isHydrationLifecycleCurrent(guard)) return;
         await useFriendStore.getState().fetchRequests(guard);
         if (!isHydrationLifecycleCurrent(guard)) return;
+        markAllAuthenticatedMediaStale();
         globalThis.dispatchEvent(new CustomEvent('connection-recovered'));
       },
       'recoveryReset'
@@ -541,6 +543,7 @@ function handleReconnected(
     useConnectionStore.getState().reset({ preserveVoiceRejoin: true });
     // The socket does not replay missed messages. The purge disconnect fence
     // may also have cleared the mounted chat, so request its guarded backfill.
+    markAllAuthenticatedMediaStale();
     globalThis.dispatchEvent(new CustomEvent('connection-recovered'));
     if (e2eeService.isInitialized) {
       e2eeService.processPendingKeyRequests().catch(() => {});

@@ -30,8 +30,8 @@
 /* Utility is entirely conditional. StreamControls LOOKS unconditional in the
    JSX, which is why this rule reads as dead code, but it opens with
    `if (context !== 'voiceView') return null` — so in a `persistent` context
-   with no linked text channel, no Electron PiP and no onPopOut this cluster
-   renders zero children. An
+   with no linked text channel, no pop-out support and no share of your own this
+   cluster renders zero children. An
    empty flex item still consumes a column-gap on BOTH sides, so without this
    it opens a 24px hole between Share and Leave that looks like a missing
    control. React renders falsy branches as nothing, so :empty genuinely
@@ -285,7 +285,7 @@
   background-color: var(--bg-hover);
 }
 
-/* ─── PiP Menu ─────────────────────────────────────────────────── */
+/* ─── More menu ────────────────────────────────────────────────── */
 
 .voice-controls__utility-wrap {
   position: relative;

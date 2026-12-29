@@ -5,14 +5,19 @@ import path from "node:path";
  *
  * RC-1..RC-3 are automatic and are computed from concrete inputs only:
  *  - RC-1 / RC-2: repository-relative paths, taken from `context_files` that
- *    exist in the repo and from the paths a requested branch changes. No
- *    prompt text is ever inspected.
- *  - RC-3: a reference to a prior audit-ledger entry written by this bridge
- *    for `red-team` whose output reports a CRITICAL or HIGH finding (P0/P1).
+ *    exist in the repo (canonicalized via `realpath` before evaluation) and
+ *    from the paths a requested branch changes. No prompt text is ever
+ *    inspected. These are caller-supplied path intent-routing heuristics, not
+ *    an authorization boundary.
+ *  - RC-3: a reference to a completed, zero-exit, in-process `red-team` run
+ *    tracked by this bridge (and recorded in a valid audit-ledger hash chain)
+ *    whose `stdout` contains a structured `ESCALATE:` or `SEVERITY:` line for
+ *    `P0`, `P1`, `CRITICAL`, or `HIGH`.
  *
  * RC-4 is a human override, asked through MCP elicitation only when RC-1..RC-3
- * do not admit the dispatch. If the client cannot elicit, or the human does
- * not explicitly approve, the dispatch is refused (fail closed).
+ * do not admit the dispatch. It is the only criterion that requires human
+ * authorization. If the client cannot elicit, or the human does not
+ * explicitly approve, the dispatch is refused (fail closed).
  */
 
 export type Criterion = "RC-1" | "RC-2" | "RC-3" | "RC-4";
@@ -36,6 +41,9 @@ export const RC2_PREFIXES = [
 ];
 
 export const RC3_SOURCE_ROLES = ["red-team"] as const;
+
+/** Line-anchored structured escalation marker required for RC-3 admission. */
+export const ESCALATION_MARKER_RE = /^[ \t]*(?:ESCALATE|SEVERITY)[ \t]*:[ \t]*(?:P0|P1|CRITICAL|HIGH)\b/m;
 
 /** Normalize to a repo-relative POSIX path; null when it escapes the repo or is absolute. */
 export function normalizeRepoPath(p: string): string | null {
@@ -73,8 +81,8 @@ export interface EscalationEvidence {
 export function evaluateEscalation(evidence: EscalationEvidence | null): boolean {
   if (!evidence) return false;
   if (!(RC3_SOURCE_ROLES as readonly string[]).includes(evidence.agentRole)) return false;
-  // Case-sensitive: red-team reports severities as CRITICAL / HIGH / MEDIUM.
-  return /\b(P0|P1|CRITICAL|HIGH)\b/.test(evidence.outputSummary);
+  // Line-anchored structured marker so prose mentioning P0/HIGH cannot escalate.
+  return ESCALATION_MARKER_RE.test(evidence.outputSummary);
 }
 
 export type ElicitOutcome = "approved" | "declined" | "unsupported";

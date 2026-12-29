@@ -2,10 +2,15 @@ import { act, fireEvent, render, screen } from '../../../test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PhoneDisclosure,
+  phoneConsentText,
   PhoneRetry,
   PhoneRoutePicker,
 } from '@/renderer/components/Auth/PhoneDelivery';
 import type { PhoneMfaCapability, PhoneRoute } from '@/renderer/stores/ui/clientConfigStore';
+import {
+  resetRuntimeServerBase,
+  setRuntimeServerBase,
+} from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 const NOW = new Date('2026-12-14T12:00:00Z').valueOf();
@@ -65,11 +70,10 @@ describe('PhoneDisclosure', () => {
     resetAllStores();
   });
 
-  it('explains rates, the first-attempt SMS, retention, withdrawal, and the operator policies', () => {
+  it('explains the weaker protection, retention, withdrawal, and the operator policies', () => {
     render(<PhoneDisclosure capability={capability} />);
 
-    expect(screen.getByText(/message and data rates may apply/i)).toBeInTheDocument();
-    expect(screen.getByText(/SMS on the first attempt/i)).toBeInTheDocument();
+    expect(screen.getByText(/less secure than an authenticator app/i)).toBeInTheDocument();
     expect(screen.getByText(/30 days/i)).toBeInTheDocument();
     expect(screen.getByText(/withdraw/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /terms/i })).toHaveAttribute(
@@ -80,6 +84,45 @@ describe('PhoneDisclosure', () => {
       'href',
       capability.privacyUrl
     );
+  });
+});
+
+describe('phoneConsentText', () => {
+  beforeEach(() => {
+    resetAllStores();
+  });
+  afterEach(() => {
+    resetRuntimeServerBase();
+  });
+
+  it('names Concord Voice and its terms on the official service', () => {
+    setRuntimeServerBase('https://api.concordvoice.chat');
+    expect(phoneConsentText('text')).toBe(
+      'I agree to receive verification codes by text message from Concord Voice at this number. One message per request. Standard message and data rates may apply. Reply STOP to opt out, HELP for help.'
+    );
+    expect(phoneConsentText('whatsapp')).toBe(
+      'I agree to receive verification codes from Concord Voice in WhatsApp at this number. If WhatsApp cannot deliver a code, Concord Voice may send it by text message instead. Standard message and data rates may apply.'
+    );
+    render(<PhoneDisclosure capability={capability} />);
+    expect(screen.getByRole('link', { name: 'Mobile Verification Terms' })).toBeInTheDocument();
+  });
+
+  it.each([
+    'https://chat.operator.example',
+    'https://api.concordvoice.chat.operator.example',
+    'https://api.concordvoice.chat:8443',
+    'http://api.concordvoice.chat',
+  ])('names the operator on %s, whatever terms it links', (apiBase) => {
+    setRuntimeServerBase(apiBase);
+    const text = phoneConsentText('whatsapp');
+    expect(text).toContain('from your server operator in WhatsApp');
+    expect(text).not.toContain('Concord Voice');
+    render(
+      <PhoneDisclosure
+        capability={{ ...capability, termsUrl: 'https://concordvoice.com/mobile-terms' }}
+      />
+    );
+    expect(screen.getByRole('link', { name: 'Terms' })).toBeInTheDocument();
   });
 });
 

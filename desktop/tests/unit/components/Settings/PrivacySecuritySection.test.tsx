@@ -3283,11 +3283,11 @@ describe('PrivacySecuritySection — screen-capture protection (#2468)', () => {
       expect(toggle).not.toBeChecked();
       expect(
         screen.getByText(
-          'When applied, Concord asks macOS or Windows to prevent its main and picture-in-picture call windows from being captured. Your operating system may not block every capture method.'
+          'When applied, Concord asks macOS or Windows to prevent its main window and call pop-outs from being captured. Your operating system may not block every capture method.'
         )
       ).toBeInTheDocument();
       const hint = screen.getByText(
-        'When applied, Concord asks macOS or Windows to prevent its main and picture-in-picture call windows from being captured. Your operating system may not block every capture method.'
+        'When applied, Concord asks macOS or Windows to prevent its main window and call pop-outs from being captured. Your operating system may not block every capture method.'
       );
       expect(toggle).toHaveAttribute('aria-describedby', hint.id);
     }

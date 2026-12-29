@@ -66,7 +66,9 @@ describe('useRotateKey', () => {
   it('shows a DMRotationError message verbatim', async () => {
     const request = vi
       .fn()
-      .mockRejectedValue(new DMRotationError('A participant has no encryption key yet'));
+      .mockRejectedValue(
+        new DMRotationError("Couldn't read a participant's encryption key; try again")
+      );
     const { result } = renderHook(() => useRotateKey('/rotate', vi.fn(), request));
 
     await act(async () => {
@@ -74,7 +76,9 @@ describe('useRotateKey', () => {
     });
 
     expect(result.current.rotateStatus).toBe('error');
-    expect(result.current.rotateMessage).toBe('A participant has no encryption key yet');
+    expect(result.current.rotateMessage).toBe(
+      "Couldn't read a participant's encryption key; try again"
+    );
   });
 
   it('keeps the generic message for other request failures', async () => {

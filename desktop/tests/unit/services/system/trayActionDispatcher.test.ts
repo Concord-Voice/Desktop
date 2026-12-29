@@ -384,5 +384,14 @@ describe('trayActionDispatcher', () => {
       (globalThis.electron as Record<string, unknown>).onTrayAction = () => undefined;
       expect(() => startTrayActionDispatcher()()).not.toThrow();
     });
+
+    it('routes confirm-update-restart through requestUpdateInstall guard', async () => {
+      const { useVoiceStore } = await import('@/renderer/stores/voice/voiceStore');
+      const { useUpdateStatusStore } = await import('@/renderer/stores/ui/updateStatusStore');
+      useUpdateStatusStore.getState().reset();
+      useVoiceStore.setState({ connectionState: 'connected', activeChannelId: 'c1' });
+      handleTrayAction({ kind: 'confirm-update-restart' });
+      expect(useUpdateStatusStore.getState().voiceRestartConfirmOpen).toBe(true);
+    });
   });
 });

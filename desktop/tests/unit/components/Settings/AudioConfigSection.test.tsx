@@ -1102,17 +1102,17 @@ describe('AudioConfigSection', () => {
     ).toBeInTheDocument();
   });
 
-  // ===== 14. Premium badge =====
+  // ===== 14. Supersonic badge =====
 
-  it('renders premium badge for hifi tier', async () => {
+  it('renders Supersonic badge for hifi tier', async () => {
     await overrideTier('hifi');
     render(<AudioConfigSection />);
-    expect(screen.getByText('Premium')).toBeInTheDocument();
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
   });
 
-  it('does not render premium badge for standard tier', () => {
+  it('does not render Supersonic badge for standard tier', () => {
     render(<AudioConfigSection />);
-    expect(screen.queryByText('Premium')).not.toBeInTheDocument();
+    expect(screen.queryByText('Supersonic')).not.toBeInTheDocument();
   });
 
   // ===== 15. Toggle onChange handlers =====

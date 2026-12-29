@@ -1,11 +1,4 @@
-/* The DIALOG is the scroll container, not the inner notes region — deliberate,
-   and load-bearing for keyboard access (WCAG 2.1.1). Arrow keys scroll the
-   nearest scrollable ancestor of the focused element, and the close button that
-   receives initial focus lives inside this box. Scoping the overflow to
-   `__notes` instead would put the scroll container outside the focus path: the
-   region carries no links now that it renders a preamble, so it would be
-   unreachable without a mouse, and making it focusable means a `tabIndex` on a
-   non-interactive element. Keep the overflow here and the actions sticky. */
+/* Keep scrolling on the dialog so arrow keys work from the focused action. */
 .changelog-modal {
   max-width: 640px;
   width: calc(100vw - 48px);
@@ -27,33 +20,83 @@
   margin: 0 0 8px;
 }
 
-.changelog-modal__notes {
-  margin: 12px 0;
-}
-
-.changelog-modal__section h3 {
-  margin: 16px 0 4px;
-}
-
-/* Keep-a-Changelog category headings (### Added/Changed/Fixed) render as h3
-   inside the Markdown body — step them down so version headers stay dominant. */
-.changelog-modal__section .changelog-modal__section-body h3,
-.changelog-modal__section h4 {
-  font-size: 0.85em;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-  margin: 12px 0 2px;
-}
-
 .changelog-modal__date {
   font-weight: normal;
   color: var(--text-secondary);
 }
 
-.changelog-modal__earlier {
+.changelog-modal__summary-header {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.changelog-modal__summary-header p {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.changelog-modal__highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85em;
   color: var(--text-secondary);
-  font-style: italic;
+}
+
+.changelog-modal__disclosure {
+  margin: 14px 0 0;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.changelog-modal__disclosure-summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.changelog-modal__disclosure-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.92em;
+}
+
+.changelog-modal__section {
+  overflow-wrap: anywhere;
+}
+
+.changelog-modal__section + .changelog-modal__section {
+  margin-top: 20px;
+  border-top: 1px solid var(--border-color);
+}
+
+.changelog-modal__section > h3:first-child {
+  margin: 16px 0 6px;
+  font-size: 1.05em;
+}
+
+.changelog-modal__section :is(h3, h4):not(:first-child) {
+  margin: 16px 0 6px;
+  font-size: 0.85em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.changelog-modal__section :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.changelog-modal__section li + li {
+  margin-block-start: 4px;
 }
 
 /* Sticky so "Got it" stays reachable while the dialog scrolls. The negative

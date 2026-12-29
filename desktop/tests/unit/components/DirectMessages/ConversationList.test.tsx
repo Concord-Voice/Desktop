@@ -41,6 +41,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     createChannelOperationGuard: vi.fn(() => ({ assertCurrent: vi.fn() })),
     decryptForChannel: vi.fn().mockResolvedValue(null),
     decryptForChannelWithVersion: vi.fn().mockResolvedValue(null),
+    getHighestSeenKeyVersion: vi.fn(() => 0),
     invalidateChannelKey: vi.fn(),
     revokeChannelAccess: vi.fn(),
   },
@@ -250,6 +251,22 @@ describe('ConversationList', () => {
     });
     render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
     expect(screen.getByText('Alice')).toBeInTheDocument();
+  });
+
+  it('keeps the authorized list visible and offers a retry after a failed refresh', () => {
+    const fetchConversations = vi.fn().mockResolvedValue(undefined);
+    useDMStore.setState({
+      conversations: [makeConversation()],
+      isLoading: false,
+      error: 'Could not refresh conversations',
+      fetchConversations,
+    });
+    render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
+
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not refresh conversations');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(fetchConversations).toHaveBeenCalledTimes(1);
   });
 
   it('updates a 1:1 DM row from live friend presence', async () => {
@@ -1590,6 +1607,9 @@ describe('ConversationList', () => {
       expect(container.innerHTML).not.toContain('test-attestation-2626');
       expect(container.innerHTML).not.toContain('untrusted.example');
       unmount();
+      // Retained in session cache across unmount; cleared on logout/reset.
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-ready')).toHaveLength(1);
     });
 
@@ -1606,6 +1626,8 @@ describe('ConversationList', () => {
         await ready(container);
         expect(create.mock.calls[0]?.[0]).toMatchObject({ type, size: pngBytes.byteLength });
         unmount();
+        expect(revoke).not.toHaveBeenCalled();
+        act(() => useAuthStore.getState().clearAccessToken());
         expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
       }
     );
@@ -1613,6 +1635,9 @@ describe('ConversationList', () => {
     it('uses the selected runtime origin for the authenticated icon request', async () => {
       const selectedBase = 'https://selected-api.example';
       setRuntimeServerBase(selectedBase);
+      useAuthStore
+        .getState()
+        .beginAuthLifecycle('test-token-2626', 'test-session-2626', selectedBase);
       await ensureMachineId(selectedBase);
       server.use(http.get(`${selectedBase}/api/v1/media/dm-icons/${iconId}`, () => pngResponse()));
       const { container } = mount();
@@ -1624,7 +1649,7 @@ describe('ConversationList', () => {
     });
 
     it('encodes the complete conversation ID as one canonical route segment', async () => {
-      const conversationId = 'group/with?segments';
+      const conversationId = 'group?with#segments';
       installGroup({ id: conversationId });
       server.use(http.get(/\/api\/v1\/media\/dm-icons\//, () => pngResponse()));
       const { container } = mount();
@@ -1805,6 +1830,8 @@ describe('ConversationList', () => {
         expect(requests).toHaveLength(2);
         expect(create).toHaveBeenCalledTimes(1);
         unmount();
+        expect(revoke).not.toHaveBeenCalled();
+        act(() => useAuthStore.getState().clearAccessToken());
         expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
       }
     );
@@ -1899,14 +1926,19 @@ describe('ConversationList', () => {
           if (mutate) mutate();
           else view.unmount();
         });
-        expect(iconFetchInit()?.signal?.aborted).toBe(true);
         await settleSuccessor(name, 2);
-        expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
-        expect(create).toHaveBeenCalledTimes(1);
-        if (mutate) expectFallback(view.container);
-        else expect(view.container).toBeEmptyDOMElement();
-        view.unmount();
-        expect(revoke).toHaveBeenCalledTimes(1);
+        if (mutate) {
+          expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
+          expect(create).toHaveBeenCalledTimes(1);
+          expectFallback(view.container);
+          view.unmount();
+          expect(revoke).toHaveBeenCalledTimes(1);
+        } else {
+          expect(revoke).not.toHaveBeenCalled();
+          expect(view.container).toBeEmptyDOMElement();
+          act(() => useAuthStore.getState().clearAccessToken());
+          expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
+        }
       }
     );
 
@@ -1940,6 +1972,8 @@ describe('ConversationList', () => {
       expect(successor).toHaveAttribute('src', 'blob:2626-2');
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(0);
       unmount();
+      expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(0);
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-2')).toHaveLength(1);
       expect(revoke.mock.calls.filter(([url]) => url === 'blob:2626-1')).toHaveLength(1);
     });
@@ -2009,6 +2043,8 @@ describe('ConversationList', () => {
       );
       expect(revoke).not.toHaveBeenCalled();
       unmount();
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:2626-1');
     });
     const stableUpdates: Array<[string, () => void]> = [
@@ -2226,11 +2262,13 @@ describe('ConversationList', () => {
       unmount();
       const acquiredUrls = create.mock.results.map((result) => result.value as string);
       expect(acquiredUrls.length).toBeGreaterThanOrEqual(1);
+      expect(revoke).not.toHaveBeenCalled();
+      act(() => useAuthStore.getState().clearAccessToken());
       for (const url of acquiredUrls) {
         expect(revoke.mock.calls.filter(([released]) => released === url)).toHaveLength(1);
       }
       expect(revoke.mock.calls).toHaveLength(acquiredUrls.length);
-      for (const tracked of [auth, user, dm]) {
+      for (const tracked of [dm]) {
         expect(tracked.releases.length).toBeGreaterThan(0);
         expect(tracked.releases).toHaveLength(tracked.subscribe.mock.calls.length);
         for (const release of tracked.releases) expect(release).toHaveBeenCalledTimes(1);
@@ -3441,6 +3479,28 @@ describe('ConversationList', () => {
       await waitFor(() => expect(decryptMock).toHaveBeenCalledTimes(2));
       expect(decryptMock).toHaveBeenLastCalledWith('conv-1', 'cipher-2');
       await waitFor(() => expect(screen.getByText('second plaintext')).toBeInTheDocument());
+      (e2eeService as any).isInitialized = false;
+    });
+
+    it('settles an above-ceiling preview epoch as failed without calling decryptForChannelWithVersion', async () => {
+      (e2eeService as any).isInitialized = true;
+      vi.mocked(e2eeService.getHighestSeenKeyVersion).mockReturnValue(1);
+      const decryptVersionMock = vi.mocked(e2eeService.decryptForChannelWithVersion);
+      decryptVersionMock.mockClear();
+
+      useDMStore.setState({
+        conversations: [
+          makeConversation({ lastMessage: { ...lastMessage('cipher-hi'), keyVersion: 999 } }),
+        ],
+        fetchConversations: vi.fn().mockResolvedValue(undefined),
+      });
+      render(<ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />);
+
+      await waitFor(() =>
+        expect(e2eeService.getHighestSeenKeyVersion).toHaveBeenCalledWith('conv-1')
+      );
+      expect(decryptVersionMock).not.toHaveBeenCalled();
+      vi.mocked(e2eeService.getHighestSeenKeyVersion).mockReturnValue(0);
       (e2eeService as any).isInitialized = false;
     });
   });

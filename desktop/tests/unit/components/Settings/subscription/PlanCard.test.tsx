@@ -7,6 +7,10 @@ import {
   formatPrice,
 } from '@/renderer/components/Settings/subscription/subscriptionCopy';
 import { useSubscriptionStore } from '@/renderer/stores/auth/subscriptionStore';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import { useBillingStore, type StripeRow } from '@/renderer/stores/auth/billingStore';
 import type { SubscriptionInfo } from '@/renderer/hooks/ui/useSubscription';
 
@@ -143,6 +147,27 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
+    it('keeps an operator-changed file size limit visible on a self-hosted server', () => {
+      useClientConfigStore.getState().setServerCapabilities(
+        ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features: {},
+          customizedSettings: [
+            { setting: 'attachmentMaxBytes', value: 52_428_800, default: 1_073_741_824 },
+          ],
+        })
+      );
+      render(
+        <PlanCard info={info({ billing: 'self_hosted', tier: 'premium', status: 'active' })} />
+      );
+      expect(
+        screen.getByText(
+          'This server sets its own file size limit: 50 MB per file. The default is 1 GB.'
+        )
+      ).toBeInTheDocument();
+      useClientConfigStore.getState().resetForRuntimeServer();
+    });
+
     it('hides every paid control when billing is not configured', () => {
       bridge().openBilling = vi.fn();
       render(<PlanCard info={subscriber({}, { billing: 'not_configured' })} />);
@@ -247,7 +272,7 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
           exact: false,
         })
       ).toBeInTheDocument();
-      expect(screen.getByText('Founders rate')).toBeInTheDocument();
+      expect(screen.getByText('Founders 50% off')).toBeInTheDocument();
       expect(
         screen.getByText('Change plan, update your card, or see invoices.')
       ).toBeInTheDocument();
@@ -268,7 +293,7 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       expect(
         screen.getByText(`${formatPrice(16489, 'usd')}/year. Renews ${formatExpiry(PERIOD_END)}.`)
       ).toBeInTheDocument();
-      expect(screen.queryByText('Founders rate')).not.toBeInTheDocument();
+      expect(screen.queryByText('Founders 50% off')).not.toBeInTheDocument();
     });
 
     it('uses the subscriber amount even when the catalog has a different price', () => {

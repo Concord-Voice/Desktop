@@ -18,6 +18,8 @@ import {
 import ErrorBanner from './ErrorBanner';
 import { stepUpBanner, submitMfaStepUp, toStepUpSubmitOutcome } from './mfaStepUp';
 
+// Not reachable while Recovery Circle setup is paused: MFATierSelector does not
+// open it, and the server refuses its save.
 interface RecoveryCircleProps {
   onComplete: () => void;
   onCancel: () => void;

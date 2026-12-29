@@ -93,9 +93,10 @@ export function sendDMMessage(
 
   addMessage(conversationId, optimisticMessage);
 
-  // Capture previous lastMessage for rollback if send fails
-  const prevLastMessage =
-    useDMStore.getState().conversations.find((c) => c.id === conversationId)?.lastMessage ?? null;
+  // A deferred preview is different from an empty conversation.
+  const conversation = () =>
+    useDMStore.getState().conversations.find((c) => c.id === conversationId);
+  const { lastMessage = null, lastMessageDeferred } = conversation() ?? {};
 
   // Optimistically bump conversation to top of DM list (#656)
   useDMStore.getState().bumpConversation(conversationId, {
@@ -147,7 +148,10 @@ export function sendDMMessage(
           messageQueue.markAsTerminallyFailed(clientMessageId, errMsg);
         }
         updateMessageStatus(conversationId, clientMessageId, 'failed', undefined, errMsg);
-        useDMStore.getState().bumpConversation(conversationId, prevLastMessage);
+        // A later send or incoming message already owns the preview.
+        if (conversation()?.lastMessage?.clientMessageId === clientMessageId) {
+          useDMStore.getState().bumpConversation(conversationId, lastMessage, lastMessageDeferred);
+        }
       }
     };
     void doSend();

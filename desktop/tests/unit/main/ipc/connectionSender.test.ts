@@ -39,11 +39,6 @@ function conn(origin: string, id: number) {
   bindSender(wc, o.record.connectionId, 'primary');
   return { wc, record: o.record, service: r.service as ServiceRecord };
 }
-function pipOf(c: ReturnType<typeof conn>, id: number) {
-  const wc = fakeWc(id);
-  bindSender(wc, c.record.connectionId, 'pip');
-  return wc;
-}
 /** A webContents whose `mainFrame` is frame-tree node `id`, as on a real one. */
 const fakeWc = (id: number) => ({ id, mainFrame: { frameTreeNodeId: id } }) as never;
 type FakeFrame = { url: string; parent: unknown; frameTreeNodeId?: number; detached?: boolean };
@@ -114,54 +109,13 @@ describe('requireConnectionSender', () => {
     const s = conn(SAAS_ORIGIN, 1);
     expect(requireConnectionSender(ev(s.wc, main(`${SPA}/`)), undefined, SPA)).not.toBeNull();
   });
-
-  it('rejects a pip when roles is restricted to primary', () => {
-    const a = conn(A, 1);
-    const pip = pipOf(a, 2);
-    const e = ev(pip, main('app://concord/pip.html'));
-    expect(requireConnectionSender(e, { roles: ['primary'] }, null)).toBeNull();
-    expect(requireConnectionSender(e, { roles: ['pip'] }, null)?.role).toBe('pip');
-  });
 });
 
-describe('a PiP is admitted for the remote SPA only while its pinned origin is current', () => {
+describe('a primary and the current remote SPA origin', () => {
   const SPA_B = 'https://spa-b.concordvoice.chat';
-  function saasPip(pinned: string | null) {
+
+  it('admits a primary only on the current remote SPA origin', () => {
     const s = conn(SAAS_ORIGIN, 1);
-    const wc = fakeWc(2);
-    bindSender(wc, s.record.connectionId, 'pip', pinned);
-    return { s, wc };
-  }
-
-  it('admits its pinned origin while that origin is still the current one', () => {
-    const { wc } = saasPip(SPA);
-    const e = ev(wc, main(`${SPA}/index.html#/pip/x`));
-    expect(requireConnectionSender(e, undefined, SPA)?.role).toBe('pip');
-  });
-
-  it('refuses its pinned origin once the remote SPA is turned off (current null)', () => {
-    const { wc } = saasPip(SPA);
-    expect(
-      requireConnectionSender(ev(wc, main(`${SPA}/index.html#/pip/x`)), undefined, null)
-    ).toBeNull();
-  });
-
-  it('refuses both its pinned origin and the new one after the remote SPA moved', () => {
-    const { wc } = saasPip(SPA);
-    expect(requireConnectionSender(ev(wc, main(`${SPA}/`)), undefined, SPA_B)).toBeNull();
-    expect(requireConnectionSender(ev(wc, main(`${SPA_B}/`)), undefined, SPA_B)).toBeNull();
-  });
-
-  it('still admits a pinned PiP from the packaged document whatever the current origin', () => {
-    const { wc } = saasPip(SPA);
-    const e = ev(wc, main('app://concord/index.html#/pip/x'));
-    expect(requireConnectionSender(e)?.role).toBe('pip');
-    expect(requireConnectionSender(e, undefined, null)?.role).toBe('pip');
-    expect(requireConnectionSender(e, undefined, SPA_B)?.role).toBe('pip');
-  });
-
-  it('leaves the primary on the current origin whatever its PiP is pinned to', () => {
-    const { s } = saasPip(SPA);
     expect(requireConnectionSender(ev(s.wc, main(`${SPA}/`)), undefined, SPA)?.role).toBe(
       'primary'
     );
@@ -171,29 +125,24 @@ describe('a PiP is admitted for the remote SPA only while its pinned origin is c
     expect(requireConnectionSender(ev(s.wc, main(`${SPA}/`)), undefined, SPA_B)).toBeNull();
   });
 
-  it('refuses the remote SPA in an unpinned PiP even while it is current', () => {
-    const { wc } = saasPip(null);
-    expect(requireConnectionSender(ev(wc, main(`${SPA}/`)), undefined, SPA)).toBeNull();
-    expect(
-      requireConnectionSender(ev(wc, main('app://concord/index.html')), undefined, SPA)?.role
-    ).toBe('pip');
-  });
-
-  it('admits no remote SPA for a caller that supplies no origin, pinned or not', () => {
-    const { wc } = saasPip(SPA);
-    expect(requireConnectionSender(ev(wc, main(`${SPA}/`)))).toBeNull();
-  });
-
-  it('never moves a primary onto a PiP pin: the primary keeps the current origin', () => {
-    const { s } = saasPip(SPA);
+  it('refuses a primary on the remote SPA once it is turned off (current null)', () => {
+    const s = conn(SAAS_ORIGIN, 1);
+    expect(requireConnectionSender(ev(s.wc, main(`${SPA}/`)), undefined, SPA)).not.toBeNull();
     expect(requireConnectionSender(ev(s.wc, main(`${SPA}/`)), undefined, null)).toBeNull();
   });
+});
 
-  it('a pin does not let a self-hosted PiP speak from a CVNet document', () => {
-    const a = conn(A, 3);
-    const wc = fakeWc(4);
-    bindSender(wc, a.record.connectionId, 'pip', SPA);
-    expect(requireConnectionSender(ev(wc, main(`${SPA}/`)), undefined, SPA)).toBeNull();
+describe('an unbound webContents (the call pop-out has no binding)', () => {
+  it.each([
+    ['requireConnectionSender', (e: IpcMainInvokeEvent) => requireConnectionSender(e)],
+    ['requireForegroundPrimary', (e: IpcMainInvokeEvent) => requireForegroundPrimary(e, null)],
+    ['requireSaasPrimary', (e: IpcMainInvokeEvent) => requireSaasPrimary(e, null)],
+  ])('is refused by %s where the bound primary is admitted', (_name, admit) => {
+    const s = conn(SAAS_ORIGIN, 1);
+    setForeground(s.record.connectionId);
+    const frame = main('app://concord/index.html');
+    expect(admit(ev(s.wc, frame))?.role).toBe('primary');
+    expect(admit(ev(fakeWc(2), frame))).toBeNull();
   });
 });
 
@@ -212,12 +161,6 @@ describe('requireForegroundPrimary / requireSaasPrimary', () => {
     expect(requireSaasPrimary(ev(a.wc, main('app://concord/')), null)).toBeNull();
     expect(requireSaasPrimary(ev(s.wc, main('app://concord/')), null)?.service.kind).toBe('saas');
   });
-
-  it('rejects a saas pip through requireSaasPrimary', () => {
-    const s = conn(SAAS_ORIGIN, 1);
-    const pip = pipOf(s, 2);
-    expect(requireSaasPrimary(ev(pip, main('app://concord/pip.html')), null)).toBeNull();
-  });
 });
 
 describe('crossCheckApiBase', () => {
@@ -230,15 +173,6 @@ describe('crossCheckApiBase', () => {
     expect(crossCheckApiBase(sa, undefined)).toBe(true);
     expect(crossCheckApiBase(sa, 'https://b.example:8443/api/')).toBe(false);
     expect(crossCheckApiBase(sb, 'https://b.example:8443/api/')).toBe(true);
-  });
-
-  it('rejects a pip of A acting as B', () => {
-    const a = conn(A, 1);
-    conn(B, 2);
-    const pip = pipOf(a, 3);
-    const s = requireConnectionSender(ev(pip, main('app://concord/pip.html')), undefined, null);
-    if (!s) throw new Error('pip sender must resolve');
-    expect(crossCheckApiBase(s, B)).toBe(false);
   });
 
   it('rejects an unparseable or non-string supplied value', () => {

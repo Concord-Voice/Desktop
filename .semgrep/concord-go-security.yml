@@ -11,6 +11,8 @@ rules:
           metavariable: $FMT
           regex: ".*(SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE).*"
     paths:
+      include:
+        - "*.go"
       exclude:
         - "**/*_test.go"
         - "**/testhelpers/**"
@@ -29,6 +31,8 @@ rules:
   - id: concord-go-no-tls
     pattern: http.ListenAndServe(...)
     paths:
+      include:
+        - "*.go"
       exclude:
         - "**/*_test.go"
         - "**/testhelpers/**"
