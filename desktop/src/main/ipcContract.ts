@@ -4,6 +4,11 @@ import type {
   GenerationReason,
   ServiceId,
 } from '../shared/connectionIdentity';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
+import type {
+  CompatibilityRefusalReason,
+  CompatibilityRequiredFloors,
+} from '../shared/serviceCompatibility';
 
 /**
  * IPC Contract Version — the compatibility boundary between shell and renderer.
@@ -456,8 +461,16 @@ import type {
  *        and holds only derived booleans + non-sensitive metadata until E2EE and
  *        user identity are ready. Additive; renderer feature-detects so pre-48
  *        shells degrade cleanly to DOB attestation. `SPA_MIN_CONTRACT` stays 19.
+ * - v49: Self-hosted service identity and compatibility negotiation
+ *        (Self-Hosted#112). Adds `connection:serviceDescriptor`
+ *        (`connection-bound`), accepts `SelfHostedProbeInput` (`string |
+ *        { url, port?, replaceIdentity? }`) on `selfHosted:probeServer`, adds
+ *        `status: 'incompatible'` and optional `descriptor` on
+ *        `SelfHostedProbeResult`, and adds `'incompatible' |
+ *        'service-identity-mismatch'` to `ConnectionCreateResult` refusals.
+ *        `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 48;
+export const IPC_CONTRACT_VERSION = 49;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
@@ -500,7 +513,9 @@ export type ConnectionCreateResult =
         | 'declined'
         | 'busy'
         | 'limit'
-        | 'service-id-collision';
+        | 'service-id-collision'
+        | 'incompatible'
+        | 'service-identity-mismatch';
     };
 
 /** `connection:generation` push payload, sent only to the record's own webContents. */
@@ -572,12 +587,28 @@ export interface RefreshResult {
   mfaDefaultMethod?: string;
 }
 
+export type SelfHostedProbeInput =
+  | string
+  | {
+      url: string;
+      port?: string;
+      replaceIdentity?: boolean;
+    };
+
 export type SelfHostedProbeResult =
   | {
       status: 'ok';
       apiBase: string;
       clientConfig: unknown;
       capabilities: unknown;
+      descriptor?: ServiceDescriptorSnapshot;
+    }
+  | {
+      status: 'incompatible';
+      apiBase: string;
+      reasons: readonly CompatibilityRefusalReason[];
+      required: CompatibilityRequiredFloors;
+      descriptor?: ServiceDescriptorSnapshot;
     }
   | {
       status: 'error';

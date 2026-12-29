@@ -416,6 +416,9 @@ function applyFeedConfig(channel: UpdateChannel): void {
     url: UPDATE_ENDPOINT_URL,
     publisherName: [...ALLOWED_WINDOWS_PUBLISHERS],
   });
+  // electron-updater silently sets allowDowngrade=true whenever channel is set.
+  // Explicitly enforce no-downgrade after feed configuration (Self-Hosted#112).
+  autoUpdater.allowDowngrade = false;
   logPublisherVerificationPosture();
   requireLogger().info(`Feed URL set to ${UPDATE_ENDPOINT_URL}`);
 }
@@ -619,6 +622,7 @@ function ensureUpdaterReady(): void {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   // No-downgrade invariant (#45): never allow downgrades across feeds or channels.
+  // Never permit downgrade from any channel or service response (Self-Hosted#112).
   autoUpdater.allowDowngrade = false;
   autoUpdater.allowPrerelease = false;
 

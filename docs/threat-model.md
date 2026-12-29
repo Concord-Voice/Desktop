@@ -106,7 +106,7 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (93 classified, contract v48, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused | Every argument; sender frame state | |
+| S1 | IPC channels (94 classified, contract v49, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |
@@ -243,7 +243,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract has moved through 48
+4. **W4. IPC surface that each release widens.** The contract has moved through 49
    versions. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.

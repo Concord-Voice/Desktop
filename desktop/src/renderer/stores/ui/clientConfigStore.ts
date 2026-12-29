@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createStore } from '../../utils/runtime/createStore';
+import type { ServiceDescriptorSnapshot } from '../../../shared/serviceDescriptor';
 
 // Mirrors the backend ClientConfigResponse from services/control-plane/internal/clientconfig/handlers.go
 
@@ -224,6 +225,12 @@ interface ClientConfig {
 
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
+  serviceDescriptor: ServiceDescriptorSnapshot | null;
+  descriptorMinDesktopVersion: string;
+  descriptorFetchedAt: number | null;
+  minIpcContract: number;
+  minSpaVersion: string;
+  protocolIncompatible: boolean;
   /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
    *  but the operator's limit still holds, so only a server switch clears this. */
   customizedSettings: ServerCapabilities['customizedSettings'];
@@ -239,6 +246,18 @@ interface ClientConfigState extends ClientConfig {
   acceptedConfigRevision: number;
   beginConfigRequest: () => number;
   setConfig: (config: ClientConfig, requestRevision: number) => void;
+  applyDescriptorFallbackConfig: (fallback: {
+    featureFlags: FeatureFlags;
+    mediaPlaneUrl: string;
+    turn: TURNConfig;
+  }) => void;
+  setServiceDescriptor: (descriptor: ServiceDescriptorSnapshot | null) => void;
+  setCompatibilityFloors: (floors: {
+    minDesktopVersion?: string;
+    minIpcContract: number;
+    minSpaVersion: string;
+    protocolIncompatible: boolean;
+  }) => void;
   setServerCapabilities: (capabilities: ServerCapabilities | null) => void;
   setActivityHistoryCapability: (capability: ActivityHistoryCapabilityState) => void;
   setChunkedUploadCapability: (capability: ChunkedUploadCapabilityState) => void;
@@ -254,6 +273,12 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaUrl: '',
   spaIpcContract: 0,
   serverCapabilities: null,
+  serviceDescriptor: null,
+  descriptorMinDesktopVersion: '',
+  descriptorFetchedAt: null,
+  minIpcContract: 0,
+  minSpaVersion: '',
+  protocolIncompatible: false,
   customizedSettings: undefined,
   maxGroupDMMembers: undefined,
   activityHistoryCapability: { status: 'loading' },
@@ -269,6 +294,25 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
+  applyDescriptorFallbackConfig: (fallback) => {
+    const cur = get();
+    if (cur.lastFetchedAt !== null) return;
+    set({
+      featureFlags:
+        Object.keys(cur.featureFlags).length === 0 ? fallback.featureFlags : cur.featureFlags,
+      mediaPlaneUrl: cur.mediaPlaneUrl || fallback.mediaPlaneUrl,
+      turn: cur.turn.host || cur.turn.realm ? cur.turn : fallback.turn,
+    });
+  },
+  setServiceDescriptor: (serviceDescriptor) => set({ serviceDescriptor }),
+  setCompatibilityFloors: (floors) =>
+    set({
+      descriptorMinDesktopVersion: floors.minDesktopVersion ?? '',
+      minIpcContract: floors.minIpcContract,
+      minSpaVersion: floors.minSpaVersion,
+      protocolIncompatible: floors.protocolIncompatible,
+      descriptorFetchedAt: Date.now(),
+    }),
   setServerCapabilities: (serverCapabilities) =>
     set(
       serverCapabilities
@@ -291,6 +335,12 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaUrl: '',
       spaIpcContract: 0,
       serverCapabilities: null,
+      serviceDescriptor: null,
+      descriptorMinDesktopVersion: '',
+      descriptorFetchedAt: null,
+      minIpcContract: 0,
+      minSpaVersion: '',
+      protocolIncompatible: false,
       customizedSettings: undefined,
       maxGroupDMMembers: undefined,
       activityHistoryCapability: { status: 'loading' },

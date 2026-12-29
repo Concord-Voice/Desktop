@@ -24,6 +24,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'connection:activate': 'app-global-mutate',
   // #86 T9: each primary reads only its own scope, so any bound primary may ask.
   'connection:preferenceScope': 'connection-bound',
+  'connection:serviceDescriptor': 'connection-bound',
 
   // App facts.
   'app:getVersion': 'app-global-read',

@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 48 and still demands only 19', () => {
+  it('ships contract 49 and still demands only 19', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -46,7 +46,9 @@ describe('IPC contract numbers', () => {
     // `storeRefreshToken`, plus optional `apiBase` on `restoreSession`.
     // v48 adds `sso:consumePendingAgeAssurance` (Desktop #50, feature-detected
     // by the renderer so pre-48 shells degrade cleanly to DOB attestation).
-    expect(IPC_CONTRACT_VERSION).toBe(48);
+    // v49 (Self-Hosted#112) adds `connection:serviceDescriptor`, `SelfHostedProbeInput`,
+    // and `status: 'incompatible'` on `selfHosted:probeServer`; feature-detected.
+    expect(IPC_CONTRACT_VERSION).toBe(49);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

@@ -11,8 +11,10 @@ import type {
   ConnectionGenerationPush,
   CredentialOwner,
   SelfHostedMediaEndpointResult,
+  SelfHostedProbeInput,
   SelfHostedProbeResult,
 } from '../main/ipcContract';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import type { AppleSignInResult } from '../shared/appleSso';
 import type {
   PendingSSOAgeAssurance,
@@ -233,6 +235,10 @@ contextBridge.exposeInMainWorld('electron', {
     /** #86 Task 9 registers the handler; until then the invoke rejects. */
     preferenceScope: () =>
       ipcRenderer.invoke('connection:preferenceScope') as Promise<PreferenceScope | null>,
+    serviceDescriptor: () =>
+      ipcRenderer.invoke(
+        'connection:serviceDescriptor'
+      ) as Promise<ServiceDescriptorSnapshot | null>,
   },
 
   // SPA self-heal (#753, ADR-0001): renderer signals chunk-load failure or
@@ -346,8 +352,8 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('auth:getCapabilities') as Promise<{ persistAvailable: boolean }>,
 
   selfHosted: {
-    probeServer: (url: string): Promise<SelfHostedProbeResult> =>
-      ipcRenderer.invoke('selfHosted:probeServer', url),
+    probeServer: (input: SelfHostedProbeInput): Promise<SelfHostedProbeResult> =>
+      ipcRenderer.invoke('selfHosted:probeServer', input),
     ...(connectionIdentity?.kind === 'selfhost'
       ? {
           mediaEndpoint: (
@@ -1066,6 +1072,7 @@ export interface ElectronAPI {
     activate: (serviceId: string) => Promise<boolean>;
     onGenerationChanged: (callback: (push: ConnectionGenerationPush) => void) => () => void;
     preferenceScope: () => Promise<PreferenceScope | null>;
+    serviceDescriptor?: () => Promise<ServiceDescriptorSnapshot | null>;
   };
 
   /**
@@ -1152,7 +1159,7 @@ export interface ElectronAPI {
   getAuthCapabilities: () => Promise<{ persistAvailable: boolean }>;
 
   selfHosted: {
-    probeServer: (url: string) => Promise<SelfHostedProbeResult>;
+    probeServer: (input: SelfHostedProbeInput) => Promise<SelfHostedProbeResult>;
     /** Optional because a renderer can run in a shell below contract v39. */
     mediaEndpoint?: (url: string, allowPrompt: boolean) => Promise<SelfHostedMediaEndpointResult>;
   };

@@ -37,6 +37,7 @@ Server admins and moderators can find members, manage roles and open profiles fr
 ### Added
 
 - **Auth:** Added the SSO age-assurance provider abstraction, main-process band evaluator and raw-token discard pipeline, single-use `sso:consumePendingAgeAssurance` IPC handoff (contract v48; `SPA_MIN_CONTRACT` unchanged at 19), and post-E2EE-unlock submission with clean fallback to DOB attestation. (#50)
+- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v49 (`SPA_MIN_CONTRACT` stays `19`) ([#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
 - **Chat** — View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
 - **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
 - **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
@@ -188,6 +189,7 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+>>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 

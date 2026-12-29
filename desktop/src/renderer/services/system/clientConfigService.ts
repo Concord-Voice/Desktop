@@ -8,8 +8,14 @@
 
 import { z } from 'zod';
 import { CLIENT_CONFIG_PATH, clientConfigQuery } from '../../../shared/clientConfigDiscovery';
+import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
+import {
+  parseServiceDescriptor,
+  SUPPORTED_PROTOCOL_VERSION,
+} from '../../../shared/serviceDescriptor';
 import { isUpdateChannel, type UpdateChannel } from '../../../shared/updateChannel';
 import { apiFetch } from './apiClient';
+import { bootConnection } from './bootConnection';
 import {
   useClientConfigStore,
   mfaEnforcementCapabilityOf,
@@ -65,6 +71,8 @@ export class ClientConfigService {
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private configAbortController: AbortController | null = null;
   private capabilityAbortController: AbortController | null = null;
+  private descriptorAbortController: AbortController | null = null;
+  private descriptorCapabilitiesGeneration = -1;
   private inFlightConfig: { generation: number; promise: Promise<void> } | null = null;
   private inFlightCapabilities: { generation: number; promise: Promise<void> } | null = null;
   private lastCapabilitiesFetchedAt: number | null = null;
@@ -94,6 +102,10 @@ export class ClientConfigService {
   }
 
   private async checkAndApplySpaUpdate(): Promise<boolean> {
+    const boot = bootConnection();
+    if (boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID) {
+      return false;
+    }
     const launchChannel = await this.resolveLaunchChannel();
     if (launchChannel !== 'prerelease') return false;
     const spaUpdate = globalThis.electron?.spaUpdate;
@@ -152,11 +164,92 @@ export class ClientConfigService {
     return this.spaCheckPromise;
   }
 
-  /** Fetch config and capabilities independently so either endpoint may recover alone. */
+  /** Fetch config, capabilities, and service descriptor independently. */
   async fetch(): Promise<void> {
     const configFetch = this.fetchClientConfig();
     const capabilityFetch = this.refreshServerCapabilities({ force: false });
-    await Promise.all([configFetch, capabilityFetch]);
+    const descriptorFetch = this.refreshServiceDescriptor();
+    await Promise.all([configFetch, capabilityFetch, descriptorFetch]);
+  }
+
+  async refreshServiceDescriptor(): Promise<void> {
+    this.descriptorAbortController?.abort();
+    const controller = new AbortController();
+    this.descriptorAbortController = controller;
+    const generation = this.runtimeServerGeneration;
+    try {
+      const res = await apiFetch('/api/v1/service/descriptor', {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (
+        this.descriptorAbortController !== controller ||
+        this.runtimeServerGeneration !== generation
+      )
+        return;
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        return;
+      }
+      if (!res.ok) return;
+      const parsed = parseServiceDescriptor(await res.json());
+      if (
+        this.descriptorAbortController !== controller ||
+        this.runtimeServerGeneration !== generation ||
+        !parsed.ok
+      )
+        return;
+      const descriptor = parsed.descriptor;
+      const store = useClientConfigStore.getState();
+      store.setServiceDescriptor(descriptor);
+      store.setCompatibilityFloors({
+        minDesktopVersion: descriptor.compatibility.minDesktopVersion ?? '',
+        minIpcContract: descriptor.compatibility.minIpcContract ?? 0,
+        minSpaVersion: descriptor.compatibility.minSpaVersion ?? '',
+        protocolIncompatible: !descriptor.compatibility.supportedProtocolVersions.includes(
+          SUPPORTED_PROTOCOL_VERSION
+        ),
+      });
+      const capParsed = ServerCapabilitiesSchema.safeParse({
+        auth: {
+          oauthProviders: [...descriptor.auth.oauthProviders],
+          ...(descriptor.auth.phoneMfa !== undefined ? { phoneMfa: descriptor.auth.phoneMfa } : {}),
+        },
+        features: {
+          ...(descriptor.capabilities.activityHistorySupported !== undefined
+            ? { activityHistorySupported: descriptor.capabilities.activityHistorySupported }
+            : {}),
+          chunkedAttachmentUpload: descriptor.capabilities.chunkedAttachmentUpload,
+          ...(descriptor.capabilities.attachmentEnvelopeVersions !== undefined
+            ? {
+                attachmentEnvelopeVersions: [...descriptor.capabilities.attachmentEnvelopeVersions],
+              }
+            : {}),
+          mfaEnforcedDangerousActions: descriptor.capabilities.mfaEnforcedDangerousActions,
+          purgeKeepsPinned: descriptor.capabilities.purgeKeepsPinned,
+          expirationPinnedPolicySupported: descriptor.capabilities.expirationPinnedPolicySupported,
+          serverTagsSupported: descriptor.capabilities.serverTagsSupported,
+          vanityInvitesSupported: descriptor.capabilities.vanityInvitesSupported,
+          linkPreviewPolicySync: descriptor.capabilities.linkPreviewPolicySync,
+        },
+      });
+      if (capParsed.success) {
+        this.descriptorCapabilitiesGeneration = generation;
+        this.applyServerCapabilities(capParsed.data);
+        this.lastCapabilitiesFetchedAt = Date.now();
+        this.lastCapabilitiesGeneration = generation;
+      }
+      store.applyDescriptorFallbackConfig({
+        featureFlags: { gifsEnabled: descriptor.capabilities.gifsEnabled },
+        mediaPlaneUrl: descriptor.media.signalingUrl ?? '',
+        turn: descriptor.media.turn,
+      });
+    } catch {
+      // Non-fatal: background poll never triggers updater or blocks other connections.
+    } finally {
+      if (this.descriptorAbortController === controller) {
+        this.descriptorAbortController = null;
+      }
+    }
   }
 
   private async fetchClientConfig(): Promise<void> {
@@ -192,38 +285,11 @@ export class ClientConfigService {
           console.warn('[ClientConfig] Invalid config response');
           return;
         }
-        const data = parsed.data;
-        const prevState = useClientConfigStore.getState();
-        const prevSpaUrl = prevState.spaUrl;
-        const allowRemoteSpa = launchChannel === 'prerelease';
-        const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
-        const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
-        const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
-
-        const isFirstFetch = !prevState.lastFetchedAt;
-        const changed =
-          prevState.minVersion !== data.minVersion ||
-          prevSpaUrl !== nextSpaUrl ||
-          prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
-          prevState.spaIpcContract !== nextSpaIpcContract ||
-          JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
-          JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
-
-        useClientConfigStore.getState().setConfig(
-          {
-            minVersion: data.minVersion,
-            featureFlags: data.featureFlags,
-            mediaPlaneUrl: data.mediaPlaneUrl,
-            turn: nextTurn,
-            spaUrl: nextSpaUrl,
-            spaIpcContract: nextSpaIpcContract,
-          },
+        const { isFirstFetch, changed } = this.applyFetchedConfig(
+          parsed.data,
+          launchChannel,
           requestRevision
         );
-
-        if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
-          this.deferredSpaReload = true;
-        }
 
         const spaApplied = await this.checkAndApplySpaUpdate();
         if (spaApplied) {
@@ -251,6 +317,48 @@ export class ClientConfigService {
       }
     });
     return promise;
+  }
+
+  private applyFetchedConfig(
+    data: ReturnType<typeof ServerConfigSchema.parse>,
+    launchChannel: string,
+    requestRevision: number
+  ): { isFirstFetch: boolean; changed: boolean } {
+    const prevState = useClientConfigStore.getState();
+    const prevSpaUrl = prevState.spaUrl;
+    const boot = bootConnection();
+    const isSelfHosted = boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
+    const allowRemoteSpa = launchChannel === 'prerelease' && !isSelfHosted;
+    const nextSpaUrl = allowRemoteSpa ? data.spaUrl || '' : '';
+    const nextTurn = { host: data.turn?.host ?? '', realm: data.turn?.realm ?? '' };
+    const nextSpaIpcContract = allowRemoteSpa ? data.spaIpcContract || 0 : 0;
+
+    const isFirstFetch = !prevState.lastFetchedAt;
+    const changed =
+      prevState.minVersion !== data.minVersion ||
+      prevSpaUrl !== nextSpaUrl ||
+      prevState.mediaPlaneUrl !== data.mediaPlaneUrl ||
+      prevState.spaIpcContract !== nextSpaIpcContract ||
+      JSON.stringify(prevState.featureFlags) !== JSON.stringify(data.featureFlags) ||
+      JSON.stringify(prevState.turn) !== JSON.stringify(nextTurn);
+
+    useClientConfigStore.getState().setConfig(
+      {
+        minVersion: data.minVersion,
+        featureFlags: data.featureFlags,
+        mediaPlaneUrl: data.mediaPlaneUrl,
+        turn: nextTurn,
+        spaUrl: nextSpaUrl,
+        spaIpcContract: nextSpaIpcContract,
+      },
+      requestRevision
+    );
+
+    if (prevSpaUrl && nextSpaUrl && prevSpaUrl !== nextSpaUrl) {
+      this.deferredSpaReload = true;
+    }
+
+    return { isFirstFetch, changed };
   }
 
   async refreshServerCapabilities(options?: { force?: boolean }): Promise<void> {
@@ -281,35 +389,29 @@ export class ClientConfigService {
         });
         if (!this.isCurrentCapabilityRequest(controller, generation)) return;
         if (!res.ok) {
-          this.setCapabilityError();
+          if (this.descriptorCapabilitiesGeneration !== generation) {
+            this.setCapabilityError();
+          }
           return;
         }
 
         const parsed = ServerCapabilitiesSchema.safeParse(await res.json());
         if (!this.isCurrentCapabilityRequest(controller, generation)) return;
         if (!parsed.success) {
-          this.setCapabilityError();
+          if (this.descriptorCapabilitiesGeneration !== generation) {
+            this.setCapabilityError();
+          }
           return;
         }
 
-        const capabilities: ServerCapabilities = parsed.data;
-        const store = useClientConfigStore.getState();
-        store.setServerCapabilities(capabilities);
-        store.setActivityHistoryCapability(
-          capabilities.features.activityHistorySupported === true
-            ? { status: 'supported' }
-            : { status: 'confirmed-unsupported' }
-        );
-        store.setChunkedUploadCapability(
-          capabilities.features.chunkedAttachmentUpload === true
-            ? { status: 'supported' }
-            : { status: 'confirmed-unsupported' }
-        );
-        store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
+        this.applyServerCapabilities(parsed.data);
         this.lastCapabilitiesFetchedAt = Date.now();
         this.lastCapabilitiesGeneration = generation;
       } catch {
-        if (this.isCurrentCapabilityRequest(controller, generation)) {
+        if (
+          this.isCurrentCapabilityRequest(controller, generation) &&
+          this.descriptorCapabilitiesGeneration !== generation
+        ) {
           this.setCapabilityError();
         }
       } finally {
@@ -328,12 +430,30 @@ export class ClientConfigService {
     return promise;
   }
 
+  private applyServerCapabilities(capabilities: ServerCapabilities): void {
+    const store = useClientConfigStore.getState();
+    store.setServerCapabilities(capabilities);
+    store.setActivityHistoryCapability(
+      capabilities.features.activityHistorySupported === true
+        ? { status: 'supported' }
+        : { status: 'confirmed-unsupported' }
+    );
+    store.setChunkedUploadCapability(
+      capabilities.features.chunkedAttachmentUpload === true
+        ? { status: 'supported' }
+        : { status: 'confirmed-unsupported' }
+    );
+    store.setMfaEnforcementCapability(mfaEnforcementCapabilityOf(capabilities));
+  }
+
   resetAndRefreshRuntimeServer(): Promise<void> {
     this.configAbortController?.abort();
     this.configAbortController = null;
     this.inFlightConfig = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.descriptorAbortController?.abort();
+    this.descriptorAbortController = null;
     this.inFlightCapabilities = null;
     this.lastCapabilitiesFetchedAt = null;
     this.lastCapabilitiesGeneration = null;
@@ -342,6 +462,7 @@ export class ClientConfigService {
     return Promise.all([
       this.fetchClientConfig(),
       this.refreshServerCapabilities({ force: true }),
+      this.refreshServiceDescriptor(),
     ]).then(() => undefined);
   }
 
@@ -408,6 +529,8 @@ export class ClientConfigService {
     this.inFlightConfig = null;
     this.capabilityAbortController?.abort();
     this.capabilityAbortController = null;
+    this.descriptorAbortController?.abort();
+    this.descriptorAbortController = null;
     this.inFlightCapabilities = null;
     this.lastCapabilitiesFetchedAt = null;
     this.lastCapabilitiesGeneration = null;
