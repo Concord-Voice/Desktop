@@ -740,18 +740,15 @@ describe('clientConfigService', () => {
       await flushFetchPath();
       const oldConfigSignal = (
         mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/client/config')?.[1] as
-          | RequestInit
-          | undefined
+          RequestInit | undefined
       )?.signal;
       const oldCapabilitySignal = (
         mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/server/capabilities')?.[1] as
-          | RequestInit
-          | undefined
+          RequestInit | undefined
       )?.signal;
       const oldDescriptorSignal = (
         mockApiFetch.mock.calls.find(([path]) => path === '/api/v1/service/descriptor')?.[1] as
-          | RequestInit
-          | undefined
+          RequestInit | undefined
       )?.signal;
       const oldRequestRevision = useClientConfigStore.getState().configRequestRevision;
 

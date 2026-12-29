@@ -204,7 +204,11 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
           : normalized.code === 'port_conflict'
             ? 'both'
             : 'url';
-      setState({ k: 'invalid', text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl, field });
+      setState({
+        k: 'invalid',
+        text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl,
+        field,
+      });
       return;
     }
 

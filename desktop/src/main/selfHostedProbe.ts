@@ -218,7 +218,8 @@ export async function probeSelfHostedServer(
   const opts: ProbeSelfHostedOptions =
     typeof fetcherOrOpts === 'function' ? { fetcher: fetcherOrOpts } : (fetcherOrOpts ?? {});
   const desktopVersion = desktopVersionArg ?? opts.desktopVersion ?? currentClientDesktopVersion();
-  const ipcContractVersion = ipcContractVersionArg ?? opts.ipcContractVersion ?? IPC_CONTRACT_VERSION;
+  const ipcContractVersion =
+    ipcContractVersionArg ?? opts.ipcContractVersion ?? IPC_CONTRACT_VERSION;
   const fetcher: ProbeFetch =
     opts.fetcher ??
     ((url, init) =>

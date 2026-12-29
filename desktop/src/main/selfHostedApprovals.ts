@@ -38,7 +38,8 @@ const MAX_RECORDS = 256;
 const MAX_FIELD_LENGTH = 128;
 const MAX_DISPLAY_NAME_LENGTH = 64;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const CONTROL_OR_BIDI_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 function isBounded(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.length <= max;

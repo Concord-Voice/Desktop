@@ -523,7 +523,8 @@ export async function restorePersistedConnections(
       loads.push(
         openPreparedConnectionView(service.serviceId, url, loadUrl, beforeAttach, signalAttached)
           .then((result) => {
-            if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
+            if (!result.ok)
+              console.warn(`[shellWindow] connection not restored (${result.reason})`);
           })
           .catch(() => {
             // Fixed text: a refusal names no origin. The caller does not await this restore.

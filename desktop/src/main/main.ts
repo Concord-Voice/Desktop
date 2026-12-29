@@ -3721,7 +3721,10 @@ async function verifySelfHostedConnectionForRestore(
       reason: result.status === 'error' ? result.code || 'probe_failed' : 'probe_failed',
     };
   }
-  const identityCheck = verifyApprovedServiceIdentity(origin, result.descriptor?.service.id ?? null);
+  const identityCheck = verifyApprovedServiceIdentity(
+    origin,
+    result.descriptor?.service.id ?? null
+  );
   if (identityCheck.status === 'mismatch') {
     return { status: 'refused', reason: 'service-identity-mismatch' };
   }
