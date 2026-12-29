@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { apiFetchInContext, isAbortError, type ApiRequestContext } from '../system/requestContext';
-import { adaptDangerousActionRefusal } from '../system/stepUpRouteAdapters';
+import {
+  adaptDangerousActionRefusal,
+  adaptOwnRuleActionRefusal,
+} from '../system/stepUpRouteAdapters';
 import type { AuthLifecycleSnapshot } from '../system/postLoginHydrationLifecycle';
 
 const expirationWindowSchema = z.union([
@@ -65,10 +68,16 @@ export type ExpirationRequest =
        */
       include_pinned?: boolean;
       /**
-       * Confirms a shortening on a server that enforces MFA on dangerous actions (#3456). Sent
-       * only on the re-send after a channel's `gated` answer, never on the first request.
+       * Confirms a shortening on a server that enforces MFA on dangerous actions (#3456), or a
+       * retroactive/pin-expiring DM transition when own-rule step-up is enabled. Sent only on
+       * the re-send after a `gated` answer, never on the first request.
        */
       mfa_code?: string;
+      /**
+       * Single-use password step-up token bound to `dm.expiration`. Sent only on the re-send
+       * after a DM `gated` answer for an account without inline MFA.
+       */
+      step_up_token?: string;
     }
   | { mode: 'clear'; retroactive: 'clear_pending' | 'leave_pending' }
   | { mode: 'resume'; revision: number };
@@ -142,6 +151,7 @@ const expirationRequestSchema = z.discriminatedUnion('mode', [
     // modes, whose strict objects refuse it.
     include_pinned: z.boolean().optional(),
     mfa_code: z.string().min(1).max(256).optional(),
+    step_up_token: z.string().min(1).max(256).optional(),
   }),
   z.strictObject({
     mode: z.literal('clear'),
@@ -282,9 +292,10 @@ function mutationResult(
 ): ExpirationMutationResult {
   const { status } = response;
   if (
-    scope.kind === 'channel' &&
     status !== 401 &&
-    adaptDangerousActionRefusal(status, body) !== null
+    (scope.kind === 'channel'
+      ? adaptDangerousActionRefusal(status, body) !== null
+      : adaptOwnRuleActionRefusal(status, body) !== null)
   ) {
     return { kind: 'gated', status, body };
   }

@@ -65,6 +65,7 @@ describe('GroupInfoPanel', () => {
     useDMStore.setState({
       leaveGroup: vi.fn().mockResolvedValue(undefined),
       deleteGroup: vi.fn().mockResolvedValue(undefined),
+      deleteGroupWithStepUp: vi.fn().mockResolvedValue({ kind: 'ok' }),
       updateMemberRole: vi.fn().mockResolvedValue(undefined),
       removeGroupMember: vi.fn().mockResolvedValue(undefined),
     });
@@ -176,15 +177,19 @@ describe('GroupInfoPanel', () => {
     });
   });
 
-  it('calls deleteGroup on Delete Group click', async () => {
-    const mockDelete = vi.fn().mockResolvedValue(undefined);
-    useDMStore.setState({ deleteGroup: mockDelete });
+  it('calls deleteGroupWithStepUp on Delete Group click', async () => {
+    const mockDelete = vi.fn().mockResolvedValue({ kind: 'ok' });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
 
     renderPanel();
     fireEvent.click(screen.getByText('Delete Group'));
 
     await vi.waitFor(() => {
-      expect(mockDelete).toHaveBeenCalledWith('group-1');
+      expect(mockDelete).toHaveBeenCalledWith(
+        'group-1',
+        undefined,
+        expect.objectContaining({ authLifecycle: expect.anything() })
+      );
     });
   });
 
@@ -224,19 +229,23 @@ describe('GroupInfoPanel', () => {
 
   // --- Delete group confirmation flow ---
 
-  it('does not call deleteGroup when confirm is cancelled', () => {
+  it('does not call deleteGroupWithStepUp when confirm is cancelled', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(false);
-    const mockDelete = vi.fn().mockResolvedValue(undefined);
-    useDMStore.setState({ deleteGroup: mockDelete });
+    const mockDelete = vi.fn().mockResolvedValue({ kind: 'ok' });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
 
     renderPanel();
     fireEvent.click(screen.getByText('Delete Group'));
     expect(mockDelete).not.toHaveBeenCalled();
   });
 
-  it('shows error when deleteGroup fails', async () => {
-    const mockDelete = vi.fn().mockRejectedValue(new Error('Permission denied'));
-    useDMStore.setState({ deleteGroup: mockDelete });
+  it('shows error when deleteGroupWithStepUp is refused without step-up', async () => {
+    const mockDelete = vi.fn().mockResolvedValue({
+      kind: 'refused',
+      status: 403,
+      body: { error: 'Permission denied' },
+    });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
 
     renderPanel();
     fireEvent.click(screen.getByText('Delete Group'));
@@ -246,15 +255,33 @@ describe('GroupInfoPanel', () => {
     });
   });
 
-  it('shows fallback error for non-Error deleteGroup rejection', async () => {
-    const mockDelete = vi.fn().mockRejectedValue(42);
-    useDMStore.setState({ deleteGroup: mockDelete });
+  it('shows fallback error when deleteGroupWithStepUp fails on transport', async () => {
+    const mockDelete = vi.fn().mockResolvedValue({ kind: 'transport' });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
 
     renderPanel();
     fireEvent.click(screen.getByText('Delete Group'));
 
     await vi.waitFor(() => {
       expect(screen.getByText('Failed to delete group')).toBeInTheDocument();
+    });
+  });
+
+  it('opens the step-up dialog when deleteGroupWithStepUp requires password verification', async () => {
+    const mockDelete = vi.fn().mockResolvedValue({
+      kind: 'refused',
+      status: 403,
+      body: { password_required: true },
+    });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
+
+    renderPanel();
+    fireEvent.click(screen.getByText('Delete Group'));
+
+    await vi.waitFor(() => {
+      expect(
+        screen.getByText("Confirm it's you to permanently delete this group.")
+      ).toBeInTheDocument();
     });
   });
 

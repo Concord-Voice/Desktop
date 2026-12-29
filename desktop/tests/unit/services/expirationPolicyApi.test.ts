@@ -651,14 +651,37 @@ describe('updateExpirationPolicy on a channel whose server enforces MFA (#3456)'
     });
   });
 
-  // Mutant: `scope.kind === 'channel'` dropped, so a direct-message conversation's flagged answers are gated.
+  // Own-rule step-up (`dm.expiration`): DM conversations gate on flagged step-up answers.
   it.each([
-    ['an mfa_required 403', 403, MFA_REQUIRED, { kind: 'rejected', reason: 'forbidden' }],
-    ['an enrolment 403', 403, ENROLMENT, { kind: 'rejected', reason: 'forbidden' }],
-    ['a lock-conflict 503', 503, LOCK_CONFLICT, { kind: 'rejected', reason: 'unavailable' }],
-  ])('never gates a direct-message conversation: %s', async (_name, status, body, expected) => {
+    ['an mfa_required 403', 403, MFA_REQUIRED],
+    ['a password_required 403', 403, { password_required: true }],
+    ['an enrolment 403', 403, ENROLMENT],
+    ['a lock-conflict 503', 503, LOCK_CONFLICT],
+  ])('gates a direct-message conversation on %s', async (_name, status, body) => {
     answerWith(dmUrl, status, body);
-    await expect(updateExpirationPolicy(DM, SHORTEN)).resolves.toEqual(expected);
+    await expect(updateExpirationPolicy(DM, SHORTEN)).resolves.toEqual({
+      kind: 'gated',
+      status,
+      body,
+    });
+  });
+
+  it('sends step_up_token in the PATCH body on a DM own-rule re-send', async () => {
+    let body: unknown;
+    server.use(
+      http.patch(dmUrl, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json(policyWire);
+      })
+    );
+    const req = {
+      mode: 'set' as const,
+      window_seconds: 3600 as const,
+      retroactive: 'apply' as const,
+      step_up_token: 'tok-abc',
+    };
+    await updateExpirationPolicy(DM, req);
+    expect(body).toEqual(req);
   });
 
   // Mutant: `mfa_code` dropped from the closed request schema, or its length bounds loosened.

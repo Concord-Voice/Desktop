@@ -69,11 +69,15 @@ const (
 	PurposeDMPurge         Purpose = "dm.purge"
 	PurposeDMClear         Purpose = "dm.clear"
 	PurposeDMMessageDelete Purpose = "dm.message_delete"
+	PurposeDMMessageEdit   Purpose = "dm.message_edit"
+	PurposeDMExpiration    Purpose = "dm.expiration"
+	PurposeDMGroupDelete   Purpose = "dm.group_delete"
 
 	// internal/messages: a channel message delete, and a channel or server
 	// self-purge, past the delete-rate soft-lock (#3455). The two purge routes
 	// take one purpose each, never a shared "messages.purge".
 	PurposeMessageDelete Purpose = "messages.delete"
+	PurposeMessageEdit   Purpose = "messages.edit"
 	PurposeChannelPurge  Purpose = "messages.channel_purge"
 	PurposeServerPurge   Purpose = "messages.server_purge"
 
@@ -144,7 +148,11 @@ var allPurposes = [...]Purpose{
 	PurposeDMPurge,
 	PurposeDMClear,
 	PurposeDMMessageDelete,
+	PurposeDMMessageEdit,
+	PurposeDMExpiration,
+	PurposeDMGroupDelete,
 	PurposeMessageDelete,
+	PurposeMessageEdit,
 	PurposeChannelPurge,
 	PurposeServerPurge,
 	PurposeServerMFAEnforcementOff,
@@ -181,8 +189,12 @@ var allPurposes = [...]Purpose{
 // desktop/src/renderer/components/Auth/stepUpPurpose.ts mirrors it.
 var ownRulePurposes = [...]Purpose{
 	PurposeDMClear,
+	PurposeDMExpiration,
+	PurposeDMGroupDelete,
 	PurposeDMMessageDelete,
+	PurposeDMMessageEdit,
 	PurposeMessageDelete,
+	PurposeMessageEdit,
 	PurposeChannelPurge,
 	PurposeServerPurge,
 }
