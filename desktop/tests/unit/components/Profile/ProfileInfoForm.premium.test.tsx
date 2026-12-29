@@ -73,20 +73,20 @@ beforeEach(() => {
 // ─── L8: username cadence note ──────────────────────────────────────────────
 
 describe('ProfileInfoForm — L8 username cadence', () => {
-  it('free cadence: shows the "Premium: every 3 months" upsell note', () => {
+  it('free cadence: shows the "Supersonic: every 3 months" upsell note', () => {
     render(<ProfileInfoForm />);
-    expect(screen.getByText(/Premium: every 3 months\./)).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic: every 3 months\./)).toBeInTheDocument();
     expect(screen.getByText(/You can change your username every 6 months/)).toBeInTheDocument();
   });
 
   it('keeps the free upsell when its interval changes', () => {
     setEntitlement({ usernameChangeIntervalMonths: 6 });
     render(<ProfileInfoForm />);
-    expect(screen.getByText(/Premium: every 3 months\./)).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic: every 3 months\./)).toBeInTheDocument();
     expect(screen.queryByText(/once per year/)).not.toBeInTheDocument();
   });
 
-  it('on cooldown: still shows the premium cadence upsell next to the date note', () => {
+  it('on cooldown: still shows the Supersonic cadence upsell next to the date note', () => {
     useUserStore.setState({
       user: {
         ...mockUser,
@@ -96,13 +96,13 @@ describe('ProfileInfoForm — L8 username cadence', () => {
     });
     render(<ProfileInfoForm />);
     expect(screen.getByText(/Change again on/)).toBeInTheDocument();
-    expect(screen.getByText(/Premium: every 3 months\./)).toBeInTheDocument();
+    expect(screen.getByText(/Supersonic: every 3 months\./)).toBeInTheDocument();
   });
 
-  it('premium cadence (3-month interval): hides the premium upsell note', () => {
+  it('premium cadence (3-month interval): hides the Supersonic upsell note', () => {
     setEntitlement({ tier: 'premium', usernameChangeIntervalMonths: 3 });
     render(<ProfileInfoForm />);
-    expect(screen.queryByText(/Premium: every 3 months\./)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Supersonic: every 3 months\./)).not.toBeInTheDocument();
     expect(screen.getByText(/You can change your username every 3 months/)).toBeInTheDocument();
   });
 
@@ -122,7 +122,7 @@ describe('ProfileInfoForm — L8 username cadence', () => {
       screen.getByText(/Your plan sets the wait between username changes/)
     ).toBeInTheDocument();
     expect(screen.queryByText(/every 6 months/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Premium: every 3 months/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Supersonic: every 3 months/)).not.toBeInTheDocument();
   });
 
   it('uses legacy seconds when an older server sends no calendar-month field', () => {
@@ -139,7 +139,7 @@ describe('ProfileInfoForm — L8 username cadence', () => {
     render(<ProfileInfoForm />);
     expect(screen.getByLabelText('Username')).toBeDisabled();
     expect(screen.getByText(/every 365 days/)).toBeInTheDocument();
-    expect(screen.queryByText(/Premium: every 3 months/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Supersonic: every 3 months/)).not.toBeInTheDocument();
 
     act(() => {
       useSubscriptionStore.setState({
@@ -198,7 +198,7 @@ describe('ProfileInfoForm — L9 avatar/banner size upsell', () => {
     expect(banner).toBeInTheDocument();
     expect(banner.textContent).toContain('This file is');
     expect(banner.textContent).toContain('Free limit');
-    expect(banner.textContent).toContain('Premium raises it to');
+    expect(banner.textContent).toContain('Supersonic raises it to');
   });
 
   it('avatar over limit: does NOT block — handleChange still runs', () => {

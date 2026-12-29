@@ -66,6 +66,10 @@ export const MANAGE_SUBSCRIPTION = 1n << 36n;
 // Afterburner crowd-funded boost pool initiation/cancellation (bit 37)
 export const INITIATE_AFTERBURNER_BOOST = 1n << 37n;
 
+// Server-only member activity visibility (bit 38). This is deliberately not
+// part of any channel override catalog: activity is aggregated across a server.
+export const VIEW_MEMBER_ACTIVITY = 1n << 38n;
+
 // Administrator (superuser) - grants all permissions
 export const ADMINISTRATOR = 1n << 62n;
 
@@ -143,6 +147,7 @@ export const Permissions = {
   TIMEOUT_MEMBERS,
   MANAGE_SUBSCRIPTION,
   INITIATE_AFTERBURNER_BOOST,
+  VIEW_MEMBER_ACTIVITY,
   ADMINISTRATOR,
 } as const;
 
@@ -420,6 +425,13 @@ export const PERMISSION_CATEGORIES: PermissionCategory[] = [
         bit: BAN,
         label: 'Ban Members',
         description: 'Permanently ban members from the server',
+      },
+      {
+        key: 'VIEW_MEMBER_ACTIVITY',
+        bit: VIEW_MEMBER_ACTIVITY,
+        label: 'View Member Activity',
+        description:
+          'See when members were last visibly online or active in any server channel, including restricted channels. Channel names and message content stay hidden.',
       },
       {
         key: 'MENTION_EVERYONE',

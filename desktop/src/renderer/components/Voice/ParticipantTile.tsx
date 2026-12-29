@@ -471,7 +471,7 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
     setParticipantVolume(participant.userId, mutedByMe ? (previousVolume ?? 100) : 0);
   };
   // Stable per-instance key: the same participant can render in several tiles at once
-  // (grid + bar + PiP), so the voice service tracks visibility per tile, not per user.
+  // (grid + bar), so the voice service tracks visibility per tile, not per user.
   const tileId = useId();
 
   // #1541 visibility-pause / #1924 layer demand: report this remote camera tile's

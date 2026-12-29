@@ -93,14 +93,14 @@ describe('registerWindowControlsIpc', () => {
     expect(app.quit).toHaveBeenCalledTimes(1);
   });
 
-  it('window:quit refuses a same-origin PiP or subframe', () => {
+  it('window:quit refuses a call pop-out or a subframe, and admits the primary', () => {
     const window = { ...makeMockWindow(), webContents: { mainFrame: { frameTreeNodeId: 1 } } };
     registerWindowControlsIpc(() => window as never);
     const handler = (ipcMain.handle as ReturnType<typeof vi.fn>).mock.calls.find(
       (c) => c[0] === 'window:quit'
     )![1];
     // #86: "the main window" is the foreground connection's bound primary. An unbound
-    // webContents (a PiP, or any other window) and a subframe of the primary are refused.
+    // webContents (a call pop-out, or any other window) and a subframe of the primary are refused.
     const fg = fgEvent as { sender: { mainFrame: { frameTreeNodeId: number } } };
     handler({
       sender: { id: 9, mainFrame: { frameTreeNodeId: 9 } },
@@ -111,6 +111,8 @@ describe('registerWindowControlsIpc', () => {
       senderFrame: { url: 'app://concord/index.html', parent: {}, frameTreeNodeId: 2 },
     } as never);
     expect(app.quit).not.toHaveBeenCalled();
+    handler(fgEv());
+    expect(app.quit).toHaveBeenCalledTimes(1);
   });
 
   it('setTitleBarOverlayColor calls win.setTitleBarOverlay with passed color', () => {
@@ -285,21 +287,17 @@ describe('window controls: binding-derived admission (#86 Task 7B)', () => {
     expect(getCachedClientBehavior()).toEqual({ toTray: 'none', toToolbar: 'minimize' });
   });
 
-  it('an unbound sender or a PiP writes nothing', () => {
+  it('an unbound sender, such as a call pop-out, writes nothing; the primary writes', () => {
     const { fg } = boot();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const set = handlerFor('window:setClientBehavior');
-    set(
-      {
-        sender: { id: 99, mainFrame: { frameTreeNodeId: 99 } },
-        senderFrame: { url: 'app://concord/index.html', parent: null, frameTreeNodeId: 99 },
-      } as never,
-      { toTray: 'none', toToolbar: 'close' }
-    );
-    const pip = { id: 23, mainFrame: { frameTreeNodeId: 23 } } as never;
-    bindSender(pip, fg.record.connectionId, 'pip');
-    set(ev({ wc: pip, id: 23 }), { toTray: 'none', toToolbar: 'close' });
+    set(ev({ wc: { id: 99, mainFrame: { frameTreeNodeId: 99 } }, id: 99 }), {
+      toTray: 'none',
+      toToolbar: 'close',
+    });
     expect(getCachedClientBehavior()).toEqual(DEFAULT_CLIENT_BEHAVIOR);
+    set(ev(fg), { toTray: 'none', toToolbar: 'close' });
+    expect(getCachedClientBehavior()).toEqual({ toTray: 'none', toToolbar: 'close' });
     warn.mockRestore();
   });
 

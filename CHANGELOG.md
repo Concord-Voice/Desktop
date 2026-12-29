@@ -22,18 +22,173 @@ the line with a bold area tag, such as `**Voice:**`. Mark a breaking change with
 `**BREAKING**` after the tag. The category sets the recommended version bump:
 Added, Deprecated and Removed suggest a minor, and the rest suggest a patch. A
 **BREAKING** entry suggests a major (a minor before 1.0). Keep one summary of 1-3
-sentences above the categories. The post-update dialog shows only that summary.
+sentences above the categories. What’s New shows the installed version’s summary
+and expandable details for published releases since the last version seen.
+If the installed version has no entry yet, the dialog says its notes are
+unavailable and lists any earlier releases included in the update.
 Do not add a paragraph for each change. Edit the summary only when your change
 belongs in it, and write it if the section has none. Do not edit the
 `**N Total Changes**` line. The promoter recounts it when it cuts a release.
 
 ## [Prerelease]
 
-Self-hosted connections now discover server identity and compatibility requirements before opening a session, pin approved service IDs against silent changes, and support entering an optional port directly.
+Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
 
 ### Added
 
-- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v43 (`SPA_MIN_CONTRACT` stays `19`) ([#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
+- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v48 (`SPA_MIN_CONTRACT` stays `19`) ([#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
+- **Chat** — View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
+- **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
+- **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
+
+### Fixed
+
+- **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
+- **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
+- **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
+- **What’s New:** Removed the repeated summary and limited the expandable details to releases included in your update. Use the View full changelog link for earlier releases.
+
+### Security
+
+- **Main & IPC:** Switched session permissions to an explicit allowlist, restricted HID access to active FIDO2 WebAuthn ceremonies, enforced loopback-only cleartext HTTP and provisional probe address pinning, required OAuth `state` and request caps on SSO loopback listeners, gated billing external opens on recent user input and rate limits, capped SPA loader response bodies, strengthened deep-link and token-refresh sender checks, and added a packaged `app.asar` CSP loopback check.
+- **Updater:** Sanitized and bounded update log lines and daily log files, throttled download-progress log writes, mapped updater UI and IPC errors to fixed first-party copy, added a pre-install `sha512` check on macOS, and restricted post-update backup and log cleanup to realpath-contained app-owned paths.
+- **Renderer:** Coalesced and server-gated WebSocket role refetches, bounded log sanitization and voice ack errors, validated pending registration IDs and friend codes, enforced `apiPath` on dynamic DM, friend, pin, channel, invite, and registration routes, fenced async DM and friend store writers across account switches, cleared recent emoji history on logout reset, validated DM voice invite caller avatar URLs, and removed an unused legacy recovery component.
+- **Bridge Tooling:** Canonicalized `context_files` via `realpath` before activation-gate checks, required line-anchored `ESCALATE:`/`SEVERITY:` markers on `stdout` of completed zero-exit in-process `red-team` runs for RC-3 admission (with single-use consumption and branch binding), refused disk-only ledger entries for RC-3, and gated audit `highSeverityFinding` derivation on `COMPLETED` and `exitCode === 0`.
+
+## [0.6.3] - 2026-12-26
+
+This release refreshes the authentication and onboarding flow, adds passkey sign-in and enrollment, introduces verified backup emails with Email MFA targeting, adds post-verification MFA setup enforcement, and requires explicit acceptance of the Terms of Service, Privacy Policy, and Mobile Verification Policy. It also restores KLIPY GIFs and server-pushed configuration, reduces cold-start API and E2EE key requests, improves voice join recovery, and hardens API client, auth, encryption, and updater security.
+
+### Added
+
+- **Auth:** Redesigned connection selector cards, atmospheric auth backdrop, iconographic SSO error screens, and post-verification MFA setup pane (`SignupMFASetup`) with a dismissable no-MFA reminder banner and Settings security badge.
+- **MFA:** Added passkey sign-in (`passkey_token`) and WebAuthn passkey enrollment in Security Settings and post-signup MFA setup when supported by the server.
+- **MFA:** Added verified backup email management, primary email change confirmation, and Email MFA delivery target selection in **Settings → Security**.
+- **Compliance:** Added explicit Terms of Service and Privacy Policy acceptance checkboxes and links to registration and SSO passphrase setup, plus Mobile Verification Policy acceptance before enabling Phone MFA.
+
+### Fixed
+
+- **Auth:** Fixed an issue that displayed solid squares in place of the icons on the connection screen and single sign-on error screens.
+- **Client Config:** Passed the update channel query parameter to `GET /api/v1/client/config` via structured `opts.query` in `clientConfigService` so `apiFetch` path validation no longer rejects config polls and leaves KLIPY GIFs and server-pushed config unavailable.
+- **Startup:** Stopped duplicate cold-start API calls and unbounded media/E2EE key fan-out by suppressing remote preference echo writes, coalescing overlapping hydration/config/profile/conversation fetches, bounding DM preview decryption (and skipping it in compact mode), deferring legacy DM voice roster polling while WebSocket connects, and adding a bounded concurrency queue with `Retry-After` backoff for authenticated identity media.
+- **Voice:** Added a bounded 500ms same-device re-enumeration retry for transient `OverconstrainedError` races on join, allowlisted constraint diagnostics, an explicit unavailable-device label in the device selector, and user-clicked **Switch to Default microphone** / **Choose microphone** actions on the join error notice without ever silently switching microphones.
+
+### Security
+
+- **Main & IPC:** Clamped proactive token refresh timer delays to 24 hours and enforced the remaining 10-second cooldown floor on every schedule; rejected HTTP `101` / upgrade / premature-close responses in `guardedRequest` and wrapped server-probe network calls in a hard timeout; bound `voice_move` to the signed-in user and an active live call; gated full `friend_removed` category pruning on `friendsHydrated` (removing only the named friend pre-hydration); bound voice-participant drag drops to the in-window drag state and re-checked `MOVE_MEMBERS`; added RP-binding and extension stripping for WebAuthn creation options (`parseCreationOptions` / `sanitizeCreationOptions`); and restricted relative media URLs strictly to safe `/api/v1/media/` paths without queries, fragments, or traversal sequences.
+- **Renderer:** Bounded markdown nesting depth with per-message error-boundary fallback, capped incoming WebSocket message content lengths, enforced TTS queue and per-sender rate limits, capped invite URL candidate lengths, buffered legacy attachment envelopes incrementally with a shared automatic-preload reservation budget, gated SPA self-heal triggers to script/stylesheet assets (and rejected SPA chunk paths in `mediaUrl`), isolated invalid member keys during channel key creation, and capped pending search-backfill retries per row.
+- **Privacy:** Cleared account-scoped renderer caches on logout and reset (`clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, and `concord:klipy-customer-id`), dropped cached server invites on fetch failure, fenced `updateProfile` and invite actions (`fetchInvites`, `createInvite`, `revokeInvite`) against auth-generation and runtime-server switches, and encrypted message drafts at rest using the session preferences key (memory-only while E2EE is locked).
+- **API Client:** Rejected dot segments, encoded traversal sequences (`%2e`, `%2f`, `%5c`), raw `?`, and `#` in `apiFetch` paths, added the `apiPath` segment-encoding helper and structured `opts.query` parameter across renderer callers, validated persisted navigation IDs as UUIDs on rehydrate (`serverStore`, `channelStore`, `dmStore`), and filtered unsafe peer participant IDs at voice-store entry.
+- **Auth:** Routed main-process token refresh, logout, attestation, and SSO/MFA requests through `authFetch` with `redirect: 'error'`, wall-clock timeouts, and post-response origin verification, set `maxRedirects: 0` on guarded explicit-token logout, and added an ESLint rule banning bare `net.fetch` in auth modules.
+- **Auth:** Bound access tokens and WebSocket ticket/renewal requests to their issuing HTTP(S) origin (refusing mismatched-origin dispatch across `apiFetch`, `apiFetchRaw`, retry headers, and `websocketService`), bound pending registration records to their issuing `apiBase` (discarding mismatched/originless records on rehydrate and refusing cross-origin confirm/resend/cancel/change-email requests), and required a main-issued registration nonce (`auth:stageRegistrationE2EEKeys`, IPC contract v47) to adopt staged registration E2EE keys during account confirmation.
+- **Encryption:** Capped sender-chosen versioned channel key fetch fan-out with a per-channel epoch ceiling, per-channel and global sliding-window fetch budgets, bounded negative-cache storage, per-channel 429 lockouts (split between key GET and rewrap POST so one throttled channel no longer locks out others), bounded pending-key retries in history loading, and per-surface caps across history pages, pinned messages, attachment preloads, DM previews, and reply previews.
+- **Voice E2EE:** Bound voice consumer decrypt transforms and participant stream routing to one validated producer identity (closing mismatched consumers fail-closed), aligned legacy decrypt frame-key request budgets with the Worker's per-sender and global caps, and replaced channel-wide key invalidation in peer-triggered decrypt recovery with sender-only re-derivation under exponential backoff.
+- **Messaging:** Ignore duplicate `message` and `dm_message` WebSocket events for already-stored message IDs, and reject `message_update` / `dm_message_update` mutations targeting missing or system rows.
+- **Auth:** Bound hosted Apple and Google OAuth client IDs, the hosted Apple callback URL, and the embedded Google client secret to the hosted API origin, with strict single-audience and authorized-party ID token verification.
+- **Updater:** Authenticated Linux updates with signed manifest envelopes binding filename, version, package type, architecture, and digest; pinned Windows Authenticode verification to the Microsoft Identity Verification Root 2020 SPKI, full leaf Subject DN, Code Signing EKU, and PE version metadata; enforced a persisted monotonic version floor; and serialized update sentinel checks with early single-instance locking.
+- **Updater:** Hardened Windows Authenticode verification to use a constant PowerShell script with an environment-variable `-LiteralPath`, added pre-download installer filename allow-listing, and pinned update download hosts per channel.
+
+## [0.6.2] - 2026-12-25
+
+Concord Voice now checks for, downloads, and silently installs updates on the startup splash screen before sign-in, with a channel-locked toggle in Settings, a discreet Titlebar update button, and voice-call restart recovery. A very long code block in a message or Markdown file no longer freezes the app, and you can now copy a sent image to the clipboard. The call pop-out was rebuilt and now shows camera video, participant cards and shared screens, and a group DM can hold up to 25 people when the server allows it.
+
+### Added
+
+- **Updates:** Added pre-login startup splash-screen auto-update, a channel-locked **Automatic Updates on Startup** toggle in Settings → About & Updates (mandatory on **Pre-Release** and **Pilot**), a discreet expanding Titlebar update button opening a release-notes **Update** modal, and voice-call restart confirmation with hybrid post-update reconnect recovery (muted by default).
+- **Direct messages:** The conversation history now shows a call while it happens. One line says when the call started and when it was answered, and then becomes the final result without a reload. The server must send the new call events; with an older server, the line appears after the call as before.
+- **Direct messages:** Group DM names and icons now update immediately when the server broadcasts `dm_conversation_updated`, invalidating or evicting the cached icon entry right away instead of waiting for the background refresh interval.
+- **Updates:** Added an Update Channel selector (**Stable**, **Pre-Release**, **Pilot**) in Settings → About & Updates, defaulting all installs to **Stable** with the built-in interface. **Pre-Release** opts into nightly interface updates, and **Pilot** lets eligible Supersonic accounts preview upcoming desktop builds.
+- **Chat:** Copy a sent image: right-click it and choose Copy image, or use the copy button in the full-screen viewer. The copy has the picture only, without the file's metadata. A moving image copies as its first frame.
+- **DMs:** A group DM can now hold up to 25 people, when the server allows it. A server that does not state a limit still allows 10 ([Self-Hosted#118](https://github.com/Concord-Voice/Self-Hosted/issues/118)).
+- **Appearance:** An optional background atmosphere: a faint grain and a slow glow in your accent color. It is off by default. Turn it on in Settings > Appearance > Theme.
+
+### Changed
+
+- **Updates:** Windows updates now install silently with `quitAndInstall(true, true)` so the native NSIS progress dialog no longer appears during splash-screen auto-updates.
+- **Updates:** Replaced the full-width update banner with a discreet Titlebar update button and modal dialog.
+- **Phone verification:** The opt-in now asks for consent to each delivery method in its own words, and says what to do when a code cannot be sent, such as using another number or replying START after an opt-out.
+
+### Removed
+
+- **Updates:** Retired the legacy `Allow Pre-release Updates` toggle and migrated existing preferences to **Stable**.
+- **Voice:** The separate pop-out that held only the voice controls. The call pop-out now has the controls for mute, deafen, camera, stop sharing and leave.
+
+### Fixed
+
+- **Updates:** The What's New dialog now always shows a structured summary header, supports prerelease/pilot version tags, and provides a collapsible **View Full Changelog** dropdown with unpublished `[Prerelease]`/`[Unreleased]` sections stripped.
+- **Media:** Server icons, user avatars, and group DM icons now cache in memory with stale-while-revalidate and initial-letter fallbacks so switching servers or navigating between servers and DMs no longer flashes broken images or refetches every icon.
+- **Chat:** Right-clicking an image now opens the image menu, so Save image can be reached. Before, the message menu opened on top of it, and also over the full-screen viewer.
+- **Encryption:** When several people in one conversation wait for a key, the app now sends all of their keys in one request. Before, it sent one request per person, so a large group could reach the server's limit. An app that was offline while a DM's key changed also no longer hands out the old key.
+- **Voice:** The call pop-out was rebuilt. Camera video, participant cards and shared screens now show in it, and video keeps playing while the main window is hidden. Audio stays in the main window and does not change when you open or close the pop-out.
+- **Voice:** A leave that fails partway now still ends the call on your computer, so the camera, microphone and screen capture stop. A shared screen that could not be loaded no longer stays on "Loading" and can be tuned in again.
+- **Voice:** Leaving a call while it reconnects no longer puts you back in that call. Before, a failed reconnect during the leave could make you rejoin.
+- **Voice:** When a moderator moves you while you are joining a channel, that join now continues, and Leave now cancels a move in progress. Before, the move broke the join, and you could end up in the new channel after you pressed Leave.
+
+### Security
+
+- **Encryption:** Before the app shares a channel or DM key with someone who is waiting for it, it checks that they are a member of that server or DM.
+- **Chat:** A very long code block in a message or Markdown file no longer freezes the app. Up to 10,240 characters of code per message or file get syntax colors, and blocks past that are shown in full without them. The code highlighter is updated to highlight.js 11.13.0.
+
+## [0.6.1] - 2026-12-23
+
+When a self-hosted server sets its own file size limit, Concord now tells you and follows it. Reverting Settings changes no longer switches your color scheme to Custom, and screen share settings now show the frame rate your plan allows instead of offering Native. The mute and deafen keyboard shortcuts now stop the audio, not only change the buttons, and security keys, Windows Hello and Touch ID work again for two-factor sign-in.
+
+### Added
+
+- **Updates:** Added private Pilot update channel transport with single-use `X-Pilot-Update-Ticket` minting, cross-origin redirect header stripping, two-hop Linux signature verification, and `pilot-release.yml` tag-build isolation.
+- **Self-hosted:** A notice, from the sign-in screen on, names the file size limit when a server's operator changed it from the default. Settings > Subscription keeps showing it after you dismiss the notice, and a refused file names the operator's limit instead of your plan.
+
+### Changed
+
+- **Recovery:** Setting up or changing a Recovery Circle is now paused, as Recovery Circle recovery already was. A saved one is kept and still shown in Settings.
+- **Attachments:** You can send and open files up to 4 GiB when a self-hosted server allows it. Plan limits have not changed. Sizes from 1 GiB up are now shown in GB.
+
+### Fixed
+
+- **Sign-in:** Security keys, Windows Hello and Touch ID now work for two-factor sign-in, setup and confirmations, on Concord Voice and on self-hosted servers that use https and are set up for security keys at the address you connect to. Before, the desktop app could refuse them with an error about HTTPS origins.
+- **Settings:** Reverting changes, or leaving Settings without applying them, no longer switches to the Custom color scheme when you have a saved custom palette. It also no longer undoes a theme, color scheme or font size that you changed on another device.
+- **Settings:** Theme, color and font size previews are no longer sent to your other devices before you select Apply.
+- **Settings:** A saved custom palette now syncs to your other devices while a preset color scheme is selected.
+- **Screen share:** On the Free plan, Native frame rate can no longer be selected on a display that is faster than the plan allows. Settings and the share window now show the rate you get: 30 FPS at 1080p or 60 FPS at 720p.
+- **Screen share:** Your plan's limit now applies from the start of a call, before your plan details finish loading, and a damaged saved resolution or frame rate is treated as Native when you share.
+- **Settings:** If your settings can't sync because the server is unreachable, Concord now tries again for a few minutes, keeps your change when the connection returns, and first takes over what your other devices saved. A setting you change right after a password change is no longer undone.
+- **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now do the same as the buttons. Before, they changed what the app showed, but your microphone kept sending and incoming audio kept playing. They also no longer show you as unmuted or undeafened while a moderator has muted or deafened you, and holding the keys down toggles only once.
+- **Voice:** A mute you press while a call is still connecting or reconnecting now holds when your microphone starts. Before, the mute button ignored it.
+- **Voice:** Mute and deafen now stay on when you switch straight from one call to another, or when a moderator moves you to another channel. Before, you arrived with your microphone on.
+- **Voice:** The Toggle Mute and Toggle Deafen keyboard shortcuts now also work on the Direct Messages and Airspace pages.
+- **Voice:** Leaving while a call is still connecting, or while you switch calls, now cancels the join. Before, you could end up in the new call with your microphone on.
+- **GIFs:** A KLIPY GIF in the pinned messages panel now scales down to fit the panel, in servers and in DMs. It kept its full chat size and ran past the panel's edge ([#14](https://github.com/Concord-Voice/Desktop/issues/14)).
+- **GIFs:** The "paused" notice on a narrow GIF no longer prints its wrapped lines on top of each other, and a GIF too narrow for the notice shows only the pause icon.
+- **GIFs:** A GIF whose size data is not a usable number now shows at the placeholder size. Bad size data from the GIF service could make one GIF many screens tall.
+
+### Security
+
+- **Updates:** The app no longer accepts interface updates signed with the first signing key, which has been replaced. Updates have been signed with the new key since before this release.
+
+## [0.6.0] - 2026-12-22
+
+Supersonic personal file uploads now support up to 1 GiB, boosted servers automatically lift member upload caps on chunked uploads, and Server Boost highlights reflect active perks.
+
+### Added
+
+- **Billing & Server Boost:** Added a clickable Server Boost Bar above the channel list, a Server Boost modal with opt-in booster attribution and inline Afterburner pool pledging, and redesigned Mach 1–3 tier cards in Server Settings.
+- **MFA:** After setting up an authenticator app or security key, you can manage email and phone verification separately in Security settings on supported servers. Hardened Mode pairs them into one email-first choice alongside your other sign-in methods. Sign-in remembers your last successful choice.
+- **Updater:** Staged rollout cohort gating, remote rollout-policy halt control, post-update 60-second startup stability guard, and local remote-SPA crash-loop fallback (#45).
+
+### Changed
+
+- **Channels:** Documented the Model A SPA channel deployment policy (#94): Stable uses the baked-in signed renderer, while nightly Pre-Release builds target `https://spa.concordvoice.chat/index.html` with v2-only signed manifests (client-side channel selection remains held on Stable until #95).
+- **Billing & Settings:** Redesigned the Subscription plan picker with Individual and Group tabs, dual-interval pricing previews, inline boost and Squadron size selectors, a two-band feature comparison, and unified Supersonic indicators with vector icons across settings.
+- **Billing:** Raised Supersonic per-file upload limit to 1 GiB, composed server boost upload caps into the composer upload check, and aligned Server Boost highlights with active perks including animated server icons.
+- **Dependencies:** Updated Electron to 45.7.0, mediasoup-client to 3.27.1, react-router to 8.5.4 and lucide-react to 1.92.0, and refreshed the other locked packages within their existing ranges.
+
+### Fixed
+
+- **Direct Messages:** On compatible servers, "Rotate Encryption Key" in a DM now works when a member has no encryption key yet. That member gets the new key after they set up encryption.
+- **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
+- **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
+- **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
+>>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 

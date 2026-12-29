@@ -196,14 +196,48 @@ describe('Message', () => {
     expect(container.querySelector('.message-grouped')).toBeInTheDocument();
   });
 
-  it('shows context menu on right-click', () => {
+  it('keeps the viewer and trigger while the next reaction page is available', async () => {
+    const props = { surfaceId: 's1', currentUserId: 'user-1', showAvatar: true };
+    const message = { ...mockMessage, reactions_next_cursor: 'older' };
+    const view = render(<Message {...props} message={{ ...message, reactions: [mockReaction] }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View reactions' }));
+    await screen.findByRole('dialog', { name: 'Message reactions' });
+    view.rerender(<Message {...props} message={{ ...message, reactions: [] }} />);
+    expect(screen.getByRole('button', { name: 'More emoji' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close reactions' }));
+    expect(screen.getByRole('button', { name: 'View reactions' })).toBeInTheDocument();
+  });
+
+  it('opens the reaction viewer through the message context menu', async () => {
+    render(
+      <Message
+        surfaceId="s1"
+        message={{ ...mockMessage, reactions: [mockReaction] }}
+        currentUserId="user-1"
+        showAvatar={true}
+      />
+    );
+    fireEvent.contextMenu(document.querySelector('.message')!);
+    await screen.findByText('Copy Text');
+    const actions = screen.getAllByText('View reactions');
+    const action = actions.find((element) => element.closest('.ctx-menu'));
+    expect(action).toBeDefined();
+    fireEvent.click(action!);
+    expect(await screen.findByRole('dialog', { name: 'Message reactions' })).toBeInTheDocument();
+  });
+
+  it('does not open a second menu for a right-click inside the open menu', async () => {
     render(
       <Message surfaceId="s1" message={mockMessage} currentUserId="user-1" showAvatar={true} />
     );
-    const messageEl = document.querySelector('.message');
-    fireEvent.contextMenu(messageEl!);
-    // Context menu should render
-    expect(messageEl).toBeInTheDocument();
+    fireEvent.contextMenu(document.querySelector('.message')!, { clientX: 5, clientY: 5 });
+    await screen.findByText('Copy Text');
+    const menu = document.querySelector<HTMLElement>('.ctx-menu')!;
+    const before = menu.style.cssText;
+    const unclaimed = fireEvent.contextMenu(menu, { clientX: 300, clientY: 300 });
+    // Left to ContextMenuProvider, which has the text menu for a portaled input.
+    expect(unclaimed).toBe(true);
+    expect(menu.style.cssText).toBe(before);
   });
 
   it('renders other user message correctly', () => {
@@ -372,7 +406,7 @@ describe('Message', () => {
 
   // ── Delete flow ──
 
-  it('shows delete modal from options menu', () => {
+  it('opens and cancels delete confirmation without deleting the message', async () => {
     const onDelete = vi.fn();
     render(
       <Message
@@ -385,8 +419,11 @@ describe('Message', () => {
     );
     fireEvent.click(screen.getByLabelText('Message options'));
     fireEvent.click(screen.getByText('Delete'));
-    // Delete confirmation modal should appear
+    const cancel = await screen.findByRole('button', { name: 'Cancel' });
     expect(document.querySelector('.modal-overlay')).toBeInTheDocument();
+    fireEvent.click(cancel);
+    expect(document.querySelector('.modal-overlay')).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
   });
 
   it('shift+click on Delete button skips confirmation', () => {
@@ -2127,19 +2164,19 @@ describe('Message edit box driven by chatStore.editingMessage (#1959)', () => {
       expect(screen.queryByText('Edit')).not.toBeInTheDocument();
     });
 
-    it('#1959 the context menu offers Delete Message but not Edit Message', () => {
+    it('#1959 the context menu offers Delete Message but not Edit Message', async () => {
       const { unmount } = render(
         <Surface id="s1">{row(mockMessage, 's1', vi.fn(), { onDelete: vi.fn() })}</Surface>
       );
       fireEvent.contextMenu(document.querySelector('article.message') as HTMLElement);
-      expect(screen.getByText('Edit Message')).toBeInTheDocument();
-      expect(screen.getByText('Delete Message')).toBeInTheDocument();
+      expect(await screen.findByText('Edit Message')).toBeInTheDocument();
+      expect(await screen.findByText('Delete Message')).toBeInTheDocument();
       unmount();
 
       render(<Surface id="s1">{row(unreadable, 's1', vi.fn(), { onDelete: vi.fn() })}</Surface>);
       fireEvent.contextMenu(document.querySelector('article.message') as HTMLElement);
 
-      expect(screen.getByText('Delete Message')).toBeInTheDocument();
+      expect(await screen.findByText('Delete Message')).toBeInTheDocument();
       expect(screen.queryByText('Edit Message')).not.toBeInTheDocument();
     });
 

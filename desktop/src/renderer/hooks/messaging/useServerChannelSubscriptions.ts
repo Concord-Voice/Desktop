@@ -21,6 +21,7 @@ import {
   isEntryCurrentlyMuted,
 } from '../../stores/ui/notificationPrefsStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { errorMessage } from '../../utils/runtime/redactError';
 
 interface SeedRow {
@@ -318,7 +319,7 @@ export function useServerChannelSubscriptions() {
 
     const fetchUnreads = async () => {
       try {
-        const res = await apiFetch(`/api/v1/servers/${activeServerId}/unread`);
+        const res = await apiFetch(apiPath`/api/v1/servers/${activeServerId}/unread`);
         if (!isCurrentRead()) return;
         if (res.ok) {
           const data = await res.json();

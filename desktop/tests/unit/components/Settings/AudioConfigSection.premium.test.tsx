@@ -136,10 +136,10 @@ function tierLabel(name: string): HTMLElement {
   return screen.getByText(name).closest('.settings-tier-label') as HTMLElement;
 }
 
-/** The snap-back popover's Premium chip. Scoped to the popover because the locked tier
- *  buttons also carry "Premium" in their accessible names. */
+/** The snap-back popover's Supersonic chip. Scoped to the popover because the locked tier
+ *  buttons also carry "Supersonic feature" in their accessible names. */
 function premiumChip(): HTMLElement {
-  return within(screen.getByRole('status')).getByRole('button', { name: /Premium/ });
+  return within(screen.getByRole('status')).getByRole('button', { name: /Supersonic/ });
 }
 
 function tierSlider(): HTMLInputElement {
@@ -157,9 +157,14 @@ beforeEach(() => {
 // ─── L1: audio quality tier clamp ───────────────────────────────────────────
 
 describe('AudioConfigSection — L1 audio tier clamp', () => {
-  it('locked (free): premium tier labels (High/Hi-Fi/Studio) render the 🔒 glyph', () => {
+  it('locked (free): premium tier labels (High/Hi-Fi/Studio) render the lock SVG icon', () => {
     render(<AudioConfigSection />);
-    expect(screen.getAllByLabelText('Premium feature')).toHaveLength(3);
+    const glyphs = screen.getAllByLabelText('Supersonic feature');
+    expect(glyphs).toHaveLength(3);
+    for (const glyph of glyphs) {
+      expect(glyph.querySelector('svg.lucide-lock')).toBeInTheDocument();
+      expect(glyph.textContent).not.toContain('\u{1F512}');
+    }
     expect(tierLabel('High').className).toContain('settings-tier-label-locked');
     expect(tierLabel('Hi-Fi').className).toContain('settings-tier-label-locked');
     expect(tierLabel('Studio').className).toContain('settings-tier-label-locked');
@@ -218,7 +223,11 @@ describe('AudioConfigSection — L1 audio tier clamp', () => {
     // Snap-back: store gets the highest free tier, never the premium one.
     expect(mockSetQualityTier).toHaveBeenCalledWith('standard');
     expect(mockSetQualityTier).not.toHaveBeenCalledWith('hifi');
-    expect(screen.getByText(/High-fidelity tiers need a subscription/)).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('status')).getByText(
+        'High, Hi-Fi, and Studio tiers are included with Supersonic.'
+      )
+    ).toBeInTheDocument();
     expect(premiumChip()).toBeInTheDocument();
   });
 
@@ -264,7 +273,7 @@ describe('AudioConfigSection — L1 entitled (premium) passthrough', () => {
       allowedAudioTiers: ['minimum', 'low', 'moderate', 'standard', 'high', 'hifi', 'studio'],
     });
     render(<AudioConfigSection />);
-    expect(screen.queryByLabelText('Premium feature')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Supersonic feature')).not.toBeInTheDocument();
     fireEvent.click(tierLabel('Studio'));
     expect(mockSetQualityTier).toHaveBeenCalledWith('studio');
   });

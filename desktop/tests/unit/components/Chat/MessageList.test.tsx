@@ -1044,6 +1044,27 @@ describe('MessageList', () => {
       expect(screen.getByRole('button', { name: /return to latest/i })).toHaveTextContent('1');
     });
 
+    it('skips a live call row, which the unread count does not include (#98)', () => {
+      const call = {
+        ...rows[9],
+        type: 'call_event',
+        call_event_payload: {
+          started_at: rows[9].created_at,
+          status: 'started' as const,
+          duration_seconds: 0,
+        },
+      };
+      useUnreadStore.getState().setUnreadCount('k', 4);
+      render(
+        <MessageList
+          messages={[...rows.slice(0, 9), call]}
+          currentUserId="user-1"
+          persistenceKey="k"
+        />
+      );
+      expect(getList().scrollTop).toBe(500); // msg-5 to msg-8 are the four unread
+    });
+
     it('lands on the topmost row when the unread count exceeds the mounted rows', () => {
       useUnreadStore.getState().setUnreadCount('k', 25);
       render(<MessageList messages={rows} currentUserId="user-1" persistenceKey="k" />);
@@ -1822,6 +1843,32 @@ describe('MessageList', () => {
       expect(screen.getByRole('button', { name: /return to latest/i })).toHaveTextContent('2');
       unmount();
       expect(onUnseenOnLeave).toHaveBeenCalledWith(2);
+    });
+
+    it.each([
+      ['its live row is replaced in one step', false],
+      ['its live row goes away first', true],
+    ])('counts a call as one unread message when %s (#98)', (_name, goesAwayFirst) => {
+      const onUnseenOnLeave = vi.fn();
+      const props = { currentUserId: 'user-1', onUnseenOnLeave };
+      const call = (status: 'started' | 'answered' | 'missed') => ({
+        ...arrival('call-1'),
+        type: 'call_event',
+        call_event_payload: { started_at: rows[9].created_at, status, duration_seconds: 0 },
+      });
+      const { rerender, unmount } = render(<MessageList messages={rows} {...props} />);
+      const list = getList();
+      list.scrollTop = 100;
+      fireEvent.scroll(list);
+      const badge = () => screen.getByRole('button', { name: /return to latest/i });
+      rerender(<MessageList messages={[...rows, call('started')]} {...props} />);
+      rerender(<MessageList messages={[...rows, call('answered')]} {...props} />);
+      expect(badge()).not.toHaveTextContent('1'); // no stored row yet
+      if (goesAwayFirst) rerender(<MessageList messages={rows} {...props} />);
+      rerender(<MessageList messages={[...rows, call('missed')]} {...props} />);
+      expect(badge()).toHaveTextContent('1');
+      unmount();
+      expect(onUnseenOnLeave).toHaveBeenCalledExactlyOnceWith(1);
     });
 
     it('stands on the first of a batch appended at once when it overflows, instead of pinning and marking', () => {

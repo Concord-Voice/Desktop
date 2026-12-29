@@ -10,7 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { stripLoopbackCspEntries } from '../../scripts/csp-prod-strip';
+import { findLoopbackCspTokens, stripLoopbackCspEntries } from '../../scripts/csp-prod-strip';
 
 describe('stripLoopbackCspEntries', () => {
   it('removes http://localhost:* from the CSP', () => {
@@ -62,6 +62,19 @@ describe('stripLoopbackCspEntries', () => {
     // Both directives still present, both still terminated with a semicolon.
     expect(result).toMatch(/connect-src\s+'self'\s+https:\/\/concordvoice\.chat\s*;/);
     expect(result).toMatch(/img-src\s+'self'\s*;/);
+  });
+
+  it('removes https://127.0.0.1:* and wss://127.0.0.1:* while preserving FQDNs', () => {
+    const input = `connect-src 'self' https://127.0.0.1:* wss://127.0.0.1:* https://localhost.example;`;
+    const result = stripLoopbackCspEntries(input);
+    expect(result).not.toContain('127.0.0.1');
+    expect(result).toContain('https://localhost.example');
+  });
+
+  it('detects remaining loopback tokens in a CSP meta tag', () => {
+    const html = `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' http://localhost:* https://concordvoice.chat;">`;
+    expect(findLoopbackCspTokens(html)).toEqual(['http://localhost:*']);
+    expect(findLoopbackCspTokens(stripLoopbackCspEntries(html))).toEqual([]);
   });
 
   // Integration check: load the actual dev-mode index.html, run the stripper,

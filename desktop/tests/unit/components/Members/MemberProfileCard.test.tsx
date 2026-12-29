@@ -1,4 +1,4 @@
-import { act, render, screen, fireEvent } from '../../../test-utils';
+import { act, render, screen, fireEvent, userEvent, waitFor } from '../../../test-utils';
 import MemberProfileCard from '@/renderer/components/Members/MemberProfileCard';
 import { ModalPortalHostContext } from '@/renderer/components/ui/ModalContext';
 import { mockMember } from '../../../mocks/fixtures';
@@ -518,6 +518,82 @@ describe('MemberProfileCard', () => {
     // Friend button hidden (self) but the row persists for View Full Profile.
     expect(screen.queryByRole('button', { name: 'Send friend request' })).not.toBeInTheDocument();
     expect(screen.getByText('View Full Profile')).toBeInTheDocument();
+  });
+
+  describe('Send Message', () => {
+    beforeEach(() => {
+      useUserStore.setState({
+        user: {
+          id: 'viewer-id',
+          username: 'viewer',
+          email: 'viewer@test.com',
+          email_verified: true,
+        },
+      });
+    });
+
+    it('closes only after the conversation opens successfully', async () => {
+      const onSendMessage = vi.fn().mockResolvedValue(true);
+      render(<MemberProfileCard {...defaultProps} onSendMessage={onSendMessage} />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Send Message' }));
+
+      expect(onSendMessage).toHaveBeenCalledOnce();
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalledOnce());
+    });
+
+    it('keeps the card open when the host cancels opening the conversation', async () => {
+      const onSendMessage = vi.fn().mockResolvedValue(false);
+      render(<MemberProfileCard {...defaultProps} onSendMessage={onSendMessage} />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Send Message' }));
+
+      expect(onSendMessage).toHaveBeenCalledOnce();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Send Message' })).toBeEnabled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('shows an error after a failed open and lets the viewer retry', async () => {
+      const onSendMessage = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('network'))
+        .mockResolvedValueOnce(true);
+      render(<MemberProfileCard {...defaultProps} onSendMessage={onSendMessage} />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Send Message' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t open this conversation');
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Send Message' }));
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalledOnce());
+      expect(onSendMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends one request when clicked repeatedly while an open is pending', async () => {
+      let resolveOpen: ((opened: boolean) => void) | undefined;
+      const onSendMessage = vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveOpen = resolve;
+          })
+      );
+      render(<MemberProfileCard {...defaultProps} onSendMessage={onSendMessage} />);
+
+      const send = screen.getByRole('button', { name: 'Send Message' });
+      await userEvent.click(send);
+      await userEvent.click(send);
+
+      expect(onSendMessage).toHaveBeenCalledOnce();
+      expect(screen.getByRole('button', { name: 'Opening…' })).toBeDisabled();
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.mouseDown(document.body);
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      act(() => resolveOpen?.(true));
+      await waitFor(() => expect(mockOnClose).toHaveBeenCalledOnce());
+    });
   });
 
   // ── Server eligibility gate (#1241) ──

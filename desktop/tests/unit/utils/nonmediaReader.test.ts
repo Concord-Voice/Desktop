@@ -17,7 +17,7 @@ const corpusBytes = readFileSync(
   new URL('../../fixtures/nonmedia-e2ee-v1-vectors.json', import.meta.url)
 );
 const corpusPin =
-  '4a16bb107203d840152ce432bcbeda286c7ecb79b2b519713eebb2d3701589433f54fad511d0e52b439ea230d49833e2';
+  'fa59cd5708b3522e380f28b7e5de7ea980b0781b46e42ce89d13489b6b8edf76d0aa597e457432bf2cbf2a2158235ec7'; // pragma: allowlist secret
 
 if (createHash('sha384').update(corpusBytes).digest('hex') !== corpusPin)
   throw new Error('ADR-0051 corpus SHA-384 mismatch before parse');

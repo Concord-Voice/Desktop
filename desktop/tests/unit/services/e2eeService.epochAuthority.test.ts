@@ -42,7 +42,8 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
 import { apiFetch } from '@/renderer/services/system/apiClient';
 const mockApiFetch = vi.mocked(apiFetch);
 
-const FORGED = 2147483647; // int32 max — passed the old `key_version >= 1` bound
+const FORGED = 2147483647; // int32 max — blocked by the warm-channel epoch ceiling
+const MISMATCHED = 7; // within 3 + EPOCH_CEILING_MARGIN so it reaches the server mock
 
 describe('versioned key fetch — the SERVED epoch is authoritative', () => {
   const pw = 'TestPassword123!';
@@ -87,10 +88,20 @@ describe('versioned key fetch — the SERVED epoch is authoritative', () => {
     expect(announced).toEqual([]);
     expect(e2eeService.getHighestSeenKeyVersion(conv)).toBe(3);
 
-    // THE ATTACK. The server still answers 200 with epoch 3.
-    await e2eeService.getChannelKeyByVersion(conv, FORGED);
+    // THE ATTACK. A mismatched epoch within the ceiling reaches the server,
+    // which still answers 200 with epoch 3.
+    await e2eeService.getChannelKeyByVersion(conv, MISMATCHED);
 
     // No announce, and the watermark holds at what the server served.
+    expect(announced).toEqual([]);
+    expect(e2eeService.getHighestSeenKeyVersion(conv)).toBe(3);
+
+    // An int32-max forged epoch is rejected by the warm-channel ceiling without
+    // moving the watermark or announcing.
+    await expect(e2eeService.getChannelKeyByVersion(conv, FORGED)).rejects.toMatchObject({
+      code: 'NO_KEY_YET',
+      pending: false,
+    });
     expect(announced).toEqual([]);
     expect(e2eeService.getHighestSeenKeyVersion(conv)).toBe(3);
 
@@ -121,13 +132,22 @@ describe('versioned key fetch — the SERVED epoch is authoritative', () => {
         }) as unknown as Response
     );
 
-    await e2eeService.getChannelKeyByVersion(conv, FORGED);
+    await e2eeService.getChannelKeyByVersion(conv, MISMATCHED);
     mockApiFetch.mockClear();
 
     // Asking again must go BACK to the server rather than hitting a cache entry
-    // filed under the forged number.
-    await e2eeService.getChannelKeyByVersion(conv, FORGED);
+    // filed under the mismatched number.
+    await e2eeService.getChannelKeyByVersion(conv, MISMATCHED);
     expect(mockApiFetch).toHaveBeenCalled();
+
+    // An int32-max forged epoch is rejected by the warm-channel ceiling before
+    // any network request leaves the client.
+    mockApiFetch.mockClear();
+    await expect(e2eeService.getChannelKeyByVersion(conv, FORGED)).rejects.toMatchObject({
+      code: 'NO_KEY_YET',
+      pending: false,
+    });
+    expect(mockApiFetch).not.toHaveBeenCalled();
 
     // POSITIVE CONTROL: the served epoch IS cached, so this is not just "the
     // cache is broken".

@@ -101,7 +101,7 @@ describe('startLoopback', () => {
   });
 
   it('resolves with code+state on /oauth/callback', async () => {
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 'test-state' });
     expect(handle.port).toBeGreaterThan(0);
     expect(handle.redirectURI).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
 
@@ -118,21 +118,21 @@ describe('startLoopback', () => {
     expect(await resp.text()).toContain('Signed in');
   });
 
-  it('rejects with oauth_provider_error when ?error= present', async () => {
-    const handle = await startLoopback();
-    const errURL = `${handle.redirectURI}?error=access_denied`;
+  it('rejects with oauth_provider_error when ?error= and matching state present', async () => {
+    const handle = await startLoopback({ expectedState: () => 'err-state' });
+    const errURL = `${handle.redirectURI}?error=access_denied&state=err-state`;
     void fetch(errURL).catch(() => {});
 
     await expect(handle.promise).rejects.toThrow(/access_denied/);
   });
 
   it('rejects with oauth_timeout after TIMEOUT_MS', async () => {
-    const handle = await startLoopback({ timeoutMs: 200 });
+    const handle = await startLoopback({ timeoutMs: 200, expectedState: () => 't' });
     await expect(handle.promise).rejects.toThrow(/oauth_timeout/);
   }, 10_000);
 
   it('returns 404 for non-callback paths', async () => {
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 's' });
     try {
       const resp = await fetch(`http://127.0.0.1:${handle.port}/some/other/path`);
       expect(resp.status).toBe(404);
@@ -142,7 +142,7 @@ describe('startLoopback', () => {
   });
 
   it('binds 127.0.0.1 only — not externally reachable', async () => {
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 's' });
     try {
       // Loopback binding means 0.0.0.0 reachability is implementation-defined,
       // but on most stacks attempts to connect via the host's external IP fail.
@@ -157,7 +157,7 @@ describe('startLoopback', () => {
     // Without this, a renderer that calls cancelLoopback (e.g. user backed
     // out of SSO) would leave the handle.promise pending forever — the
     // awaiting IPC handler would also hang. close() must settle the promise.
-    const handle = await startLoopback({ timeoutMs: 60_000 });
+    const handle = await startLoopback({ timeoutMs: 60_000, expectedState: () => 's' });
     handle.close();
     await expect(handle.promise).rejects.toThrow(/oauth_cancelled/);
   });
@@ -166,7 +166,7 @@ describe('startLoopback', () => {
     // The settled flag prevents close()-after-resolve from rejecting an
     // already-fulfilled promise (which would surface as an unhandled
     // rejection in tests + a stuck modal in production).
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 'ok' });
     void fetch(`${handle.redirectURI}?code=ok&state=ok`).catch(() => {});
     const result = await handle.promise;
     expect(result.code).toBe('ok');
@@ -183,7 +183,7 @@ describe('startLoopback', () => {
   // on the resolved LoopbackResult. Subsequent auths legitimately omit it.
 
   it('handles POST application/x-www-form-urlencoded with code+state+user — resolves with appleUserData', async () => {
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 'apple-state' });
     const userJson = '{"name":{"firstName":"Jane","lastName":"Doe"},"email":"jane@example.com"}';
     const body = new URLSearchParams({
       code: 'apple-code',
@@ -209,7 +209,7 @@ describe('startLoopback', () => {
   it('handles POST without user field — resolves without appleUserData', async () => {
     // Subsequent Apple authentications (Scenario C in the spec) have no
     // user field; result.appleUserData must be undefined, not "".
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 'apple-state-2' });
     const body = new URLSearchParams({
       code: 'apple-code-2',
       state: 'apple-state-2',
@@ -232,7 +232,7 @@ describe('startLoopback', () => {
     // localhost peer streaming a multi-megabyte body would otherwise
     // accumulate in memory until the OOM killer fires. 413 + req.destroy()
     // tears down the socket so the attacker cannot keep streaming.
-    const handle = await startLoopback({ timeoutMs: 2000 });
+    const handle = await startLoopback({ timeoutMs: 2000, expectedState: () => 's' });
     // 65 KiB of padding > 64 KiB cap. Real Apple bodies are ~1 KiB.
     const padding = 'a'.repeat(65 * 1024);
     const body = new URLSearchParams({
@@ -258,7 +258,7 @@ describe('startLoopback', () => {
     // POST-body smuggling defense (spec §9). A hostile peer sending JSON
     // (or anything else) is rejected with 405 Method Not Allowed; the
     // loopback never tries to URL-decode a non-form-encoded body.
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 's' });
     try {
       const resp = await fetch(handle.redirectURI, {
         method: 'POST',
@@ -276,7 +276,7 @@ describe('startLoopback', () => {
     // GET /oauth/callback?code=...&state=...; adding POST support must
     // NOT break it. result.appleUserData must be undefined on this branch
     // (it is Apple-only).
-    const handle = await startLoopback();
+    const handle = await startLoopback({ expectedState: () => 'google-state' });
     void fetch(`${handle.redirectURI}?code=google-code&state=google-state`).catch(() => {});
 
     const result = await handle.promise;
@@ -285,12 +285,15 @@ describe('startLoopback', () => {
     expect(result.appleUserData).toBeUndefined();
   });
 
-  it('rejects POST with error param — resolves to oauth_provider_error', async () => {
+  it('rejects POST with error param and matching state — resolves to oauth_provider_error', async () => {
     // Apple can POST an error response (e.g., user_cancelled_authorize) via
     // form_post just like Google can pass ?error= in the GET. Surface it
     // through the same shared param-handler path.
-    const handle = await startLoopback();
-    const body = new URLSearchParams({ error: 'user_cancelled_authorize' }).toString();
+    const handle = await startLoopback({ expectedState: () => 'err-state' });
+    const body = new URLSearchParams({
+      error: 'user_cancelled_authorize',
+      state: 'err-state',
+    }).toString();
 
     void fetch(handle.redirectURI, {
       method: 'POST',
@@ -307,7 +310,7 @@ describe('startLoopback', () => {
     // hit can still resolve. This mirrors the GET-path malformed-callback
     // behavior. Verified by asserting that the promise times out rather
     // than rejecting with oauth_provider_error.
-    const handle = await startLoopback({ timeoutMs: 300 });
+    const handle = await startLoopback({ timeoutMs: 300, expectedState: () => 's' });
     void fetch(handle.redirectURI, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -316,4 +319,32 @@ describe('startLoopback', () => {
 
     await expect(handle.promise).rejects.toThrow(/oauth_timeout/);
   }, 5_000);
+
+  it('throws TypeError when expectedState callback is missing', () => {
+    expect(() => startLoopback({} as never)).toThrow(TypeError);
+  });
+
+  it('returns 414 for oversized request URLs', async () => {
+    const handle = await startLoopback({ expectedState: () => 'valid-state' });
+    try {
+      const resp = await fetch(`${handle.redirectURI}?pad=${'x'.repeat(5000)}`);
+      expect(resp.status).toBe(414);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it('returns 429 after exceeding the per-flow request limit', async () => {
+    const handle = await startLoopback({ expectedState: () => 'valid-state' });
+    try {
+      let lastStatus = 0;
+      for (let i = 0; i < 33; i++) {
+        const resp = await fetch(`http://127.0.0.1:${handle.port}/not-found`).catch(() => null);
+        if (resp) lastStatus = resp.status;
+      }
+      expect(lastStatus).toBe(429);
+    } finally {
+      handle.close();
+    }
+  });
 });

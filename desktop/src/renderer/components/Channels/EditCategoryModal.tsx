@@ -4,6 +4,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { ChannelGroup } from '../../types/chat';
 import './CreateChannelModal.css';
 
@@ -71,7 +72,7 @@ const EditCategoryModal: React.FC<EditCategoryModalProps> = ({ isOpen, group, on
 
     try {
       const response = await apiFetch(
-        `/api/v1/servers/${activeServerId}/channel-groups/${group.id}`,
+        apiPath`/api/v1/servers/${activeServerId}/channel-groups/${group.id}`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },

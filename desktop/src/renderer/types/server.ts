@@ -15,6 +15,7 @@ export interface Server {
   allow_embedded_content: boolean;
   allow_role_subscription_management?: boolean;
   allow_afterburner?: boolean;
+  afterburner_pool_state?: 'pledging' | 'activating' | 'active' | 'dissolving' | null;
   created_at: string;
   updated_at: string;
 }

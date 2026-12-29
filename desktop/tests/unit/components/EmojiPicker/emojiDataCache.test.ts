@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   addRecentEmoji,
+  clearRecentEmojis,
   getAllCachedCategories,
   getCachedCategory,
   getCategoriesMeta,
@@ -118,6 +119,13 @@ describe('addRecentEmoji', () => {
     expect(recents).toContain('😀');
     expect(recents).toContain('🎉');
     expect(recents).toContain('❤️');
+  });
+
+  it('clearRecentEmojis removes stored recent emojis', () => {
+    addRecentEmoji('😀');
+    expect(getRecentEmojis()).toEqual(['😀']);
+    clearRecentEmojis();
+    expect(getRecentEmojis()).toEqual([]);
   });
 
   it('caps storage at 32 entries', () => {

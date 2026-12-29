@@ -1,4 +1,7 @@
-import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
+import {
+  adoptSyncedAppearance,
+  useDraftSettingsStore,
+} from '@/renderer/stores/ui/draftSettingsStore';
 import { useVideoSettingsStore } from '@/renderer/stores/voice/videoSettingsStore';
 import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
 import { useAudioSettingsStore } from '@/renderer/stores/audio/audioSettingsStore';
@@ -754,6 +757,38 @@ describe('draftSettingsStore', () => {
 
   // ── revert ────────────────────────────────────────────────────────────
 
+  describe('apply after a sync from another device', () => {
+    it('drops a draft that the other device saved too, and keeps the audio baseline', () => {
+      useDraftSettingsStore.getState().initialize();
+      const audio = useDraftSettingsStore.getState().snapshot?.audio;
+      useDraftSettingsStore.getState().setAppearanceDraft('theme', 'light');
+      adoptSyncedAppearance({ theme: 'light' });
+
+      expect(useDraftSettingsStore.getState().drafts.appearance).toEqual({});
+      // Noise gate calibration compares this reference and stops when it changes.
+      expect(useDraftSettingsStore.getState().snapshot?.audio).toBe(audio);
+    });
+
+    it('keeps the palette the user applied, and shows Custom as selected', async () => {
+      const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+      const edited = { ...saved, accentPrimary: '#ff0000' };
+      useSettingsStore.getState().setCustomColors(saved);
+      useDraftSettingsStore.getState().initialize();
+      // The colour inputs draft only the palette, never the scheme.
+      useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+      adoptSyncedAppearance({ colorScheme: 'hacker', theme: 'light' });
+      expect(useDraftSettingsStore.getState().drafts.appearance.colorScheme).toBe('custom');
+
+      await useDraftSettingsStore.getState().apply();
+
+      expect(useSettingsStore.getState().appearance).toMatchObject({
+        colorScheme: 'custom',
+        customColors: edited,
+        theme: 'light',
+      });
+    });
+  });
+
   describe('revert', () => {
     it('clears all drafts', () => {
       useDraftSettingsStore.getState().initialize();
@@ -787,6 +822,118 @@ describe('draftSettingsStore', () => {
 
       useDraftSettingsStore.getState().revert();
       expect(useSettingsStore.getState().appearance.theme).toBe('dark');
+    });
+
+    // Regression (reported 2026-12-23): the restore replayed setCustomColors, which also
+    // selects the 'custom' scheme, so a saved palette hijacked every Revert.
+    describe.each(['revert', 'teardown'] as const)('%s with a custom palette', (action) => {
+      const saved = { background: '#101010', accentPrimary: '#202020', accentSecondary: '#303030' };
+      const edited = { ...saved, accentPrimary: '#ff0000' };
+      const discard = () => useDraftSettingsStore.getState()[action]();
+
+      it('keeps the preset scheme and the saved palette', () => {
+        useSettingsStore.getState().setCustomColors(saved);
+        useSettingsStore.getState().setColorScheme('concord');
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+          compactMode: false,
+        });
+      });
+
+      it('restores the custom scheme and palette when custom was applied', () => {
+        useSettingsStore.getState().setCustomColors(saved);
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'concord');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'custom',
+          customColors: saved,
+        });
+      });
+
+      it('keeps a palette another device synced while Settings was open', () => {
+        useDraftSettingsStore.getState().initialize();
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        adoptSyncedAppearance({ customColors: saved });
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+          compactMode: false,
+        });
+      });
+
+      it('returns to a synced palette when it was edited afterwards', () => {
+        useDraftSettingsStore.getState().initialize();
+        adoptSyncedAppearance({ customColors: saved });
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: saved,
+        });
+      });
+
+      it('keeps a theme, scheme and font size another device chose', () => {
+        useDraftSettingsStore.getState().initialize();
+        useDraftSettingsStore.getState().setAppearanceDraft('compactMode', true);
+        const synced = { theme: 'light', colorScheme: 'hacker', fontSize: 'large' } as const;
+        adoptSyncedAppearance(synced);
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          ...synced,
+          compactMode: false,
+        });
+      });
+
+      it.each(['before', 'after'] as const)(
+        'returns to a theme and palette synced %s the user previewed them',
+        (when) => {
+          const preview = () => {
+            useDraftSettingsStore.getState().setAppearanceDraft('theme', 'system');
+            useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+          };
+          const synced = { theme: 'light', colorScheme: 'hacker', customColors: saved } as const;
+          useDraftSettingsStore.getState().initialize();
+          if (when === 'after') preview();
+          adoptSyncedAppearance(synced);
+          if (when === 'before') preview();
+          expect(useSettingsStore.getState().appearance).toMatchObject({
+            theme: 'system',
+            colorScheme: 'custom',
+            customColors: edited,
+          });
+          discard();
+
+          expect(useSettingsStore.getState().appearance).toMatchObject(synced);
+        }
+      );
+
+      it('drops a first palette that was never applied', () => {
+        useDraftSettingsStore.getState().initialize();
+
+        useDraftSettingsStore.getState().setAppearanceDraft('customColors', edited);
+        useDraftSettingsStore.getState().setAppearanceDraft('colorScheme', 'custom');
+        discard();
+
+        expect(useSettingsStore.getState().appearance).toMatchObject({
+          colorScheme: 'concord',
+          customColors: null,
+        });
+      });
     });
 
     it('preserves snapshot after revert (page still open)', () => {
@@ -823,8 +970,8 @@ describe('draftSettingsStore', () => {
     // when those were added in #489, so toggling either then clicking Revert
     // would reset the slider/toggle UI position but leave the DOM in the
     // modified state (because the draft preview's write-through to the real
-    // store was never undone). The fix iterates over snapshot keys and
-    // dispatches each via callSetter, so future additions can't regress this.
+    // store was never undone). Revert now restores every previewed key from
+    // the snapshot, so future additions can't regress this.
     it('restores highContrast and uiScale on revert (regression)', () => {
       useSettingsStore.getState().setHighContrast(false);
       useSettingsStore.getState().setUiScale(1);

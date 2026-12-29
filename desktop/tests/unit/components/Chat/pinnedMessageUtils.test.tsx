@@ -6,6 +6,7 @@ import type { MessageWithUser } from '@/renderer/types/chat';
 // Mock e2eeService before importing the module under test
 const mockGetChannelKey = vi.fn();
 const mockGetChannelKeyByVersion = vi.fn();
+const mockGetHighestSeenKeyVersion = vi.fn(() => 0);
 const mockDecryptWithKey = vi.fn();
 const mockDecryptForChannel = vi.fn();
 const mockDecryptForChannelWithVersion = vi.fn();
@@ -18,6 +19,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     createChannelOperationGuard: (...args: unknown[]) => mockCreateChannelOperationGuard(...args),
     getChannelKey: (...args: unknown[]) => mockGetChannelKey(...args),
     getChannelKeyByVersion: (...args: unknown[]) => mockGetChannelKeyByVersion(...args),
+    getHighestSeenKeyVersion: (...args: unknown[]) => mockGetHighestSeenKeyVersion(...args),
     decryptWithKey: (...args: unknown[]) => mockDecryptWithKey(...args),
     decryptForChannel: (...args: unknown[]) => mockDecryptForChannel(...args),
     decryptForChannelWithVersion: (...args: unknown[]) => mockDecryptForChannelWithVersion(...args),
@@ -199,6 +201,31 @@ describe('decryptPins', () => {
     expect(result[0].channel_id).toBe('conv-1');
   });
 
+  // The row the server returns for a pinned DM message: `conversation_id` in
+  // place of `channel_id`, with its attachments. The files must reach
+  // AttachmentDisplay keyed to the conversation, whose key opens them. The
+  // client already did this; the server did not send the attachments
+  // (Desktop#14), so nothing here held the client's half in place.
+  it('keeps the attachments of a DM pin and keys them to the conversation', async () => {
+    await setE2EEInitialized(true);
+    mockGetChannelKey.mockResolvedValue({} as CryptoKey);
+    mockDecryptWithKey.mockResolvedValue('');
+
+    const dmRow = {
+      ...baseMsg,
+      channel_id: undefined as unknown as string,
+      conversation_id: 'conv-1',
+      content: 'ciphertext',
+      attachments: [{ id: 'a-1', file_type: 'photo', mime_type: 'image/png', file_size: 1000 }],
+    } as MessageWithUser;
+    const [pin] = await decryptPins('conv-1', [dmRow]);
+
+    expect(pin.attachments).toEqual(dmRow.attachments);
+    render(<PinContent message={pin} />);
+    expect(screen.getByTestId('attachment-display')).toBeInTheDocument();
+    expect(screen.getByTestId('attachment-channel-id')).toHaveTextContent('conv-1');
+  });
+
   it('applies unwrapGifEnvelope when plaintext is a GIF envelope', async () => {
     await setE2EEInitialized(true);
     mockGetChannelKey.mockResolvedValue({} as CryptoKey);
@@ -344,16 +371,54 @@ describe('decryptPins', () => {
     }
   });
 
-  it('falls back to decryptForChannelWithVersion when versioned key fetch fails', async () => {
+  it('does not re-fetch decryptForChannelWithVersion per pin when a v>1 key fetch fails', async () => {
     await setE2EEInitialized(true);
     mockGetChannelKey.mockResolvedValue({} as CryptoKey);
     mockGetChannelKeyByVersion.mockRejectedValue(new Error('no versioned key'));
-    mockDecryptForChannelWithVersion.mockResolvedValue('version fallback');
 
     const versioned = { ...baseMsg, content: 'ct-v2', key_version: 2 };
     const result = await decryptPins('ctx-1', [versioned]);
 
-    expect(result[0].content).toBe('version fallback');
-    expect(mockDecryptForChannelWithVersion).toHaveBeenCalledWith('ctx-1', 'ct-v2', 2);
+    expect(result[0].decryptFailed).toBe(true);
+    expect(result[0].content).toBe('');
+    expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
+  });
+
+  it('caps distinct versioned key pre-fetches per panel open at 5', async () => {
+    await setE2EEInitialized(true);
+    mockGetHighestSeenKeyVersion.mockReturnValue(0);
+    mockGetChannelKey.mockResolvedValue({} as CryptoKey);
+    mockGetChannelKeyByVersion.mockRejectedValue(new Error('not found'));
+
+    const pins = Array.from({ length: 12 }, (_, i) => ({
+      ...baseMsg,
+      id: `pin-${i}`,
+      content: `ct-${i}`,
+      key_version: 2 + i,
+    }));
+    const result = await decryptPins('ctx-1', pins);
+
+    expect(mockGetChannelKeyByVersion).toHaveBeenCalledTimes(5);
+    expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
+    expect(result.every((p) => p.decryptFailed)).toBe(true);
+  });
+
+  it('skips versioned key fetches above the warm-channel epoch ceiling', async () => {
+    await setE2EEInitialized(true);
+    mockGetHighestSeenKeyVersion.mockReturnValue(1);
+    mockGetChannelKey.mockResolvedValue({} as CryptoKey);
+
+    const pins = Array.from({ length: 10 }, (_, i) => ({
+      ...baseMsg,
+      id: `hi-${i}`,
+      content: `ct-${i}`,
+      key_version: 100 + i,
+    }));
+    const result = await decryptPins('ctx-1', pins);
+
+    expect(mockGetChannelKeyByVersion).not.toHaveBeenCalled();
+    expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
+    expect(result.every((p) => p.decryptFailed)).toBe(true);
+    mockGetHighestSeenKeyVersion.mockReturnValue(0);
   });
 });

@@ -756,19 +756,12 @@ describe('useWebSocketMessages — coverage boost', () => {
     });
 
     it.each([
-      ['message_update', 'success', 'channel_id', 'channel-unloaded'],
-      ['message_update', 'failure', 'channel_id', 'channel-unloaded'],
-      ['dm_message_update', 'success', 'conversation_id', 'dm-unloaded'],
-      ['dm_message_update', 'failure', 'conversation_id', 'dm-unloaded'],
+      ['message_update', 'channel_id', 'channel-unloaded'],
+      ['dm_message_update', 'conversation_id', 'dm-unloaded'],
     ] as const)(
-      'removes stale indexed plaintext for an unloaded %s decrypt %s',
-      async (eventName, settlement, scopeField, scopeId) => {
+      'removes stale indexed plaintext without decrypting for an unloaded %s',
+      async (eventName, scopeField, scopeId) => {
         const { handler } = setupHandler(eventName);
-        if (settlement === 'success') {
-          mockDecryptForChannelWithVersion.mockResolvedValueOnce('updated plaintext');
-        } else {
-          mockDecryptForChannelWithVersion.mockRejectedValueOnce(new Error('decrypt failed'));
-        }
 
         await act(async () => {
           handler({
@@ -783,6 +776,8 @@ describe('useWebSocketMessages — coverage boost', () => {
           });
         });
 
+        expect(mockDecryptForChannel).not.toHaveBeenCalled();
+        expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
         expect(mockIndexMessage).not.toHaveBeenCalled();
         expect(mockRemoveMessage).toHaveBeenCalledWith('unloaded-edit');
       }

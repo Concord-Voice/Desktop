@@ -145,8 +145,6 @@ function resetService(svc: any): void {
   svc.screenReproducePending.clear();
   svc.socket = mockSocket;
   svc.mediaEncryption = null;
-  svc.onProducerClosed = undefined;
-  svc.onProducerAdded = undefined;
   // tuneInToScreenShare consumes via consumeProducer; register a fake consumer so it
   // finds a consumerId to record in tunedInScreenShares.
   svc.consumeProducer = vi.fn(async (producerId: string) => {

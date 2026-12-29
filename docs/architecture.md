@@ -21,7 +21,7 @@ The renderer runs in Chromium's sandbox with context isolation. It has no Node.j
 CVNet uses the default Electron session. A self-hosted service gets its own browser storage, cookies, and cache. Its profile directory uses a hash of its normalized origin. The registry allows four live connections, including CVNet. See [the session setup](../desktop/src/main/connectionSession.ts) and [connection limit](../desktop/src/main/connectionRegistry.ts).
 
 1. The user enters the self-hosted service address and optional port (defaults to `443`).
-2. The main process normalizes the endpoint, checks SSRF/egress policy, and probes `GET /api/v1/service/descriptor` (falling back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`) under IPC contract v43 (`SPA_MIN_CONTRACT` stays `19`).
+2. The main process normalizes the endpoint, checks SSRF/egress policy, and probes `GET /api/v1/service/descriptor` (falling back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`) under IPC contract v48 (`SPA_MIN_CONTRACT` stays `19`).
 3. If the shell asks for approval, the user confirms the connection.
 4. It checks compatibility floors (`protocolVersion`, `minDesktopVersion`, `minIpcContract`, `minSpaVersion`) per service and verifies any pinned `service.id` in `self-hosted-approvals.json` v2 before opening or restoring the view.
 5. The shell opens the service view. The user signs in there.
@@ -47,6 +47,16 @@ Both a message limit and a memory budget bound the index. The server receives hi
 Trusted-device recovery uses a separate P-384 ECDH key exchange between the devices. The client binds the recovery offer to its origin, account, and request context before it accepts the encrypted response. See [the recovery protocol](../desktop/src/renderer/utils/crypto/trustedDeviceRecovery.ts).
 
 Direct-device link previews run through main-process guarded IPC (`linkPreview:fetch`, contract v41) with public-only DNS-pinned HTTPS fetches and zero renderer CSP loosening, keeping message URLs off Concord servers. The 4-state policy and domain exception lists use a purpose-tagged encrypted record (`link_preview_policy`) that is separate from the E2EE `PreferencesBlob`. When `features.linkPreviewPolicySync` is explicitly true, the renderer reads and conditionally writes that record through `/api/v1/users/me/link-preview-policy`; the server sees ciphertext only and sends `link_preview_policy_updated` with a version, so clients refetch rather than accept policy fields in an event. A missing record can import only a restricted legacy preference with both source versions checked in one transaction. Unknown capability, malformed data, decryption failure, or no verified choice remains Deny All. Password rotation includes this record as `sync_domains.link_preview_policy`; an older client that omits it is refused once a row exists, rather than leaving ciphertext under the old key.
+
+## Collection pages and reactions
+
+The renderer checks the connected server's `collectionPagesV1` capability. A paged refresh collects authorized rows in server order until the continuation is explicitly null. Channels and channel groups finish independently. Changes received during the refresh take precedence over older results. Revoked rows disappear immediately. A failed continuation cannot replace the list with a partial result.
+
+After four pages of a channel, group, conversation or override list, the renderer pauses if more rows remain. **Continue loading** resumes at the saved cursor for up to four more pages. **Cancel** discards the staged rows and leaves the last complete view in place. The user can continue until the list is complete.
+
+A group move sends the destination rank with the order revision from the complete list. If another user changed the order, refresh before moving again. A deferred DM preview means the latest message is available when the conversation opens. Its place in the list still reflects recent activity.
+
+A reaction chip toggles your reaction. **View reactions** opens the same viewer from the message or its context menu. On a supporting server, opening the viewer shows counts and requests no names. Selecting an emoji requests its people. More emoji and more people use independent pages. Closing the viewer discards those people. Older servers retain legacy reads.
 
 ## Interface and accessibility
 
@@ -79,6 +89,22 @@ The installer includes a renderer. Self-hosted connections use that bundled inte
 A desktop application update can change Electron, the native modules, and the preload bridge. The Desktop release workflow builds unsigned artifacts. It attests to the origin of each artifact.
 
 Release-Ops verifies, signs, and publishes the release. Windows checks the publisher chain. Linux checks a detached signature. macOS uses platform code signing and notarization. See [the release procedure](release.md) and [updater](../desktop/src/main/updater.ts).
+
+High-risk releases use a two-layer staged-rollout gate: optional `stagingPercentage` in `latest*.yml` plus a mutable `rollout-policy.json` override (`rollout-policy` branch) evaluated against a strictly local cohort salt. A 60-second post-update stability window and local crash-loop blocklist protect binary rollouts without automatic telemetry, while a 30-minute local crash-loop guard falls back to the bundled renderer if the hosted remote SPA repeatedly crashes on startup. See [staged rollout](../desktop/src/main/stagedRollout.ts), [update safety](../desktop/src/main/updateSafety.ts), [SPA crash guard](../desktop/src/main/spaCrashGuard.ts), and [the staged-rollout playbook](runbooks/staged-rollout-playbook.md).
+
+## Web client build
+
+`npm run build:web` builds the same renderer for a browser and writes it to `desktop/dist/web`. Its page still shows the notice that Concord needs the desktop app, and nothing deploys it yet. The desktop build in `dist/renderer` is separate and never contains web files. Both builds share their plugins, aliases and chunk rules. See [the web config](../desktop/vite.web.config.ts) and [the shared pieces](../desktop/scripts/vite-shared.ts).
+
+The build writes two files for the host. `_headers` carries the Content Security Policy and cache rules from [one source file](../desktop/scripts/web-headers.ts). `version.json` names the version and commit. The version takes its major and minor numbers from `desktop/package.json` and counts the first-parent commits of the commit it builds for the third, so the build needs full Git history. That number means something only for a commit on `main`. `npm run verify:web` checks the output for header changes, a version that does not match the checkout, files that the commit does not hold, source maps and [the size budget](../desktop/scripts/web-build-checks.ts). It does not check that the commit is on `main`.
+
+Whoever serves `dist/web` must keep these rules:
+
+- A missing file under `assets/` returns 404 with `Cache-Control: no-store`, never `index.html`. `_headers` rules match the URL, not the status, so the host needs its own rule for this. Keep `404.html` from the output: without it, some hosts answer every unknown path with `index.html` and status 200. After each deployment, request a missing asset and check the answer.
+- The host applies `_headers` or sends the same headers itself, on the page and on every file under `assets/`. The page has no policy of its own, so a host that ignores the file serves no Content Security Policy. The media-encryption worker takes its policy from its own response. Cloudflare does not apply `_headers` to responses that Worker code makes, so a function that answers `assets/` must add the full set itself, which the desktop functions do not do. After each deployment, check the live policy on the page and on the `e2eeWorker` file.
+- `dist/web` sits at the root of its host. The cache rules name root paths, so a host that uses a path prefix adds it to them.
+- A new media host goes into `web-headers.ts` before a server hands it out. Otherwise the browser blocks voice.
+- A deployment builds a commit on `main` from a clean checkout, and fails unless `git merge-base --is-ancestor HEAD origin/main` succeeds.
 
 ## Related guides
 

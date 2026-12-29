@@ -40,7 +40,7 @@
       "ecosystem": "npm",
       "workspace": "desktop",
       "package": "@electron-forge/plugin-fuses",
-      "pinned": "8.0.1",
+      "pinned": "8.1.1",
       "reason": "Mutates security-sensitive Electron fuse bits during desktop packaging, before signing and notarization. Exact-pinned so a package that rewrites the executable cannot change under npm ci without a reviewed dependency bump.",
       "authority": "#2468; internal-reference; internal-reference § Package and capture hardening",
       "recorded": "2026-08-27",
@@ -165,6 +165,18 @@
       "kind": "held-back",
       "ecosystem": "pip",
       "workspace": ".github",
+      "package": "opentelemetry-*",
+      "pinned": "1.45.3 / 0.66b3",
+      "available": "1.46.1 / 0.67b1",
+      "reason": "Semgrep 1.186.0 imports opentelemetry.sdk._logs.LoggingHandler, which opentelemetry-sdk 1.46 removed. The ignore uses versions, so it also stops a security update that needs 1.46 / 0.67b0 or later; the scheduled OSV scan still reports the advisory. Re-check when SEMGREP_VERSION moves.",
+      "authority": ".github/dependabot.yml pip entry; .github/requirements-semgrep.txt",
+      "recorded": "2026-12-22",
+      "review_by": "2027-03-22"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "pip",
+      "workspace": ".github",
       "package": "mcp",
       "pinned": "1.30.0",
       "available": "2.3.0",
@@ -172,6 +184,42 @@
       "authority": ".github/dependabot.yml pip entry; .github/requirements-semgrep.txt",
       "recorded": "2026-12-15",
       "review_by": "2027-03-15"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "npm",
+      "workspace": "desktop",
+      "package": "jsdom",
+      "pinned": "~31.2.0",
+      "available": "31.3.0",
+      "reason": "Vitest 5.1.2, the newest stable release, cannot read jsdom 31.3.0 Blobs, which breaks the upload and image unit tests. The ignore covers only minor and major version updates, so patches and security updates still arrive. Re-check when a stable Vitest newer than 5.1.2 is out.",
+      "authority": ".github/dependabot.yml desktop entry; desktop/package.json",
+      "recorded": "2026-12-22",
+      "review_by": "2027-03-22"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "npm",
+      "workspace": "desktop/tools/glob-compat",
+      "package": "jsdom",
+      "pinned": "not used here",
+      "available": "31.3.0",
+      "reason": "This adapter does not use jsdom. It shares one Dependabot entry with desktop, so desktop's jsdom ignore also applies here. Remove it with the desktop entry above.",
+      "authority": ".github/dependabot.yml desktop entry",
+      "recorded": "2026-12-22",
+      "review_by": "2027-03-22"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "npm",
+      "workspace": "desktop/tools/minimatch-compat",
+      "package": "jsdom",
+      "pinned": "not used here",
+      "available": "31.3.0",
+      "reason": "This adapter does not use jsdom. It shares one Dependabot entry with desktop, so desktop's jsdom ignore also applies here. Remove it with the desktop entry above.",
+      "authority": ".github/dependabot.yml desktop entry",
+      "recorded": "2026-12-22",
+      "review_by": "2027-03-22"
     }
   ]
 }

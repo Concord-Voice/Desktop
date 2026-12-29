@@ -37,8 +37,11 @@ import {
 } from '../../utils/crypto/crypto';
 import { parsePresenceOverrides } from '../../utils/policy/presenceOverrides';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
   resetPostLoginHydrationLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { parseContinuationPair, type ContinuationPair } from '../../utils/crypto/continuationPair';
@@ -56,6 +59,7 @@ export interface UserProfile {
   username: string;
   email?: string;
   email_verified?: boolean;
+  mfa_setup_required?: boolean;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
@@ -110,11 +114,18 @@ interface PasswordChangeLifecycle {
   watchedSessionId: string | null;
 }
 
+interface UserFetchGuardEntry {
+  guard: HydrationLifecycleGuard;
+  detach: () => void;
+}
+
 interface UserFetchLifecycle {
   controller: AbortController;
-  guard?: HydrationLifecycleGuard;
+  authSnapshot: AuthLifecycleSnapshot;
+  promise: Promise<void> | null;
+  unguardedWaiters: number;
+  activeGuards: Set<UserFetchGuardEntry>;
   unsubscribeAuth: () => void;
-  detachGuardAbort: () => void;
 }
 
 const PASSWORD_CHANGE_CANCELLED = 'Password change was cancelled'; // pragma: allowlist secret
@@ -128,12 +139,47 @@ const REAUTH_REQUIRED_NOTICE =
 let activePasswordChange: PasswordChangeLifecycle | null = null;
 let activeUserFetch: UserFetchLifecycle | null = null;
 
+function detachUserFetchGuards(lifecycle: UserFetchLifecycle): void {
+  for (const entry of lifecycle.activeGuards) {
+    entry.detach();
+  }
+  lifecycle.activeGuards.clear();
+}
+
+function attachUserFetchWaiter(
+  lifecycle: UserFetchLifecycle,
+  guard?: HydrationLifecycleGuard
+): void {
+  if (guard === undefined) {
+    lifecycle.unguardedWaiters += 1;
+    return;
+  }
+  const entry: UserFetchGuardEntry = {
+    guard,
+    detach: () => undefined,
+  };
+  const onAbort = (): void => {
+    lifecycle.activeGuards.delete(entry);
+    entry.detach();
+    if (
+      activeUserFetch === lifecycle &&
+      lifecycle.unguardedWaiters === 0 &&
+      lifecycle.activeGuards.size === 0
+    ) {
+      cancelActiveUserFetch();
+    }
+  };
+  entry.detach = () => guard.signal.removeEventListener('abort', onAbort);
+  guard.signal.addEventListener('abort', onAbort, { once: true });
+  lifecycle.activeGuards.add(entry);
+}
+
 function cancelActiveUserFetch(): void {
   const lifecycle = activeUserFetch;
   if (lifecycle === null) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
   lifecycle.controller.abort();
 }
 
@@ -143,9 +189,11 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
   const controller = new AbortController();
   const lifecycle: UserFetchLifecycle = {
     controller,
-    guard,
+    authSnapshot: captureAuthLifecycle(),
+    promise: null,
+    unguardedWaiters: 0,
+    activeGuards: new Set(),
     unsubscribeAuth: () => undefined,
-    detachGuardAbort: () => undefined,
   };
   activeUserFetch = lifecycle;
   lifecycle.unsubscribeAuth = useAuthStore.subscribe((auth) => {
@@ -154,21 +202,15 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
       sessionId === null ? auth.accessToken !== accessToken : auth.sessionId !== sessionId;
     if (auth.accessToken === null || sessionChanged) cancelActiveUserFetch();
   });
-  if (guard !== undefined) {
-    const cancelForGuard = (): void => {
-      if (activeUserFetch === lifecycle) cancelActiveUserFetch();
-    };
-    guard.signal.addEventListener('abort', cancelForGuard, { once: true });
-    lifecycle.detachGuardAbort = () => guard.signal.removeEventListener('abort', cancelForGuard);
-  }
+  attachUserFetchWaiter(lifecycle, guard);
   return lifecycle;
 }
 
 function isUserFetchCurrent(lifecycle: UserFetchLifecycle): boolean {
+  if (activeUserFetch !== lifecycle || lifecycle.controller.signal.aborted) return false;
   return (
-    activeUserFetch === lifecycle &&
-    !lifecycle.controller.signal.aborted &&
-    isHydrationLifecycleCurrent(lifecycle.guard)
+    lifecycle.unguardedWaiters > 0 ||
+    Array.from(lifecycle.activeGuards).some((entry) => isHydrationLifecycleCurrent(entry.guard))
   );
 }
 
@@ -176,7 +218,7 @@ function finishUserFetch(lifecycle: UserFetchLifecycle): void {
   if (activeUserFetch !== lifecycle) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
 }
 
 function cancelActivePasswordChange(): void {
@@ -919,6 +961,16 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
+function syncUserAuthFlags(user: UserProfile | undefined): void {
+  if (!user) return;
+  if (typeof user.email_verified === 'boolean') {
+    useAuthStore.getState().setEmailVerified(user.email_verified);
+  }
+  if (typeof user.mfa_setup_required === 'boolean') {
+    useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);
+  }
+}
+
 export const useUserStore = wrapStore(
   create<UserState>()(
     devtools(
@@ -929,52 +981,61 @@ export const useUserStore = wrapStore(
 
         fetchUser: async (guard) => {
           if (!isHydrationLifecycleCurrent(guard)) return;
+          const pendingFetch = activeUserFetch;
+          if (pendingFetch?.promise && isSameAuthLifecycle(pendingFetch.authSnapshot)) {
+            attachUserFetchWaiter(pendingFetch, guard);
+            await pendingFetch.promise;
+            return;
+          }
           const lifecycle = beginUserFetch(guard);
           const isCurrent = (): boolean => isUserFetchCurrent(lifecycle);
           set({ isLoading: true, error: null });
 
-          try {
-            const response = await apiFetch('/api/v1/users/me', {
-              signal: lifecycle.controller.signal,
-            });
-            if (!isCurrent()) return;
+          const requestPromise = (async () => {
+            try {
+              const response = await apiFetch('/api/v1/users/me', {
+                signal: lifecycle.controller.signal,
+              });
+              if (!isCurrent()) return;
 
-            if (response.status === 401) {
-              // Token expired and refresh failed. apiClient.handleRefreshFailure
-              // (inside apiFetch) already made the rememberMe-aware disk decision
-              // — do NOT also call electron.clearTokens() here, which would wipe a
-              // "Remember Me" session unconditionally on a transient 401 (#1768).
-              useAuthStore.getState().clearAccessToken();
-              set({ user: null, isLoading: false, error: null });
-              return;
-            }
+              if (response.status === 401) {
+                // Token expired and refresh failed. apiClient.handleRefreshFailure
+                // (inside apiFetch) already made the rememberMe-aware disk decision
+                // — do NOT also call electron.clearTokens() here, which would wipe a
+                // "Remember Me" session unconditionally on a transient 401 (#1768).
+                useAuthStore.getState().clearAccessToken();
+                set({ user: null, isLoading: false, error: null });
+                return;
+              }
 
-            if (!response.ok) {
+              if (!response.ok) {
+                const data = await response.json();
+                if (!isCurrent()) return;
+                throw new Error(data.error || 'Failed to fetch user');
+              }
+
               const data = await response.json();
               if (!isCurrent()) return;
-              throw new Error(data.error || 'Failed to fetch user');
-            }
+              if (typeof data.user?.id === 'string') {
+                cancelPasswordChangeForDifferentAccount(data.user.id);
+              }
+              set({ user: data.user, isLoading: false });
 
-            const data = await response.json();
-            if (!isCurrent()) return;
-            if (typeof data.user?.id === 'string') {
-              cancelPasswordChangeForDifferentAccount(data.user.id);
+              // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
+              syncUserAuthFlags(data.user);
+            } catch (error) {
+              if (!isCurrent()) return;
+              set({
+                error: error instanceof Error ? error.message : 'Failed to fetch user',
+                isLoading: false,
+              });
+            } finally {
+              finishUserFetch(lifecycle);
             }
-            set({ user: data.user, isLoading: false });
+          })();
 
-            // Sync email_verified to authStore so route guards reflect DB state
-            if (data.user && typeof data.user.email_verified === 'boolean') {
-              useAuthStore.getState().setEmailVerified(data.user.email_verified);
-            }
-          } catch (error) {
-            if (!isCurrent()) return;
-            set({
-              error: error instanceof Error ? error.message : 'Failed to fetch user',
-              isLoading: false,
-            });
-          } finally {
-            finishUserFetch(lifecycle);
-          }
+          lifecycle.promise = requestPromise;
+          await requestPromise;
         },
 
         setUser: (user: UserProfile) => {
@@ -1033,13 +1094,32 @@ export const useUserStore = wrapStore(
         },
 
         updateProfile: async (updates: UpdateProfileData) => {
+          // Fence the entire PATCH lifecycle against both server switches and
+          // same-server account switches so a delayed 401 or 200 can never
+          // mutate or tear down a successor session.
+          const lifecycle = captureAuthLifecycle();
+          const serverSelection = captureRuntimeServerSelection();
+          const isCurrent = () =>
+            isSameAuthLifecycle(lifecycle) && runtimeServerSelectionIsCurrent(serverSelection);
+
           const response = await apiFetch('/api/v1/users/me', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updates),
           });
+          if (!runtimeServerSelectionIsCurrent(serverSelection)) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
 
           if (response.status === 401) {
+            // Same-session 401s already caused apiFetch to call clearAccessToken()
+            // (advancing authGeneration while leaving accessToken null), so only
+            // suppress when a successor session holds a live accessToken.
+            if (!isSameAuthLifecycle(lifecycle) && useAuthStore.getState().accessToken !== null) {
+              void response.body?.cancel().catch(() => undefined);
+              return;
+            }
             // Disk-token fate already decided by handleRefreshFailure
             // (rememberMe-aware); do NOT wipe persisted tokens here (#1768).
             useAuthStore.getState().clearAccessToken();
@@ -1047,7 +1127,13 @@ export const useUserStore = wrapStore(
             throw new Error('Session expired');
           }
 
+          if (!isCurrent()) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
+
           const text = await response.text();
+          if (!isCurrent()) return;
           let data;
           try {
             data = JSON.parse(text);
@@ -1185,9 +1271,9 @@ export const useUserStore = wrapStore(
             // finally block restarts them only while this session is still
             // current (account teardown owns them otherwise). startWatching is
             // idempotent (it stops first), so early-return paths are safe.
-            // Accepted residual: a local edit inside its ≤3s debounce at this
-            // instant stays local-only until the user's next edit of that
-            // domain (no data loss — the store keeps it; the rotation pushes
+            // Accepted residual: a local edit that is not uploaded yet (inside its
+            // ≤3s debounce, or a preferences upload that waits for a retry) stays
+            // local-only until the user's next edit of that domain (no data loss — the store keeps it; the rotation pushes
             // the authoritative SERVER state). The alternative — letting the
             // debounce fire — is the old-key-overwrite race this quiesce
             // exists to close.

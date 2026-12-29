@@ -1,8 +1,8 @@
-import { net } from 'electron';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from './authResponse';
+import { authFetch } from './authFetch';
 import { collectAttestationSignals, AttestationSignals } from './attestationSignals';
 
-let cachedToken: { token: string; expiresAt: Date } | null = null;
+let cachedToken: { token: string; sessionId: string; expiresAt: Date } | null = null;
 
 interface VerifyResponseBody {
   attestation_token: string;
@@ -31,7 +31,7 @@ export async function attest(opts: {
     version: opts.version,
   });
   const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
-  const res = await net.fetch(`${opts.apiBaseUrl}/api/v1/attestation/verify`, {
+  const res = await authFetch(opts.apiBaseUrl, '/api/v1/attestation/verify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -39,6 +39,7 @@ export async function attest(opts: {
       'X-Session-ID': opts.sessionId,
       'X-Machine-Id': signals.machine_id ?? '',
     },
+    credentials: 'omit',
     body: JSON.stringify(signals),
     signal,
   });
@@ -64,15 +65,12 @@ export async function attest(opts: {
     });
   }
 
-  cachedToken = { token: data.attestation_token, expiresAt };
+  cachedToken = { token: data.attestation_token, sessionId: opts.sessionId, expiresAt };
   return data.attestation_token;
 }
 
-export function getAttestationToken(): string | null {
+export function getAttestationSession(): { token: string; sessionId: string } | null {
   if (!cachedToken) return null;
-  // Belt-and-suspenders: treat NaN expiry as expired so the getter never
-  // fails open even if a malformed date somehow reached the cache. The
-  // boundary uses <= so the exact expiry instant reads as expired, not valid.
   if (
     Number.isNaN(cachedToken.expiresAt.getTime()) ||
     cachedToken.expiresAt.getTime() <= Date.now()
@@ -80,7 +78,11 @@ export function getAttestationToken(): string | null {
     cachedToken = null;
     return null;
   }
-  return cachedToken.token;
+  return { token: cachedToken.token, sessionId: cachedToken.sessionId };
+}
+
+export function getAttestationToken(): string | null {
+  return getAttestationSession()?.token ?? null;
 }
 
 export function clearAttestationToken(): void {

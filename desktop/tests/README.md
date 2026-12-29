@@ -13,7 +13,7 @@ Run `ls tests/unit/` for the current set.
 tests/
 ├── setup.ts                # Global test setup (jest-dom, crypto polyfill, window.electron mock)
 ├── test-utils.tsx          # Custom render() with BrowserRouter, re-exports Testing Library
-├── helpers/                # resetAllStores(), crypto stubs, WS/BroadcastChannel mocks, deferred
+├── helpers/                # resetAllStores(), crypto stubs, WS mocks, deferred
 ├── mocks/                  # MSW 3 handlers, setupServer(), typed fixtures
 ├── __mocks__/              # Vitest automock directory
 ├── fixtures/               # Static test data
@@ -69,6 +69,12 @@ npx playwright test
 # Run the Electron connection-isolation e2e (build first; no backend)
 npm run build && npm run test:e2e:electron
 ```
+
+## Collection compatibility checks
+
+Exercise both Electron and the web build with synthetic users on a legacy server and a server advertising `collectionPagesV1`. End channel and group pages at different points. Interrupt page two, remove access, then resume. Check that only authorized rows survive. Move a group after another user reorders the list and verify that the client refreshes without replaying the write. Check deferred DM previews retain their position.
+
+In channel and DM messages, open **View reactions** with the keyboard and with the context menu. On the negotiated path verify zero people reads on open and one filtered read on selection. Switch symbols during a slow response, load older symbols and another page of people, dismiss with Escape and check focus. Confirm that inspection never toggles a chip, a second user's event does not change your selection and existing chips remain usable at 20 distinct symbols. Repeat in all themes with reduced motion.
 
 ## Test Tools
 

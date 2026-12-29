@@ -25,6 +25,7 @@ import type {
 } from '../shared/sso';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
 import type { GpuInfoResult } from '../shared/gpuInfo';
+import type { WebAuthnCeremonyRequest, WebAuthnCeremonyResult } from '../shared/webauthnCeremony';
 import {
   LINK_PREVIEW_CLEAR_CACHE,
   LINK_PREVIEW_FETCH,
@@ -69,6 +70,25 @@ import {
   type TrayAction,
   type TrayStatusSnapshot,
 } from '../shared/trayStatus';
+import {
+  isAutoUpdateState,
+  isUpdateChannel,
+  isUpdateChannelChangedEvent,
+  UPDATE_AUTO_UPDATE_CHANGED,
+  UPDATE_CHANNEL_CHANGED,
+  UPDATE_GET_AUTO_UPDATE,
+  UPDATE_GET_CHANNEL,
+  UPDATE_GET_RELEASE_NOTES,
+  UPDATE_SET_AUTO_UPDATE,
+  UPDATE_SET_CHANNEL,
+  type AutoUpdateSetResult,
+  type AutoUpdateState,
+  type ReleaseNotesResult,
+  type UpdateChannel,
+  type UpdateChannelChangedEvent,
+  type UpdateChannelSetResult,
+  type UpdateChannelState,
+} from '../shared/updateChannel';
 // `captureLease` has no imports of its own. It supplies the channel constants and the
 // exact-key guards, so the `capture:lease` and `capture:leaseRevoked` pushes narrow
 // against the same anchor main and the renderer use (#87 §3.9).
@@ -273,41 +293,14 @@ contextBridge.exposeInMainWorld('electron', {
   relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
-  // PiP (Picture-in-Picture) windows
-  openPipWindow: (opts: { id: string; width?: number; height?: number; title?: string }) =>
-    ipcRenderer.invoke('pip:open', opts),
-  closePipWindow: (id: string) => ipcRenderer.invoke('pip:close', { id }),
-  setPipAlwaysOnTop: (id: string, flag: boolean) =>
-    ipcRenderer.invoke('pip:setAlwaysOnTop', { id, flag }),
-  onPipClosed: (callback: (id: string) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { id: string }) => callback(data.id);
-    ipcRenderer.on('pip:closed', handler);
-    return () => {
-      ipcRenderer.removeListener('pip:closed', handler);
-    };
+  // Call pop-out windows (contract 44). The renderer opens one with `window.open`, and
+  // main decides; these two act on a pop-out the calling connection already holds.
+  // Both resolve `false` when main refuses.
+  pip: {
+    setAlwaysOnTop: (id: string, flag: boolean) =>
+      ipcRenderer.invoke('pip:setAlwaysOnTop', { id, flag }) as Promise<boolean>,
+    returnToCall: (id: string) => ipcRenderer.invoke('pip:return', { id }) as Promise<boolean>,
   },
-  /**
-   * #3104 D6 — the main window learns each PiP's session capability at window
-   * creation, symmetric with `onPipClosed`. Push rather than pull, because the
-   * signaling proxy must already hold the token when the PiP's own renderer
-   * finishes booting and issues its first RPC.
-   */
-  onPipOpened: (callback: (session: { id: string; token: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { id: string; token: string }) =>
-      callback(data);
-    ipcRenderer.on('pip:opened', handler);
-    return () => {
-      ipcRenderer.removeListener('pip:opened', handler);
-    };
-  },
-  /**
-   * #3104 D6 — a PiP window asks the main process for its OWN session
-   * capability. Main answers only the PiP's own main frame; every other caller
-   * gets `null`, which the renderer treats as "no PiP voice" and never as
-   * "proceed unauthenticated".
-   */
-  getPipSession: (id: string) =>
-    ipcRenderer.invoke('pip:session', { id }) as Promise<{ token: string } | null>,
 
   // Secure auth token management (safeStorage via main process)
   storeRefreshToken: (data: {
@@ -316,6 +309,7 @@ contextBridge.exposeInMainWorld('electron', {
     apiBase: string;
     accessToken?: string;
     serverUserId?: string;
+    registrationNonce?: string;
   }) =>
     ipcRenderer.invoke('auth:storeRefreshToken', data) as Promise<
       CredentialOwner | { status: 'rejected' }
@@ -373,6 +367,12 @@ contextBridge.exposeInMainWorld('electron', {
   // E2EE key persistence (safeStorage via main process). Resolves true when the
   // keys were persisted or intentionally skipped, false on a genuine write
   // failure (#1288) — the renderer surfaces a non-blocking warning on false.
+  stageRegistrationE2EEKeys: (data: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  }): Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }> =>
+    ipcRenderer.invoke('auth:stageRegistrationE2EEKeys', data),
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
@@ -470,13 +470,69 @@ contextBridge.exposeInMainWorld('electron', {
   setDeveloperMode: (enabled: boolean) =>
     ipcRenderer.invoke('app:setDeveloperMode', enabled) as Promise<void>,
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
-  getAllowPrerelease: () => ipcRenderer.invoke('update:getAllowPrerelease') as Promise<boolean>,
-  setAllowPrerelease: (enabled: boolean) =>
-    ipcRenderer.invoke('update:setAllowPrerelease', enabled),
+  getUpdateChannel: () => ipcRenderer.invoke(UPDATE_GET_CHANNEL) as Promise<UpdateChannelState>,
+  setUpdateChannel: (channel: UpdateChannel) =>
+    isUpdateChannel(channel)
+      ? (ipcRenderer.invoke(UPDATE_SET_CHANNEL, channel) as Promise<UpdateChannelSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-channel' } as const),
+  onUpdateChannelChanged: (callback: (event: UpdateChannelChangedEvent) => void) => {
+    let subscribed = true;
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!subscribed || !isUpdateChannelChangedEvent(data)) return;
+      callback({
+        channel: data.channel,
+        launchChannel: data.launchChannel,
+        reason: data.reason,
+      });
+    };
+    ipcRenderer.on(UPDATE_CHANNEL_CHANGED, handler);
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener(UPDATE_CHANNEL_CHANGED, handler);
+    };
+  },
+  getAutoUpdate: () => ipcRenderer.invoke(UPDATE_GET_AUTO_UPDATE) as Promise<AutoUpdateState>,
+  setAutoUpdate: (enabled: boolean) =>
+    typeof enabled === 'boolean'
+      ? (ipcRenderer.invoke(UPDATE_SET_AUTO_UPDATE, enabled) as Promise<AutoUpdateSetResult>)
+      : Promise.resolve({ ok: false, reason: 'invalid-value' } as const),
+  onUpdateAutoUpdateChanged: (callback: (state: AutoUpdateState) => void) => {
+    let subscribed = true;
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+      if (!subscribed || !isAutoUpdateState(data)) return;
+      callback({
+        enabled: data.enabled,
+        effective: data.effective,
+        lockedByChannel: data.lockedByChannel,
+        channel: data.channel,
+      });
+    };
+    ipcRenderer.on(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    return () => {
+      subscribed = false;
+      ipcRenderer.removeListener(UPDATE_AUTO_UPDATE_CHANGED, handler);
+    };
+  },
+  getReleaseNotes: (version: string) =>
+    typeof version === 'string'
+      ? (ipcRenderer.invoke(UPDATE_GET_RELEASE_NOTES, version) as Promise<ReleaseNotesResult>)
+      : Promise.resolve({
+          version: '',
+          summary: '',
+          body: '',
+          source: 'unavailable' as const,
+        }),
+  savePendingUpdateRejoin: (payload: Record<string, unknown>) =>
+    ipcRenderer.invoke('voice:savePendingUpdateRejoin', payload) as Promise<boolean>,
+  consumePendingUpdateRejoin: (userId: string) =>
+    ipcRenderer.invoke('voice:consumePendingUpdateRejoin', userId) as Promise<Record<
+      string,
+      unknown
+    > | null>,
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => {
@@ -707,6 +763,15 @@ contextBridge.exposeInMainWorld('electron', {
       reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
     }>,
 
+  // Run one WebAuthn ceremony in main's security-key window (IPC contract 43): this
+  // document's own `app://` origin cannot. Main picks the relying party. A shell below
+  // 43 lacks this.
+  webauthn: {
+    ceremony: (req: WebAuthnCeremonyRequest) =>
+      ipcRenderer.invoke('webauthn:ceremony', req) as Promise<WebAuthnCeremonyResult>,
+    cancel: () => ipcRenderer.invoke('webauthn:cancel') as Promise<void>,
+  },
+
   // Open Stripe Checkout or the Customer Portal in a modal launcher window
   // (#1305, IPC contract 32). Main re-checks the sender frame and requires the
   // URL's host to be exactly the Stripe custom domain; it resolves when the
@@ -733,8 +798,10 @@ contextBridge.exposeInMainWorld('electron', {
   // auths.
   // #974: appleSignIn runs the whole Apple flow main-side; appleCancel tears it down.
   sso: {
-    startLoopback: (): Promise<{ port: number; redirectURI: string }> =>
-      ipcRenderer.invoke('sso:startLoopback'),
+    startLoopback: (
+      expectedState?: string
+    ): Promise<{ port: number; redirectURI: string; state: string }> =>
+      ipcRenderer.invoke('sso:startLoopback', expectedState),
     awaitCallback: (
       port: number
     ): Promise<{ code: string; state: string; appleUserData?: string }> =>
@@ -1034,19 +1101,15 @@ export interface ElectronAPI {
   setContentProtection: (enabled: boolean) => Promise<boolean>;
   relaunchApp: () => Promise<void>;
   quitApp: () => Promise<void>;
-  openPipWindow: (opts: {
-    id: string;
-    width?: number;
-    height?: number;
-    title?: string;
-  }) => Promise<void>;
-  closePipWindow: (id: string) => Promise<void>;
-  setPipAlwaysOnTop: (id: string, flag: boolean) => Promise<void>;
-  onPipClosed: (callback: (id: string) => void) => () => void;
-  /** #3104 D6: main -> main-window push of a newly opened PiP's session capability. */
-  onPipOpened: (callback: (session: { id: string; token: string }) => void) => () => void;
-  /** #3104 D6: a PiP window pulls its OWN session capability; `null` for anyone else. */
-  getPipSession: (id: string) => Promise<{ token: string } | null>;
+
+  // Call pop-out windows. Optional: absent on shells below IPC contract 44, so callers
+  // feature-detect it and hide the pop-out controls when it is missing.
+  pip?: {
+    /** Pin or unpin one of this connection's pop-outs; `false` when main refuses. */
+    setAlwaysOnTop: (id: string, flag: boolean) => Promise<boolean>;
+    /** Show the main window on this connection's call; `false` when main refuses. */
+    returnToCall: (id: string) => Promise<boolean>;
+  };
 
   // Secure auth token management
   storeRefreshToken: (data: {
@@ -1056,11 +1119,14 @@ export interface ElectronAPI {
     accessToken?: string;
     /** #86 T9: hashed in main into the connection's account key; never stored in clear. */
     serverUserId?: string;
+    /** Main-issued nonce from `stageRegistrationE2EEKeys` for signup key adoption. */
+    registrationNonce?: string;
   }) => Promise<CredentialOwner | { status: 'rejected' }>;
   restoreSession: () => Promise<{
     status: string;
     accessToken?: string;
     sessionId?: string;
+    apiBase?: string;
     e2eeKeys?: {
       wrappingKeyBase64: string;
       preferencesKeyBase64: string;
@@ -1096,6 +1162,12 @@ export interface ElectronAPI {
   // E2EE key persistence. Resolves true when the keys were persisted or
   // intentionally skipped (session-only / no safeStorage); false on a genuine
   // keychain/disk write failure (#1288).
+  // Optional on shells below IPC contract v47; callers fall back gracefully.
+  stageRegistrationE2EEKeys?: (data: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  }) => Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }>;
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
@@ -1141,12 +1213,19 @@ export interface ElectronAPI {
   getDeveloperMode: () => Promise<boolean>;
   setDeveloperMode: (enabled: boolean) => Promise<void>;
 
-  // Auto-update (#155)
+  // Auto-update (#155, #95)
   checkForUpdates: () => Promise<void>;
   downloadUpdate: () => Promise<string[]>;
   installUpdate: () => Promise<void>;
-  getAllowPrerelease: () => Promise<boolean>;
-  setAllowPrerelease: (enabled: boolean) => Promise<void>;
+  getUpdateChannel?: () => Promise<UpdateChannelState>;
+  setUpdateChannel?: (channel: UpdateChannel) => Promise<UpdateChannelSetResult>;
+  onUpdateChannelChanged?: (callback: (event: UpdateChannelChangedEvent) => void) => () => void;
+  getAutoUpdate?: () => Promise<AutoUpdateState>;
+  setAutoUpdate?: (enabled: boolean) => Promise<AutoUpdateSetResult>;
+  onUpdateAutoUpdateChanged?: (callback: (state: AutoUpdateState) => void) => () => void;
+  getReleaseNotes?: (version: string) => Promise<ReleaseNotesResult>;
+  savePendingUpdateRejoin?: (payload: Record<string, unknown>) => Promise<boolean>;
+  consumePendingUpdateRejoin?: (userId: string) => Promise<Record<string, unknown> | null>;
   onUpdateAvailable: (
     callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void
   ) => () => void;
@@ -1223,6 +1302,12 @@ export interface ElectronAPI {
     canceled?: boolean;
     reason?: 'untrusted-sender' | 'invalid-args' | 'too-large' | 'write-failed';
   }>;
+
+  // Security-key window. Optional: absent on shells below IPC contract 43.
+  webauthn?: {
+    ceremony: (req: WebAuthnCeremonyRequest) => Promise<WebAuthnCeremonyResult>;
+    cancel: () => Promise<void>;
+  };
 
   // Open Stripe Checkout or the Customer Portal in the billing launcher (#1305).
   // Optional: absent on shells below IPC contract 32, so callers must

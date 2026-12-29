@@ -42,6 +42,7 @@ import { useChatStore } from '../../stores/chat/chatStore';
 import { useLayoutStore } from '../../stores/ui/layoutStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
+import { useInviteStore } from '../../stores/chat/inviteStore';
 import { useSSOStore } from '../../stores/auth/ssoStore';
 import { useTotpAcceptedStore } from '../../stores/auth/totpAcceptedStore';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
@@ -50,6 +51,7 @@ import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
 import { useBillingStore } from '../../stores/auth/billingStore';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
+import { clearRecentEmojis } from '../../components/EmojiPicker/emojiDataCache';
 import { useAudioSettingsStore } from '../../stores/audio/audioSettingsStore';
 import { preferencesSyncService } from './preferencesSync';
 import { savedGifsSyncService } from './savedGifsSync';
@@ -64,8 +66,12 @@ import { useSavedGifsStore } from '../../stores/chat/savedGifsStore';
 import { useNotificationPrefsStore } from '../../stores/ui/notificationPrefsStore';
 import { resetPostLoginHydrationLifecycle } from './postLoginHydrationLifecycle';
 import { clearIndex } from '../messaging/searchService';
-import { bulkRequestPacer } from '../messaging/searchChunk';
+import { bulkRequestPacer, resetSearchPendingRetries } from '../messaging/searchChunk';
+import { resetTTSState } from './ttsService';
+import { klipyClient } from '../messaging/gifProvider/klipyClient';
 import { e2eeService } from '../e2ee/e2eeService';
+import { clearAuthenticatedMediaCache } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { clearAttachmentBlobCache } from '../../components/Chat/AttachmentDisplay';
 
 /**
  * Same-account recovery fence — the narrowest tier.
@@ -153,6 +159,14 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // memberships — and tell them, by omission, which servers the previous user
   // was in.
   clearMutualServersCache();
+  // CWE-212: revoke all cached identity-media Blob URLs and abort in-flight
+  // media requests so no avatar, server icon, or DM icon survives logout.
+  clearAuthenticatedMediaCache();
+  // CWE-524 / CWE-212: abort in-flight attachment loads, revoke decrypted blob
+  // URLs, and clear module-scope attachment caches before the next account.
+  clearAttachmentBlobCache();
+  useInviteStore.getState().clearInvites();
+  klipyClient.resetSession();
   useMemberStore.getState().clearMembers();
   // #3406: roles, effective permissions, overrides and the record of override
   // writes in flight all belong to the account that is ending. The in-flight
@@ -185,6 +199,8 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // The search pacer is module-wide and the server's bulk limit is per user: a
   // 429 block earned by this account must not pause the next one's search.
   bulkRequestPacer.reset();
+  resetSearchPendingRetries();
+  resetTTSState();
   // Clear rich-presence (custom-text) cache — other users' statuses + self —
   // so signing into a different account never surfaces the prior user's
   // statuses (#1233/Gitar; risk: privacy cross-account leak).
@@ -246,6 +262,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   localStorage.removeItem('concord-servers');
   localStorage.removeItem('concord-channels');
   localStorage.removeItem('concord:draft-messages');
+  localStorage.removeItem('concord:klipy-customer-id');
 
   // A deep link held in App's own state belongs to the session that is ending
   // (#2363). App replays it when `accessToken && emailVerified` next become true,
@@ -338,6 +355,7 @@ export function nuclearReset(): void {
   // login-screen transition routes through nuclearReset(), so cross-account
   // hygiene is unchanged.
   useSettingsStore.getState().setAllowNsfwContent(false);
+  clearRecentEmojis();
 
   // Additionally clear auth store
   useAuthStore.getState().clearAccessToken();

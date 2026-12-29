@@ -234,12 +234,30 @@ describe("Concord Bridge MCP server", () => {
       expect(json(r).admitted_by).toBe("RC-2: path desktop/src/main/secureStorage.ts");
     });
 
-    it("admits RC-3 only from a real ledger entry of @red-team reporting a P0", async () => {
-      const codex = new FakeRunner([{ status: "COMPLETED", stdout: "Unresolved P0: replay" }, { status: "COMPLETED", stdout: "P2 only" }]);
+    it("admits RC-3 once from a completed zero-exit in-process @red-team stdout marker and binds branch", async () => {
+      const codex = new FakeRunner([
+        { status: "COMPLETED", stdout: "ESCALATE: P0: replay", exitCode: 0 },
+        { status: "COMPLETED", stdout: "SEVERITY: MEDIUM", exitCode: 0 },
+        { status: "COMPLETED", stdout: "", stderr: "ESCALATE: P0: stderr only", exitCode: 0 },
+        { status: "FAILED", stdout: "ESCALATE: P0: failed run", exitCode: 1 },
+      ]);
       const { server } = makeServer(repo, { codex, elicitor: async () => "declined" });
       const rt = json(await server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
       const minor = json(await server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
+      const stderrOnly = json(await server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
+      const failed = json(await server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
 
+      // Mismatched branch is refused without consuming the escalation.
+      const wrongBranch = await server.executeTool("bridge_dispatch_task", {
+        agent_role: "red-team-critical",
+        prompt: "prove it",
+        branch: "unrelated-branch",
+        escalation_task_id: String(rt.session_id),
+      });
+      expect(wrongBranch.isError).toBe(true);
+      expect(wrongBranch.content[0].text).toMatch(/human declined/);
+
+      // Matching omitted branch succeeds once.
       const ok = await server.executeTool("bridge_dispatch_task", {
         agent_role: "red-team-critical",
         prompt: "prove it",
@@ -247,26 +265,84 @@ describe("Concord Bridge MCP server", () => {
       });
       expect(json(ok).admitted_by).toBe("RC-3: escalation from @red-team");
 
-      for (const id of [String(minor.session_id), "dispatch_nonexistent"]) {
+      // Replay of the same escalation_task_id is refused.
+      const replay = await server.executeTool("bridge_dispatch_task", {
+        agent_role: "red-team-critical",
+        prompt: "replay",
+        escalation_task_id: String(rt.session_id),
+      });
+      expect(replay.isError).toBe(true);
+      expect(replay.content[0].text).toMatch(/human declined/);
+
+      // Concurrent dispatch attempts with the same escalation_task_id admit at most one.
+      const codexConcurrent = new FakeRunner([{ status: "COMPLETED", stdout: "ESCALATE: P1: race", exitCode: 0 }]);
+      const raceHarness = makeServer(repo, { codex: codexConcurrent, elicitor: async () => "declined" });
+      const raceRt = json(await raceHarness.server.executeTool("bridge_dispatch_task", { agent_role: "red-team", prompt: "attack" }));
+      const [r1, r2] = await Promise.all([
+        raceHarness.server.executeTool("bridge_dispatch_task", {
+          agent_role: "red-team-critical",
+          prompt: "first",
+          escalation_task_id: String(raceRt.session_id),
+        }),
+        raceHarness.server.executeTool("bridge_dispatch_task", {
+          agent_role: "red-team-critical",
+          prompt: "second",
+          escalation_task_id: String(raceRt.session_id),
+        }),
+      ]);
+      const admittedCount = [r1, r2].filter((r) => !r.isError).length;
+      expect(admittedCount).toBe(1);
+
+      for (const id of [String(minor.session_id), String(stderrOnly.session_id), String(failed.session_id), "dispatch_nonexistent"]) {
         const no = await server.executeTool("bridge_dispatch_task", { agent_role: "red-team-critical", prompt: "x", escalation_task_id: id });
         expect(no.content[0].text).toMatch(/human declined/);
       }
     });
 
-    it("preserves RC-3 for legacy records without returning their raw contents", async () => {
-      const { server } = makeServer(repo, { elicitor: async () => "declined" });
+    it("projects legacy ledger records without raw contents but refuses disk-only records for RC-3", async () => {
+      const { server, claude } = makeServer(repo, { elicitor: async () => "declined" });
       fs.mkdirSync(server.ledger.auditDir, { recursive: true });
       const old = {
         schema: "concord-bridge-audit-v2", task_id: "legacy", event: "dispatch", timestamp: "2026-01-01T00:00:00.000Z",
         execution: { agentRole: "red-team", status: "COMPLETED" }, prompt: { initialPrompt: "legacySecretA" },
-        results: { outputSummary: "P0 legacySecretB" }, prev_hash: GENESIS_HASH,
+        results: { outputSummary: "ESCALATE: P0 legacySecretB" }, prev_hash: GENESIS_HASH,
       };
       fs.writeFileSync(server.ledger.ledgerPath, JSON.stringify({ ...old, hash: computeHash(GENESIS_HASH, old) }) + "\n");
       const queried = await server.executeTool("bridge_query_audit_log", { verify_chain: true });
       expect(queried.content[0].text).not.toMatch(/legacySecret/);
       expect(json(queried).chain).toMatchObject({ ok: true, entries: 1 });
       const dispatch = await server.executeTool("bridge_dispatch_task", { agent_role: "red-team-critical", prompt: "prove", escalation_task_id: "legacy" });
-      expect(json(dispatch).admitted_by).toBe("RC-3: escalation from @red-team");
+      expect(dispatch.isError).toBe(true);
+      expect(dispatch.content[0].text).toMatch(/human declined/);
+      expect(claude.calls).toHaveLength(0);
+    });
+
+    it("canonicalizes context_files via realpath before evaluating RC-1", async () => {
+      const e2eeDir = path.join(repo, "desktop/src/renderer/services/e2ee");
+      const docsDir = path.join(repo, "docs");
+      fs.mkdirSync(e2eeDir, { recursive: true });
+      fs.mkdirSync(docsDir, { recursive: true });
+      fs.writeFileSync(path.join(e2eeDir, "epoch.ts"), "x");
+      fs.symlinkSync(path.join(repo, "README.md"), path.join(e2eeDir, "alias.ts"));
+      fs.symlinkSync(path.join(e2eeDir, "epoch.ts"), path.join(docsDir, "e2ee-link.ts"));
+
+      const { server, claude } = makeServer(repo, { elicitor: async () => "declined" });
+      const aliasDenied = await server.executeTool("bridge_dispatch_task", {
+        agent_role: "red-team-critical",
+        prompt: "audit",
+        context_files: ["desktop/src/renderer/services/e2ee/alias.ts"],
+      });
+      expect(aliasDenied.isError).toBe(true);
+      expect(aliasDenied.content[0].text).toMatch(/human declined/);
+      expect(claude.calls).toHaveLength(0);
+
+      const realAllowed = await server.executeTool("bridge_dispatch_task", {
+        agent_role: "red-team-critical",
+        prompt: "audit",
+        context_files: ["docs/e2ee-link.ts"],
+      });
+      expect(json(realAllowed).admitted_by).toBe("RC-1: path desktop/src/renderer/services/e2ee/epoch.ts");
+      expect(claude.calls).toHaveLength(1);
     });
 
     it("refuses RC-3 evidence from a broken audit chain", async () => {

@@ -11,6 +11,15 @@ Desktop reads the public phone-MFA capability before it displays phone controls.
 
 Existing phone factors remain visible when the authenticated status permits them, and authorized removal stays available independently of new enrollment. **Retry phone status** only refreshes this status. It does not send a verification message. Compatible older servers that omit both policy fields keep the established phone setup behavior.
 
+## Settings the operator changed
+
+A self-hosted operator can change defaults that people notice. The server lists those in
+`customizedSettings` on `/api/v1/server/capabilities`. Desktop knows one so far:
+
+- `attachmentMaxBytes` (`UPLOAD_MAX_SIZE` on the server) is the largest file anyone can send. It replaces the plan limit in channels and direct messages, up or down. Images still stop at 128 MiB, because Desktop needs the whole image in memory to remove its location and camera data.
+
+Desktop shows a notice from the sign-in screen on. A dismissed notice returns when the value changes. **Settings > Subscription** shows it after that too. Desktop ignores names it does not know. Releases before this one ignore the whole list: the server still enforces the limit, and those releases cannot send or open files above 1 GiB.
+
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
@@ -98,6 +107,50 @@ sign-in, its previous listener is closed. The listener also closes whenever its
 connection moves on: a reload, a lost renderer, a credential change or disposal. A
 listener is never shared between connections. Another connection's port, or a
 connection's own port from a listener that has since closed, is refused as unknown.
+
+**OAuth origin and audience binding.** Hosted Apple and Google client IDs, the
+hosted Apple bridge callback (`https://api.concordvoice.chat/auth/sso/apple/callback`),
+and the embedded hosted Google client secret are bound strictly to
+`https://api.concordvoice.chat`. Self-hosted servers must use their own OAuth client
+IDs and their own HTTPS Apple callback (`https://<origin>/auth/sso/apple/callback`).
+Loopback HTTP self-hosted origins remain supported for Google sign-in (consistent
+with discovery) but are not supported for Apple sign-in, which requires HTTPS. The
+embedded Google client secret is never sent for non-hosted origins, and the
+`client_secret` parameter is omitted when empty or absent.
+
+**Token and pending-registration origin binding.** Access tokens record their canonical
+issuing HTTP(S) origin in `authStore.tokenOrigin` (populated automatically from the
+active server base or explicitly from `auth:restoreSession`'s `apiBase` reply).
+`apiFetch`, `apiFetchRaw`, retry-header builders, and `websocketService` (`createConnection`,
+`acquireTicket`, origin-tagged `ticketCache`, and `auth_renew`) refuse to attach or renew
+a token against a different origin. Pending registration records in `sessionStorage`
+persist their issuing `apiBase` (and main-issued `registrationNonce`); records that lack
+an origin or do not match the active server base are discarded on rehydrate/startup, and
+confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
+Session storage never mutates the runtime server base.
+
+**Main-process auth transport and cookie isolation.** Token refresh, logout, attestation,
+and SSO/MFA requests in the main process run through `authFetch`
+(`desktop/src/main/authFetch.ts`). `authFetch` pins the target URL to the approved
+`apiBase` origin, sets `redirect: 'error'` so no 3xx response triggers a second request,
+enforces a wall-clock timeout, and verifies that any non-empty `response.url` matches
+the expected origin before tokens are parsed or stored. Credentialed SSO/MFA calls pass
+the service's own session fetcher (`sessionFetchFor`) so cookies stay isolated in that
+service's session partition (`profiles/<sha256(origin)>/session` for self-hosted,
+default session for SaaS). Explicit-token logout via `guardedRequest` sets
+`maxRedirects: 0`.
+
+## Security keys and passkeys
+
+The app opens a small window to use a security key, Windows Hello or Touch ID. The window
+names the server the key is for. Three things must be true of a self-hosted server:
+
+- Its address starts with `https://`. The app does not use security keys over plain http,
+  `http://localhost` included.
+- Its `WEBAUTHN_RP_ID` is exactly the host name you connect to. Otherwise sign-in does not
+  offer the key, and setup and confirmations fail.
+- Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
+  Otherwise the app asks for the key, and the server then refuses it.
 
 ## Voice and capture across connections
 

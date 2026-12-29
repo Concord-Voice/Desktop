@@ -155,6 +155,16 @@ describe('validateManifest — schema enforcement (Draft 2020-12)', () => {
     m.files[0].sha512 = `${'A'.repeat(87)}=`;
     expect(() => validateManifest(m)).toThrow(ManifestSchemaError);
   });
+
+  it.each([0, 5, 100])('accepts valid integer stagingPercentage %i (#45)', (pct) => {
+    const m = { ...valid(), stagingPercentage: pct };
+    expect(() => validateManifest(m)).not.toThrow();
+  });
+
+  it.each([-1, 101, 12.5, '50', null])('rejects invalid stagingPercentage %j (#45)', (badPct) => {
+    const m = { ...valid(), stagingPercentage: badPct } as unknown;
+    expect(() => validateManifest(m)).toThrow(ManifestSchemaError);
+  });
 });
 
 describe('buildManifest — end-to-end manifest assembly', () => {
@@ -271,6 +281,42 @@ describe('buildManifest — end-to-end manifest assembly', () => {
       buildManifest({ version: '0.1.59', files: [zip], releaseDate: FROZEN_DATE })
     ).toThrow(ManifestSchemaError);
   });
+
+  it('omits stagingPercentage when unspecified (byte-identical key set)', () => {
+    const file = makeFile(dir, 'Concord-0.1.59-Setup.exe', Buffer.from('exe'));
+    const withoutOpt = buildManifest({
+      version: '0.1.59',
+      files: [file],
+      releaseDate: FROZEN_DATE,
+    });
+    const withUndefined = buildManifest({
+      version: '0.1.59',
+      files: [file],
+      releaseDate: FROZEN_DATE,
+      stagingPercentage: undefined,
+    });
+    expect('stagingPercentage' in withoutOpt).toBe(false);
+    expect(Object.keys(withoutOpt).sort()).toEqual(['files', 'releaseDate', 'version']);
+    expect(renderManifestYaml(withoutOpt)).toBe(renderManifestYaml(withUndefined));
+    const parsed = parseYaml(renderManifestYaml(withoutOpt)) as Record<string, unknown>;
+    expect(Object.keys(parsed).sort()).toEqual(['files', 'releaseDate', 'version']);
+  });
+
+  it.each([0, 5, 100])(
+    'includes stagingPercentage %i when specified and round-trips YAML',
+    (pct) => {
+      const file = makeFile(dir, 'Concord-0.1.59-Setup.exe', Buffer.from('exe'));
+      const m = buildManifest({
+        version: '0.1.59',
+        files: [file],
+        releaseDate: FROZEN_DATE,
+        stagingPercentage: pct,
+      });
+      expect(m.stagingPercentage).toBe(pct);
+      const parsed = parseYaml(renderManifestYaml(m)) as Manifest;
+      expect(parsed.stagingPercentage).toBe(pct);
+    }
+  );
 });
 
 describe('renderManifestYaml — output shape', () => {
@@ -350,4 +396,25 @@ describe('generator ↔ verifier round-trip', () => {
     expect(result.ok).toBe(false);
     expect(result.errors.some((e: string) => /sha512 mismatch/.test(e))).toBe(true);
   });
+
+  it.each([0, 5, 100])(
+    'produces a YAML with stagingPercentage: %i that the verifier accepts as ok',
+    async (pct) => {
+      const { verifyManifest } = await import('./verify-update-manifest.mjs');
+      const buf = Buffer.from('staged rollout installer bytes');
+      const file = makeFile(dir, 'Concord-0.1.59-x64-Setup.exe', buf);
+      const m = buildManifest({
+        version: '0.1.59',
+        files: [file],
+        releaseDate: FROZEN_DATE,
+        stagingPercentage: pct,
+      });
+      const yamlPath = path.join(dir, 'latest.yml');
+      writeFileSync(yamlPath, renderManifestYaml(m));
+
+      const result = verifyManifest(yamlPath);
+      expect(result.ok).toBe(true);
+      expect(result.errors).toEqual([]);
+    }
+  );
 });

@@ -4,10 +4,19 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import {
+  clearAuthenticatedMediaCache,
+  evictAuthenticatedMediaUrl,
   invalidateAuthenticatedMediaUrl,
+  markAllAuthenticatedMediaStale,
+  MAX_CACHEABLE_ENTRY_BYTES,
+  MAX_CACHED_BYTES,
+  MAX_CACHED_ENTRIES,
+  useAuthenticatedGroupDmIconUrl,
   useAuthenticatedMediaUrl,
 } from '@/renderer/hooks/ui/useAuthenticatedMediaUrl';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import {
   getApiBase,
   resetRuntimeServerBase,
@@ -26,6 +35,7 @@ beforeEach(() => {
   resetAllStores();
   resetRuntimeServerBase();
   createObjectURL.mockClear();
+  createObjectURL.mockImplementation(() => 'blob:authenticated-avatar');
   revokeObjectURL.mockClear();
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
@@ -175,6 +185,10 @@ describe('useAuthenticatedMediaUrl', () => {
     first.unmount();
     expect(revokeObjectURL).not.toHaveBeenCalled();
     second.unmount();
+    // Retained in session cache across unmounts until logout / cache clear.
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    act(() => clearAuthenticatedMediaCache());
     expect(revokeObjectURL).toHaveBeenCalledOnce();
   });
 
@@ -390,5 +404,362 @@ describe('useAuthenticatedMediaUrl', () => {
   it('keeps local crop previews without a session', () => {
     const { result } = renderHook(() => useAuthenticatedMediaUrl('data:image/png;base64,AAAA'));
     expect(result.current).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('serves a cached Blob URL synchronously on remount without refetching', async () => {
+    let requests = 0;
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () => {
+        requests++;
+        return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+
+    const first = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(first.result.current).toBe('blob:authenticated-avatar'));
+    first.unmount();
+
+    const seen: Array<string | undefined> = [];
+    const second = renderHook(() => {
+      const url = useAuthenticatedMediaUrl(mediaPath);
+      seen.push(url);
+      return url;
+    });
+
+    expect(seen[0]).toBe('blob:authenticated-avatar');
+    expect(requests).toBe(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    second.unmount();
+  });
+
+  it('preserves cached Blob URLs across rotateAuthCredentials but revokes on beginAuthLifecycle', async () => {
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().beginAuthLifecycle('token-1', 'session-1');
+    const gen = useAuthStore.getState().authGeneration;
+
+    const view = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:authenticated-avatar'));
+
+    act(() => {
+      useAuthStore.getState().rotateAuthCredentials(gen, 'token-2', 'session-2');
+    });
+    expect(view.result.current).toBe('blob:authenticated-avatar');
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    act(() => {
+      useAuthStore.getState().beginAuthLifecycle('token-3', 'session-3');
+    });
+    expect(view.result.current).toBeUndefined();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authenticated-avatar');
+    view.unmount();
+  });
+
+  it('keeps stale Blob URL visible during background SWR and swaps atomically on 200', async () => {
+    let requests = 0;
+    createObjectURL.mockReturnValueOnce('blob:v1').mockReturnValueOnce('blob:v2');
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () => {
+        requests++;
+        return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png', ETag: `"v${requests}"` },
+        });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const view = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:v1'));
+
+    act(() => invalidateAuthenticatedMediaUrl(mediaPath));
+    // Stale-while-revalidate: v1 remains visible immediately while v2 is fetched.
+    expect(view.result.current).toBe('blob:v1');
+
+    await waitFor(() => expect(view.result.current).toBe('blob:v2'));
+    expect(requests).toBe(2);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:v1');
+    view.unmount();
+  });
+
+  it('sends If-None-Match and retains existing Blob URL on 304 Not Modified', async () => {
+    let requests = 0;
+    let observedIfNoneMatch: string | null = null;
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, ({ request }) => {
+        requests++;
+        if (requests === 1) {
+          return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+            headers: { 'Content-Type': 'image/png', ETag: '"etag-1"' },
+          });
+        }
+        observedIfNoneMatch = request.headers.get('If-None-Match');
+        return new HttpResponse(null, { status: 304 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const view = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:authenticated-avatar'));
+
+    act(() => markAllAuthenticatedMediaStale());
+    await waitFor(() => expect(requests).toBe(2));
+    expect(observedIfNoneMatch).toBe('"etag-1"');
+    expect(view.result.current).toBe('blob:authenticated-avatar');
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('immediately revokes and evicts cached Blob URL on 404/403 during revalidation', async () => {
+    let requests = 0;
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () => {
+        requests++;
+        if (requests === 1) {
+          return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const view = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:authenticated-avatar'));
+
+    act(() => invalidateAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBeUndefined());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authenticated-avatar');
+    view.unmount();
+  });
+
+  it('evicts immediately via evictAuthenticatedMediaUrl', async () => {
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    const view = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(view.result.current).toBe('blob:authenticated-avatar'));
+
+    act(() => evictAuthenticatedMediaUrl(mediaPath));
+    expect(view.result.current).toBeUndefined();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authenticated-avatar');
+    view.unmount();
+  });
+
+  it('revalidates after per-type TTL expires on remount', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    nowSpy.mockImplementation(() => now);
+
+    let requests = 0;
+    createObjectURL.mockReturnValueOnce('blob:ttl-1').mockReturnValueOnce('blob:ttl-2');
+    const serverIconPath = '/api/v1/media/server-icons/00000000-0000-4000-8000-000000000099';
+    server.use(
+      http.get(`${getApiBase()}${serverIconPath}`, () => {
+        requests++;
+        return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    try {
+      const first = renderHook(() => useAuthenticatedMediaUrl(serverIconPath));
+      await waitFor(() => expect(first.result.current).toBe('blob:ttl-1'));
+      first.unmount();
+
+      // Advance 16 minutes (past 15-minute server-icon TTL)
+      now += 16 * 60 * 1000;
+      const second = renderHook(() => useAuthenticatedMediaUrl(serverIconPath));
+      expect(second.result.current).toBe('blob:ttl-1');
+      await waitFor(() => expect(second.result.current).toBe('blob:ttl-2'));
+      expect(requests).toBe(2);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:ttl-1');
+      second.unmount();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts least-recently-used unmounted entries when exceeding MAX_CACHED_ENTRIES while pinning mounted ones', async () => {
+    let seq = 0;
+    createObjectURL.mockImplementation(() => `blob:lru-${++seq}`);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+
+    try {
+      const mountedPath = '/api/v1/media/avatars/00000000-0000-4000-8000-000000000000';
+      const mounted = renderHook(() => useAuthenticatedMediaUrl(mountedPath));
+      await waitFor(() => expect(mounted.result.current).toBe('blob:lru-1'));
+
+      for (let batchStart = 1; batchStart <= MAX_CACHED_ENTRIES; batchStart += 32) {
+        const batchEnd = Math.min(MAX_CACHED_ENTRIES, batchStart + 31);
+        const views = [];
+        for (let i = batchStart; i <= batchEnd; i++) {
+          const suffix = String(i).padStart(12, '0');
+          const p = `/api/v1/media/avatars/00000000-0000-4000-8000-${suffix}`;
+          views.push(renderHook(() => useAuthenticatedMediaUrl(p)));
+        }
+        await waitFor(() => {
+          for (const view of views) {
+            expect(view.result.current).toBeDefined();
+          }
+        });
+        for (const view of views) view.unmount();
+      }
+
+      // Mounted entry is pinned and never evicted; the oldest unmounted entry (blob:lru-2) was evicted.
+      expect(mounted.result.current).toBe('blob:lru-1');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:lru-2');
+      expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:lru-1');
+      mounted.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('revokes blobs larger than MAX_CACHEABLE_ENTRY_BYTES immediately on unmount and caps total bytes', async () => {
+    const oversized = new Uint8Array(MAX_CACHEABLE_ENTRY_BYTES + 1);
+    const largeChunk = new Uint8Array(Math.floor(MAX_CACHED_BYTES / 10));
+    createObjectURL.mockReturnValueOnce('blob:oversized').mockReturnValue('blob:chunked');
+
+    const oversizedPath = '/api/v1/media/banners/00000000-0000-4000-8000-000000000001';
+    server.use(
+      http.get(`${getApiBase()}${oversizedPath}`, () =>
+        HttpResponse.arrayBuffer(oversized.buffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      ),
+      http.get(/\/api\/v1\/media\/banners\/00000000-0000-4000-8000-1/, () =>
+        HttpResponse.arrayBuffer(largeChunk.buffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+
+    const oversizedView = renderHook(() => useAuthenticatedMediaUrl(oversizedPath));
+    await waitFor(() => expect(oversizedView.result.current).toBe('blob:oversized'));
+    oversizedView.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:oversized');
+
+    for (let i = 0; i < 12; i++) {
+      const p = `/api/v1/media/banners/00000000-0000-4000-8000-1000000000${String(i).padStart(2, '0')}`;
+      const view = renderHook(() => useAuthenticatedMediaUrl(p));
+      await waitFor(() => expect(view.result.current).toBe('blob:chunked'));
+      view.unmount();
+    }
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:chunked');
+  });
+
+  it('does not let an evicted predecessor unmount orphan a replacement entry for the same key', async () => {
+    createObjectURL.mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
+    server.use(
+      http.get(`${getApiBase()}${mediaPath}`, () =>
+        HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+          headers: { 'Content-Type': 'image/png' },
+        })
+      )
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+
+    const first = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(first.result.current).toBe('blob:first'));
+
+    act(() => evictAuthenticatedMediaUrl(mediaPath));
+    expect(first.result.current).toBeUndefined();
+
+    const second = renderHook(() => useAuthenticatedMediaUrl(mediaPath));
+    await waitFor(() => expect(second.result.current).toBe('blob:second'));
+
+    // Unmounting `first` drops its old evicted entry to refs=0, which must NOT
+    // delete `second`'s active replacement entry from cacheEntries.
+    first.unmount();
+    expect(second.result.current).toBe('blob:second');
+    expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:second');
+
+    act(() => clearAuthenticatedMediaCache());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:second');
+    second.unmount();
+  });
+
+  it('notifies mounted group DM subscribers when non-retrying SWR fails with 500', async () => {
+    const convId = '00000000-0000-4000-8000-000000000077';
+    let requests = 0;
+    server.use(
+      http.get(`${getApiBase()}/api/v1/media/dm-icons/${convId}`, () => {
+        requests++;
+        if (requests === 1) {
+          return HttpResponse.arrayBuffer(imageBytes.buffer as ArrayBuffer, {
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        return new HttpResponse(null, { status: 500 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    useUserStore.setState({ user: { id: 'user-1', username: 'alice' } as never });
+    useDMStore.setState({
+      conversations: [
+        {
+          id: convId,
+          isGroup: true,
+          isPersonal: false,
+          name: 'Crew',
+          participants: [],
+          iconUrl: `/api/v1/media/dm-icons/${convId}`,
+          lastMessage: null,
+          unreadCount: 0,
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    });
+
+    const view = renderHook(() =>
+      useAuthenticatedGroupDmIconUrl(convId, `/api/v1/media/dm-icons/${convId}`, true, 'user-1')
+    );
+    await waitFor(() => expect(view.result.current.url).toBe('blob:authenticated-avatar'));
+
+    act(() => markAllAuthenticatedMediaStale());
+    await waitFor(() => expect(view.result.current.url).toBeUndefined());
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authenticated-avatar');
+    view.unmount();
+  });
+
+  it('rejects dot-segment conversationIds in useAuthenticatedGroupDmIconUrl', () => {
+    let requests = 0;
+    server.use(
+      http.get(/\/api\/v1\/media\//, () => {
+        requests++;
+        return new HttpResponse(null, { status: 404 });
+      })
+    );
+    useAuthStore.getState().setAccessToken('image-session');
+    useUserStore.setState({ user: { id: 'user-1', username: 'alice' } as never });
+
+    for (const badId of ['.', '..']) {
+      const view = renderHook(() =>
+        useAuthenticatedGroupDmIconUrl(badId, `/api/v1/media/dm-icons/${badId}`, true, 'user-1')
+      );
+      expect(view.result.current.url).toBeUndefined();
+      view.unmount();
+    }
+    expect(requests).toBe(0);
   });
 });

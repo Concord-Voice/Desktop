@@ -11,6 +11,7 @@ import {
   getDesktopClientVersion,
   getDesktopClientDisplayVersion,
 } from '../../utils/runtime/clientVersion';
+import { requestUpdateInstall } from '../../services/system/updateInstallGuard';
 import './ForceUpdateOverlay.css';
 
 type Phase = 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
@@ -272,7 +273,7 @@ const ForceUpdateOverlay: React.FC = () => {
   }, []);
 
   const handleInstall = useCallback(() => {
-    void globalThis.electron?.installUpdate();
+    requestUpdateInstall();
   }, []);
 
   const visible = updateRequired && !(configOnlyRequiresUpdate && configOnlyDismissed);

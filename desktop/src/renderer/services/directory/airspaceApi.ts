@@ -75,8 +75,12 @@ export async function searchAirspaceDirectory(
   context?: ApiRequestContext
 ): Promise<SearchAirspaceResult> {
   const query = buildSearchQuery(params);
-  const path = query ? `/api/v1/directory/servers?${query}` : '/api/v1/directory/servers';
-  const res = await apiFetchInContext(path, {}, context);
+  const res = await apiFetchInContext(
+    '/api/v1/directory/servers',
+    {},
+    context,
+    query ? new URLSearchParams(query) : undefined
+  );
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     throw new Error(extractErrorMessage(body));

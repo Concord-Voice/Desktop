@@ -24,6 +24,7 @@ import { useReadMarker } from '../../hooks/messaging/useReadMarker';
 import { useEditLastMessage } from '../../hooks/messaging/useEditLastMessage';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { isChannelMuted } from '../../stores/ui/notificationPrefsStore';
@@ -175,7 +176,9 @@ const ChatView: React.FC = () => {
   // from the 30/min route limit must not read as success.
   const { markSeen, flush: flushSeen } = useReadMarker(async () => {
     if (!activeChannelId) return;
-    const res = await apiFetch(`/api/v1/channels/${activeChannelId}/read`, { method: 'POST' });
+    const res = await apiFetch(apiPath`/api/v1/channels/${activeChannelId}/read`, {
+      method: 'POST',
+    });
     if (!res.ok) throw new Error(`read marker rejected: HTTP ${res.status}`);
   }, activeChannelId);
   const handleLatestSeen = useCallback(() => {

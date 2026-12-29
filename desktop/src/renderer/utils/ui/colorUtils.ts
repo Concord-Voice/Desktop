@@ -197,6 +197,14 @@ export function isValidHex(hex: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(hex);
 }
 
+/** Palettes from storage or sync reach style.setProperty, so every field must be #rrggbb. */
+export function isValidPalette(c: unknown): c is CustomColors {
+  const p = c as Partial<CustomColors> | null | undefined;
+  return [p?.background, p?.accentPrimary, p?.accentSecondary].every(
+    (v) => typeof v === 'string' && isValidHex(v)
+  );
+}
+
 /** WCAG 2.1 contrast ratio between two hex colours. */
 export function contrastRatio(a: string, b: string): number {
   const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);

@@ -202,20 +202,35 @@ function currentClientDesktopVersion(): string {
   }
 }
 
+export interface ProbeSelfHostedOptions {
+  pinnedAddresses?: readonly string[];
+  fetcher?: ProbeFetch;
+  desktopVersion?: string;
+  ipcContractVersion?: number;
+}
+
 export async function probeSelfHostedServer(
   value: string | SelfHostedProbeInput,
-  fetcher: ProbeFetch = (url, init) =>
-    guardedRequest(url, {
-      method: 'GET',
-      headers: init.headers,
-      resolver: probeResolver,
-      // Dialling a tier-2 address needs an approval TAKEN AT tier 2, not merely
-      // origin trust minted by a ceremony that resolved to a public address.
-      isOriginApproved: (origin) => isTier2DialApproved(origin),
-    }),
-  desktopVersion: string = currentClientDesktopVersion(),
-  ipcContractVersion: number = IPC_CONTRACT_VERSION
+  fetcherOrOpts?: ProbeFetch | ProbeSelfHostedOptions,
+  desktopVersionArg?: string,
+  ipcContractVersionArg?: number
 ): Promise<SelfHostedProbeResult> {
+  const opts: ProbeSelfHostedOptions =
+    typeof fetcherOrOpts === 'function' ? { fetcher: fetcherOrOpts } : (fetcherOrOpts ?? {});
+  const desktopVersion = desktopVersionArg ?? opts.desktopVersion ?? currentClientDesktopVersion();
+  const ipcContractVersion = ipcContractVersionArg ?? opts.ipcContractVersion ?? IPC_CONTRACT_VERSION;
+  const fetcher: ProbeFetch =
+    opts.fetcher ??
+    ((url, init) =>
+      guardedRequest(url, {
+        method: 'GET',
+        headers: init.headers,
+        resolver: probeResolver,
+        pinnedAddresses: opts.pinnedAddresses,
+        // Dialling a tier-2 address needs an approval TAKEN AT tier 2, not merely
+        // origin trust minted by a ceremony that resolved to a public address.
+        isOriginApproved: (origin) => isTier2DialApproved(origin),
+      }));
   const normalized = normalizeSelfHostedUrl(value);
   if (!normalized.ok) {
     return error(normalized.code, normalized.message);

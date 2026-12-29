@@ -148,11 +148,17 @@ describe('S2/S3: custody isolation (runtime)', () => {
   it('S2: keys staged by A are never adopted by B, even with the same owner number', async () => {
     const A = mk(OA);
     const B = mk(OB);
-    expect(A.storeE2EEKeys(KEYS)).toBe(true);
+    const stagedA = A.stageRegistrationE2EEKeys(KEYS);
+    expect(stagedA.ok).toBe(true);
     const ownerB = B.storeRefreshToken({ refreshToken: 'rt-b', rememberMe: true, apiBase: OB });
     await B._flushDiskWritesForTesting();
     // Same-number collision: A's own first credential mints the same owner as B's.
-    const ownerA = A.storeRefreshToken({ refreshToken: 'rt-a', rememberMe: true, apiBase: OA });
+    const ownerA = A.storeRefreshToken({
+      refreshToken: 'rt-a',
+      rememberMe: true,
+      apiBase: OA,
+      registrationNonce: stagedA.ok ? stagedA.registrationNonce : undefined,
+    });
     expect(ownerA).toBe(ownerB);
     await A._flushDiskWritesForTesting();
     expect(await B.restoreE2EEKeys()).toBeNull();

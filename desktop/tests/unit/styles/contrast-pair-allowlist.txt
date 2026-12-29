@@ -119,13 +119,8 @@ src/renderer/components/User/CustomStatusPopover.css	.custom-status-save-btn	2.6
 src/renderer/components/User/FeatureRequestPanel.css	.feature-request-submit	2.68
 src/renderer/components/User/FeatureRequestPanel.css	.feature-request-submit:hover:not(:disabled)	2.14
 src/renderer/components/Voice/OutgoingCallModal.css	.outgoing-call-modal__cancel	2.69
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--active	2.68
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--active:hover	2.14
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--danger	3.83
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--danger:hover	4.04
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--leave	3.83
-src/renderer/components/Voice/PipWindow.css	.pip-control-btn--leave:hover	4.04
-src/renderer/components/Voice/PipWindow.css	.pip-header__btn--close:hover	3.83
+src/renderer/components/Voice/PopoutFrame.css	.popout-btn--danger	3.83
+src/renderer/components/Voice/PopoutFrame.css	.popout-btn--danger:hover	4.04
 src/renderer/components/Voice/StreamBar.css	.stream-thumbnail__close:hover	2.69
 src/renderer/components/Voice/VoiceControls.css	.voice-controls__btn--active	2.68
 src/renderer/components/Voice/VoiceControls.css	.voice-controls__btn--active:hover	2.14

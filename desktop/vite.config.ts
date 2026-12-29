@@ -1,53 +1,13 @@
 /// <reference types="vitest" />
-import fs from 'node:fs';
-import { defineConfig, type Plugin } from 'vite';
-import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
 import path from 'path';
 import { cspProdStripPlugin } from './scripts/csp-prod-strip';
-
-const legalDocumentModules = new Map([
-  ['virtual:concord-legal/license', path.resolve(__dirname, '../LICENSE')],
-  ['virtual:concord-legal/notice', path.resolve(__dirname, '../NOTICE.md')],
-  ['virtual:concord-legal/privacy-policy', path.resolve(__dirname, '../docs/privacy-policy.md')],
-  [
-    'virtual:concord-legal/terms-of-service',
-    path.resolve(__dirname, '../docs/legal/terms-of-service.md'),
-  ],
-  [
-    'virtual:concord-legal/contributor-agreement',
-    path.resolve(__dirname, '../docs/legal/contributor-license-agreement.md'),
-  ],
-  ['virtual:concord-legal/add-on-permission', path.resolve(__dirname, '../ADD-ON-PERMISSION.md')],
-  // Not a legal document — reuses the same transform-time inlining plugin so the
-  // post-update changelog modal (#1857) can bundle the repo-root CHANGELOG.md
-  // (works in dev, prod build, packaged bundled-fallback, and Vitest without
-  // widening server.fs.allow).
-  ['virtual:concord-changelog', path.resolve(__dirname, '../CHANGELOG.md')],
-]);
-
-function legalDocumentPlugin(): Plugin {
-  return {
-    name: 'concord-legal-documents',
-    resolveId(id) {
-      return legalDocumentModules.has(id) ? id : null;
-    },
-    load(id) {
-      const filePath = legalDocumentModules.get(id);
-      if (!filePath) return null;
-      return `export default ${JSON.stringify(fs.readFileSync(filePath, 'utf8'))};`;
-    },
-  };
-}
+import { manualChunks, resolveAlias, sharedPlugins } from './scripts/vite-shared';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), legalDocumentPlugin(), cspProdStripPlugin()],
-    resolve: {
-      alias: {
-        '@': path.resolve(__dirname, './src'),
-        '@shared': path.resolve(__dirname, '../shared'),
-      },
-    },
+    plugins: [...sharedPlugins(), cspProdStripPlugin()],
+    resolve: { alias: resolveAlias },
     test: {
       globals: true,
       // vitest 5 flipped this default to true. Explicit false, because a large
@@ -126,10 +86,7 @@ export default defineConfig(() => {
         ],
         // Coverage thresholds enforced by SonarQube Quality Gate, not here.
       },
-      alias: {
-        '@': path.resolve(__dirname, './src'),
-        '@shared': path.resolve(__dirname, '../shared'),
-      },
+      alias: resolveAlias,
     },
     server: {
       port: 3001,
@@ -137,29 +94,13 @@ export default defineConfig(() => {
     },
     build: {
       outDir: 'dist/renderer',
-      sourcemap: 'hidden',
+      sourcemap: 'hidden' as const,
       emptyOutDir: true,
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, 'index.html'),
         },
-        output: {
-          manualChunks(id) {
-            if (
-              id.includes('node_modules/react-dom/') ||
-              id.includes('node_modules/react/') ||
-              id.includes('node_modules/react-router/')
-            ) {
-              return 'vendor-react';
-            }
-            if (id.includes('node_modules/zustand/')) {
-              return 'vendor-zustand';
-            }
-            if (id.includes('node_modules/lucide-react/')) {
-              return 'vendor-icons';
-            }
-          },
-        },
+        output: { manualChunks },
       },
     },
     base: './',

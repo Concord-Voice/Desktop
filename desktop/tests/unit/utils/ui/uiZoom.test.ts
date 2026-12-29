@@ -8,7 +8,6 @@ import {
   cssUiScaleFor,
   getZoomBridge,
   hasZoomBridge,
-  isPipWindow,
   legacyUiScale,
 } from '@/renderer/utils/ui/uiZoom';
 
@@ -109,19 +108,5 @@ describe('getZoomBridge', () => {
     electronStub().window = { setZoomFactor };
     expect(getZoomBridge()).toBe(setZoomFactor);
     expect(hasZoomBridge()).toBe(true);
-  });
-});
-
-describe('isPipWindow', () => {
-  afterEach(() => {
-    globalThis.location.hash = '';
-  });
-
-  it('matches the #/pip/ route App.tsx uses and nothing else', () => {
-    expect(isPipWindow()).toBe(false);
-    globalThis.location.hash = '#/pip/abc';
-    expect(isPipWindow()).toBe(true);
-    globalThis.location.hash = '#/settings';
-    expect(isPipWindow()).toBe(false);
   });
 });

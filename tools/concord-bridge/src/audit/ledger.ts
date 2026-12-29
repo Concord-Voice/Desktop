@@ -169,6 +169,9 @@ function projectLegacyRecord(record: LedgerRecord): LedgerRecord {
   const role = execution.agentRole;
   const summary = auditObject(record.results).outputSummary;
   const fleet = Object.values(FLEET_MATRIX);
+  const legacyCompleted =
+    execution.status === "COMPLETED" &&
+    (execution.exitCode === undefined || execution.exitCode === null || execution.exitCode === 0);
   return {
     schema: "concord-bridge-audit-legacy-projection",
     task_id: record.task_id,
@@ -188,7 +191,13 @@ function projectLegacyRecord(record: LedgerRecord): LedgerRecord {
     },
     worktree: { baseCommit: commitId(worktree.baseCommit), headCommit: commitId(worktree.headCommit) },
     prompt: { contextFileCount: Array.isArray(prompt.contextFiles) ? prompt.contextFiles.length : 0, dialogueTurns: Array.isArray(prompt.dialogueHistory) ? prompt.dialogueHistory.length : 0 },
-    results: { highSeverityFinding: typeof role === "string" && typeof summary === "string" && evaluateEscalation({ agentRole: role, outputSummary: summary }) },
+    results: {
+      highSeverityFinding:
+        legacyCompleted &&
+        typeof role === "string" &&
+        typeof summary === "string" &&
+        evaluateEscalation({ agentRole: role, outputSummary: summary }),
+    },
     prev_hash: record.prev_hash,
     hash: record.hash,
   };
@@ -267,10 +276,13 @@ export class AuditLedger {
   private async append(entry: AuditEntryInput): Promise<LedgerRecord> {
     await fs.promises.mkdir(this.auditDir, { recursive: true, mode: 0o700 });
     const timestamp = new Date(entry.timestamp ?? Date.now()).toISOString();
-    const highSeverityFinding = evaluateEscalation({
-      agentRole: entry.execution.agentRole,
-      outputSummary: entry.results.outputSummary ?? "",
-    });
+    const highSeverityFinding =
+      entry.execution.status === "COMPLETED" &&
+      entry.execution.exitCode === 0 &&
+      evaluateEscalation({
+        agentRole: entry.execution.agentRole,
+        outputSummary: entry.results.outputSummary ?? "",
+      });
     const body = sanitize({
       schema: "concord-bridge-audit-v3",
       task_id: entry.taskId,

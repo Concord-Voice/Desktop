@@ -31,6 +31,12 @@ import type { startLoopback as startLoopbackFn, LoopbackHandle } from '../../sso
 import type { appleTokenCall as appleTokenCallFn } from './appleTokenCall';
 import { AppleFlowError } from './errors';
 import type { verifyAppleIDToken as verifyAppleIDTokenFn } from './idTokenVerifier';
+import {
+  resolveAppleOAuthPolicy,
+  validateAppleAuthorizeParams,
+  type AppleOriginPolicy,
+  type OAuthRuntimePolicy,
+} from '../hostedOAuthPolicy';
 import { codeChallengeS256, generateCodeVerifier } from '../pkce';
 import { parseProviderAuthUrl } from '../providerAuthUrl';
 import type { signClientSecret as signClientSecretFn } from './signClientSecret';
@@ -43,10 +49,11 @@ import {
 
 /** Overall flow deadline (spec R2). */
 export const APPLE_FLOW_TIMEOUT_MS = 5 * 60 * 1000;
-const APPLE_BRIDGE_CALLBACK = 'https://api.concordvoice.chat/auth/sso/apple/callback';
 
 export interface AppleFlowDeps {
   apiBase: string;
+  /** Runtime policy supplied by Electron main; defaults to packaged rules. */
+  oauthPolicy?: OAuthRuntimePolicy;
   /**
    * fetch for control-plane calls. MUST be Electron net.fetch bound with
    * credentials:'include' so /session's Set-Cookie (the refresh token) lands
@@ -95,6 +102,7 @@ interface InitiateResponse {
 
 async function initiate(
   deps: AppleFlowDeps,
+  apiOrigin: string,
   redirectURI: string,
   codeChallenge: string,
   binding: string,
@@ -104,7 +112,7 @@ async function initiate(
   let res: Response;
   try {
     const qs = new URLSearchParams({ redirect_uri: redirectURI, code_challenge: codeChallenge });
-    res = await deps.controlPlaneFetch(`${deps.apiBase}/api/v1/auth/sso/apple?${qs.toString()}`, {
+    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/apple?${qs.toString()}`, {
       headers: { 'X-Concord-SSO-Client-Binding': binding },
       signal: requestSignal,
     });
@@ -128,19 +136,23 @@ async function initiate(
   return body as InitiateResponse;
 }
 
-/** Parses client_id + redirect_uri out of the server-built authorize URL (D5). */
-function parseAuthUrl(authUrl: string): { clientId: string; redirectUri: string; url: string } {
+/** Parses and origin-validates client_id + redirect_uri from the server-built authorize URL. */
+function parseAuthUrl(
+  authUrl: string,
+  policy: AppleOriginPolicy
+): { clientId: string; redirectUri: string; url: string } {
   const parsed = parseProviderAuthUrl(authUrl, 'https://appleid.apple.com/auth/authorize');
   if (!parsed) throw new AppleFlowError('sso_initiate_failed', 'initiate');
   const clientId = parsed.searchParams.get('client_id') ?? '';
   const redirectUri = parsed.searchParams.get('redirect_uri') ?? '';
-  if (!clientId || redirectUri !== APPLE_BRIDGE_CALLBACK)
+  if (!validateAppleAuthorizeParams(policy, { clientId, redirectUri }))
     throw new AppleFlowError('sso_initiate_failed', 'initiate');
   return { clientId, redirectUri, url: parsed.href };
 }
 
 async function postSession(
   deps: AppleFlowDeps,
+  apiOrigin: string,
   args: { idToken: string; state: string; appleUserData?: string },
   binding: string,
   signal: AbortSignal
@@ -150,7 +162,7 @@ async function postSession(
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
-    res = await deps.controlPlaneFetch(`${deps.apiBase}/api/v1/auth/sso/apple/session`, {
+    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/apple/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Concord-SSO-Client-Binding': binding },
       body: JSON.stringify(payload),
@@ -212,6 +224,9 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
   }, timeoutMs);
 
   try {
+    const policy = resolveAppleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
+    if (!policy) throw new AppleFlowError('sso_initiate_failed', 'policy');
+
     flow.binding = generateCodeVerifier(); // Independent 32-byte base64url secret for this SSO attempt.
     const verifier = generateCodeVerifier();
     const challenge = codeChallengeS256(verifier);
@@ -232,10 +247,17 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
       throw new AppleFlowError('sso_cancelled', 'loopback');
     }
 
-    const init = await initiate(deps, loopback.redirectURI, challenge, flow.binding, abort.signal);
+    const init = await initiate(
+      deps,
+      policy.apiOrigin,
+      loopback.redirectURI,
+      challenge,
+      flow.binding,
+      abort.signal
+    );
     if (!init.state) throw new AppleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
-    const { clientId, redirectUri, url } = parseAuthUrl(init.auth_url);
+    const { clientId, redirectUri, url } = parseAuthUrl(init.auth_url, policy);
 
     await deps.openExternal(url);
 
@@ -249,7 +271,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     }
 
     const clientSecret = await deps.signClientSecret({
-      apiBase: deps.apiBase,
+      apiBase: policy.apiOrigin,
       state: init.state,
       fetchFn: deps.controlPlaneFetch,
       signal: abort.signal,
@@ -273,7 +295,13 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     // device. The server re-derives identity itself at /session.
     await retryOnce(
       () =>
-        deps.verifyIdToken({ idToken, clientId, expectedNonce: init.nonce, signal: abort.signal }),
+        deps.verifyIdToken({
+          idToken,
+          clientId,
+          expectedNonce: init.nonce,
+          disallowedAudiences: policy.forbiddenClientIds,
+          signal: abort.signal,
+        }),
       'apple_verification_unavailable'
     );
 
@@ -282,6 +310,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
 
     const sessionBody = await postSession(
       deps,
+      policy.apiOrigin,
       { idToken, state: init.state, appleUserData: cb.appleUserData },
       flow.binding,
       abort.signal

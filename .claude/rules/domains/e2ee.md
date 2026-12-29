@@ -84,6 +84,8 @@ paths:
 - Never sent to server unencrypted
 - Persisted to disk only via Electron `safeStorage` (OS keychain), only for `rememberMe=true` sessions, and only when `secureStorage.encryptForDisk` finds an OS-protected key. On Linux, `basic_text` or a keyring that failed to return a key leaves only Chromium's hardcoded-key fallback (tag `v10`), which counts as no secure storage: Login and Register refuse to start while it is the only key, and a write from a live session leaves its keys in main-process memory only, as for `rememberMe=false`. See [`electron.md`](electron.md) § Token Storage.
 - **Session-only (`rememberMe=false`) E2EE key material is held in main-process memory only — never disk/`safeStorage`/localStorage.** `tokenManager.storeE2EEKeysIfOwner` always stashes the key material to an in-memory `inMemoryE2EEKeys` (mirroring `inMemoryRefreshToken`) so it survives a renderer _soft reload_ (the main process persists), while the disk write stays gated on `rememberMe`. `restoreE2EEKeys` is memory-first. The in-memory copy MUST be wiped in `clearTokens()` (and `_resetForTesting()`) so key custody does not outlive the session (CWE-212); `performLogout()` flows through `clearTokens()`. In-memory E2EE key material is per-service custody state: each `ProfileCustody` instance holds its own, and `clearTokens()` clears one instance, never another service's keys.
+- **Drafts at rest and decrypted attachment caches follow session custody.** `draftMessageStore` keeps drafts memory-only while E2EE is locked and persists only `{ v: 1, ciphertext }` encrypted with the session preferences key (`e2eeService.encryptPreferences` / `decryptPreferences`) once unlocked; `rehydrateEncryptedDrafts()` purges legacy plaintext or undecryptable envelopes immediately. `gracefulReset()` / `nuclearReset()` call `clearAttachmentBlobCache()` (aborting in-flight loads, revoking decrypted Blob URLs, and bumping `blobCacheGeneration`), `useInviteStore.getState().clearInvites()`, `resetSearchPendingRetries()`, and `klipyClient.resetSession()` (removing `concord:klipy-customer-id`).
+- **Key wrapping and search backfill bound failures:** `e2eeService.createChannelKeys` validates and wraps each member's public key independently (skipping malformed keys and throwing only if zero recipients succeed when the input map is non-empty). `searchChunk` tracks per-row pending retries in a bounded map (max 1,024 entries) and advances past a row after `MAX_PENDING_SEARCH_WALKS` (3) retry outcomes while E2EE is initialized.
 - Key-epoch enforcement required for DM messages (migration 000041: `dm_key_revocations`)
 - **Recovery-key storage is step-up-gated on overwrite and delete only.** First-time creation (`PUT /mfa/recovery-key`) is token-only, through `INSERT … ON CONFLICT (user_id) DO NOTHING` — this is TOTP enrollment's automatic upload, and there is nothing yet to overwrite. When that insert affects 0 rows, a key already exists: replacing it (the same route) or deleting it (`DELETE /mfa/recovery-key`) requires in-transaction `password` (plus `mfa_code` for an account with an inline-verifiable factor — TOTP or WebAuthn), verified after the lock, matching the recovery reset's own gating. Lock order is `users` (`FOR SHARE`) → `user_recovery_keys`. A credential-less caller who gets 403 `password_required` from the PUT route means the existing key was left in place, unchanged — not that the request failed outright. **A credential-less retry of the first-ever store is idempotent.** When the insert affects 0 rows and no credentials were sent, the handler reads the stored row `FOR SHARE` and compares it column-by-column, in constant time, against the submitted material (`recoveryKeyMaterial.sameAs`, `subtle.ConstantTimeCompare` per column); a byte-identical match answers 200 with nothing written and the attempt budget untouched, so a client that lost its first-store response can retry with the same bytes without hitting the step-up path or being told a key it never saw was "kept". Any mismatch, or a row that has since vanished, falls through to the ordinary step-up-gated overwrite.
 
@@ -143,12 +145,37 @@ row that falls back to the current key is an unlabelled one (0 or absent).
   epoch-1 error. An epoch-1 `NOT_MEMBER` is final before the current key is
   tried: a key still in the cache must not open a row the server has just
   refused.
+- Versioned key fetches go through `versionedKeyFetchBudget.ts` and
+  `e2eeService.getChannelKeyByVersion`. Requests for an epoch above
+  `knownEpoch + EPOCH_CEILING_MARGIN` (where `knownEpoch >= 1` and
+  `EPOCH_CEILING_MARGIN = 5`) are rejected immediately with
+  `E2EEKeyUnavailableError('NO_KEY_YET', false)` without touching the network,
+  budget, or `keyMissBackoff`. Uncached versioned fetches (both on cold
+  channels where `knownEpoch === 0` and on warm channels within the ceiling)
+  are bounded by per-channel (`6 / 60s`) and global (`20 / 60s`) sliding-window
+  budgets.
+- 429 lockouts are scoped per channel and split between key GET and `/rewrap`
+  POST (clamped finite `Retry-After`, max 300s, max 256 tracked channels), and
+  are cleared only on `clearKeys()` (never by `invalidateChannelKey`). A 429 on
+  one channel never blocks key fetches for unrelated channels, and 429 errors do
+  not write into `keyMissBackoff`.
 - The versioned fetch backs off a refused epoch exactly as the current-key path
   does (`keyMissBackoff`, keyed `<channel>:v<version>`, cleared by
-  `invalidateChannelKey`). Without it, every re-decrypt of a row labelled with an
-  epoch the caller never held re-fetches, and one 429 sets the shared
-  `rateLimitedUntil` and fails every other channel's key fetches. Labels are
-  sender-chosen, so expired entries are swept whenever a new one is recorded.
+  `invalidateChannelKey`, capped at 256 entries with FIFO eviction after
+  expiry sweeps). Labels are sender-chosen, so expired entries are swept
+  whenever a new one is recorded.
+- Caller surfaces enforce thin caps alongside the service choke point: history
+  pages (`useMessageFetch.ts`) cap versioned pre-fetches at 5 per page, skip
+  per-row re-fetch of failed/skipped `key_version > 1`, and cap pending-key
+  interval polls at 12 probing only pending epochs (at most 2 per tick); pinned
+  panels (`pinnedMessageUtils.tsx`) cap distinct versions at 5 and do not
+  re-fetch failed `kv > 1` per pin; attachment preloads
+  (`AttachmentDisplay.tsx`, `OverflowMarkdownAttachment.tsx`) fail terminally
+  with `AttachmentKeyEpochError` / `'preview-unavailable'` when
+  `X-File-Key-Version` exceeds the warm-channel ceiling; DM previews
+  (`ConversationList.tsx`) and live message/reply decrypts
+  (`useWebSocketMessages.ts`) reject above-ceiling epochs fail-closed before
+  calling `decryptForChannelWithVersion`.
 - Server side, a `?version` miss for any epoch other than the newest issued
   one answers `pending: false` and does not enroll or page holders. The pending
   queue is served only at the issued epoch, so no other can ever arrive. The
@@ -157,6 +184,14 @@ row that falls back to the current key is an unlabelled one (0 or absent).
   hand a failed epoch-1 row to `decryptForChannelWithVersion`, so that fallback
   still applies, and must assert its operation guard first so a fence is not
   retried as a miss.
+- Staged registration E2EE keys (written before email confirmation mints a
+  refresh credential) must go through `auth:stageRegistrationE2EEKeys` (IPC
+  contract v47), which binds the stage in `tokenManager` to a main-issued
+  `randomUUID()` registration nonce. `storeRefreshToken` adopts staged keys
+  only on matching `credentialGeneration` and constant-time nonce equality
+  (`crypto.timingSafeEqual`), and always clears the stage on publish,
+  `clearTokens`, and `restoreRefreshToken`. Un-nonced `auth:storeE2EEKeys`
+  returns `false` so older SPAs degrade safely to session-only keys.
 - Any surface that shows ciphertext needs the epoch next to it. The DM
   conversation-list preview carries `last_message.key_version` for this reason;
   without it the preview can only guess the current key. A notify
@@ -228,6 +263,28 @@ servicing (`e2eeService.processPendingKeyRequests`) leaves the request pending.
 That recipient gets the key later through a pending key request. Fetch each
 recipient id once, so a key and its version always come from one response.
 
+Pending-key servicing also checks the recipient first
+(`services/e2ee/pendingKeyMembership.ts`). It wraps only for a user in the
+channel's server member list or in the DM's participants, and it always fetches
+that list, once per sweep: the stores map a channel to its server, but their
+member lists can be stale, so never take a positive answer from them. A user
+outside the conversation is refused before any key fetch and starts no retry
+timer. All waiting recipients of one conversation and one requested version go in ONE
+upload (`processPendingKeyGroup`), but each recipient passes the member check on
+their own, and one who fails is left out while the rest are served. If the
+key changes between two wraps, the group's upload is dropped and retried. Every
+upload names the epoch of the key it wraps, read together with that key, also when
+the request names none (a DM's never does). The server stores an upload without a
+version under the newest epoch, so a stale key would be stored as the newest one.
+A channel guard taken before any list is read is asserted before every send,
+so a key change in between, such as a removal, sends nothing and retries.
+A 403 or 404 counts as outside (for the channel lookup, the DM lookup is
+tried next). A 429 ends the sweep, sends the recipients already checked, and retries later.
+A 429 on the upload itself sends nothing more. Any other failure serves
+nobody who depends on that lookup and uses the normal retry. The list covers the
+whole server, not who can view a private channel. The control plane supplies it,
+so this check does not replace verified recipient keys.
+
 ### Epoch resolution fails closed on a read error
 
 `channels.resolveTargetKeyVersionDM` is the only place a DM distribution epoch is
@@ -266,9 +323,12 @@ also stay BEFORE the body parse, so a refused request never pays for a read it
 was never going to use, and it carries a 250 ms admission bound: `IsRateLimited`
 fails open on a Redis error, so without one a stalled Redis costs the ceiling AND
 holds the request for the full server timeout. It is sized
-to legitimate peer-fulfillment fan-out — `appendDMPendingRequests` shows every
-holder every non-self pending row, so an N-participant conversation emits up to
-(N/2)² POSTs per sweep — and bounds the multi-account aggregate only; the route's
+to legitimate peer-fulfillment fan-out: the pending-keys reader shows every
+holder every non-self pending row, and each holder sends one POST per sweep for
+each requested version, so an N-participant conversation waiting for one version
+emits at most N-1 POSTs per sweep (24 for a full group of 25). Rotation claims
+share the bucket, so the rotation coordinator spreads them over 200 ms per
+participant (`useWebSocket.ts`). It bounds the multi-account aggregate only; the route's
 own 10/min per-user limit is what bounds a single actor.
 
 ### DM rotation is one atomic successor claim
@@ -282,7 +342,8 @@ channel coordinator (`performKeyRotation` in `useWebSocket.ts`) resolves members
 through a server, so it cannot rotate a DM.
 
 **Server contract.** `POST /dm/conversations/{id}/rotate-key` REQUIRES the
-successor batch — `wrapped_keys` for EVERY participant plus `key_version` and
+successor batch — `wrapped_keys` for every participant that has a public key
+("keyed" below), plus `key_version` and
 `wrapped_key_versions` (`key_fingerprint` is accepted and, as on the unified
 route, ignored for DM contexts) — and commits the wraps and the revocation in
 ONE transaction (`rotateDMKeyTx`, `internal/channels/dm_rotation.go`). A
@@ -293,8 +354,8 @@ alone; the unified `/e2ee/keys` route is gated on HOLDING the current epoch,
 not on role, so a current-epoch holder can establish a successor there directly
 without a `key_revocation` cue — the documented self-heal path
 (`performDMKeyRotation`), which the completeness fence forces to cover every
-participant, so it is a benign re-key everyone receives, never a lockout
-(accepted in security review). Its per-conversation budget (10 per 24 h) is READ
+keyed participant, so it is a benign re-key every key holder receives, never a lockout
+(accepted in security review). Its per-conversation budget (25 per 24 h) is READ
 before the transaction and SPENT only by a committed rotation, because every
 participant shares it and the route refuses several request shapes: if
 refusals spent it, one member (or one old client still posting bodyless)
@@ -307,8 +368,10 @@ both routes, under the conversation row lock (`distributeDMKeysTx`,
 with `current_version`, so the claimant can claim the real successor instead
 of guessing), and — on a rotation, i.e. when a previous epoch exists — the
 claimant must HOLD that epoch (403) and the batch must cover every
-`dm_participants` row (400 with `missing`). A batch that names every
-participant but whose `wrapped_key_versions` no longer match a recipient's
+`dm_participants` row whose user has a `public_keys` row (400 with `missing`).
+A keyless participant may be omitted; their first fetch after enrolling queues
+them for the successor. A batch that names every
+keyed participant but whose `wrapped_key_versions` no longer match a recipient's
 identity key is REFUSED as a whole (409 with `stale_recipients`), not
 committed with that recipient skipped: skipped, they would be stranded at the
 revoked epoch with no way to claim out. AT the current epoch the batch is a
@@ -331,27 +394,32 @@ strand a peer by wrapping garbage bytes the server cannot verify — the same
 limit that lets any holder rotate garbage — so this closes the trivial self-only
 primitive, not that tail.
 
-**The ledger row is written by the successor claim, never ahead of it.** A
+**The ledger row is written by the successor claim, except on a departure.** A
 committed successor claim inserts `dm_key_revocations (previous → new)` in the
 same transaction as the wraps (`reason` `manual_rotation` from the rotate
-route, `successor_claim` from the unified route). Group-DM member add/remove
-therefore write NO ledger row: they emit `key_revocation` — the event
-clients act on, `reason` `member_added` / `member_removed` / `member_left` — as
-a CUE, and the coordinator's claim records the revocation together with the
-successor. Until that claim lands the old epoch stays readable and sendable;
-never revoke an epoch ahead of its successor. There is no `key_rotation` event
+route, `successor_claim` from the unified route). A group-DM member add therefore
+writes NO ledger row: it emits `key_revocation` — the event clients act on,
+`reason` `member_added` — as a CUE, and the coordinator's claim records the
+revocation together with the successor. Until that claim lands the old epoch
+stays readable and sendable. **A departure is the exception:** a removal, a
+leave or a block records the revocation in its own transaction, ahead of the
+successor, so a send at the old epoch is refused from that commit on. There is no `key_rotation` event
 and no `dm.RotateKey` handler. Two reads follow from this: a **versioned**
 fetch of a wrap the caller holds is served even when that epoch is revoked
 (history stays readable — only a current-key fetch answers `REVOKED_EPOCH`),
-and `appendDMPendingRequests` serves a pending row to CURRENT-epoch holders
-only, so a stale holder cannot fulfil it with a revoked key. The
+and the pending-keys reader serves a DM pending row to CURRENT-epoch holders
+only, so a stale holder cannot fulfil it with a revoked key, and only while its
+requester is still a participant. The
 `REVOKED_EPOCH` refusal carries `successor_epoch`, the ledger's replacement
 for the epoch the caller holds — disclosing nothing the caller and every
 participant's `key_revocation` push did not already have.
 
 **Client contract.** The context-menu action calls `e2eeService.rotateDMKey`,
-which fetches every participant's public key, wraps a fresh key for all of
-them, and posts the batch; any participant it cannot wrap for — or whose
+which fetches every participant's public key, wraps a fresh key for every keyed
+one, and posts the batch. Only a participant the server CONFIRMS is keyless
+(`absent`: a 404, or a 200 without `public_key`) is omitted. A failed lookup is
+not proof of keylessness, so it refuses the rotation, as does a conversation
+with no keyed participant. Any keyed participant it cannot wrap for — or whose
 `/public-key` response carries no version, because a rotation must name
 every `wrapped_key_versions` entry and skipping one participant would make a
 partial successor claim — is a `DMRotationError` shown
@@ -514,7 +582,7 @@ cannot settle challenge B.
 - Use WebCrypto API (frontend) or Go `crypto/*` standard library (backend)
 - `e2eeService` is the canonical client-side encryption/decryption service
 - Encryption is structural — all channel and DM content flows through `e2eeService` unconditionally; fail closed with blank/error state if the service is not initialized (the startup-race guard), never render ciphertext.
-- Every ciphertext write — sends, queued sends, edits and attachment uploads — MUST take the key and its `key_version` from ONE call: `encryptForChannelWithVersion` for message content, `getChannelKeyMaterial` for an attachment key. Never pair an encrypt with a separate `getCurrentKeyVersion` read. The cache can change between the two, and a malformed-response refetch (a bad wrap or a bad served epoch) holds its slot at `keyVersion: 0`, so the stamped epoch can differ from the one that encrypted: a 0 closes the socket with 4400, and a different positive epoch sends readers after the wrong key. The current-key fetch never substitutes a default either: `validateServedEpoch` rejects a served `key_version` that is not a positive safe integer as `MALFORMED_PAYLOAD`, on the same refetch-once budget as a malformed wrap, instead of replacing it with 1. An attachment reads its pair per file, after the metadata strip, never once for a whole batch. The read is not adjacent to the seal: the chunked path opens an upload session between them and re-seals the whole file on a 410 restart, and the legacy AES-GCM pass is itself asynchronous. So each path takes `createChannelOperationGuard` before the read and asserts it after sealing — the legacy path after `encryptFile`, the chunked path after every part and before its PUT, through the required `UploadSessionCallbacks.assertKeyCurrent` — and a `key_revocation` processed in that window stops the file instead of sending it. The guard trips on ANY invalidation of that channel's key, not only a revocation: voice self-healing recovery also calls `invalidateChannelKey`, so an upload into the active voice channel or DM call errors and must be re-sent. That is fail-closed by design; the upload path does not retry. The server rejects a missing or zero epoch on every write. Message sends and edits also reject a revoked epoch; attachment uploads check only that the epoch was issued (`validateAttestedEpoch`, `internal/media/upload_session.go`), deliberately, so an upload racing a rotation is not failed; that client fence is therefore the only thing that stops a part sealed after the revocation was processed. For edits, on the first `409 epoch_revoked` response, invalidate that channel key and retry exactly once; all other failures stop without retry.
+- Every ciphertext write — sends, queued sends, edits and attachment uploads — MUST take the key and its `key_version` from ONE call: `encryptForChannelWithVersion` for message content, `getChannelKeyMaterial` for an attachment key. Never pair an encrypt with a separate `getCurrentKeyVersion` read. The cache can change between the two, and a malformed-response refetch (a bad wrap or a bad served epoch) holds its slot at `keyVersion: 0`, so the stamped epoch can differ from the one that encrypted: a 0 closes the socket with 4400, and a different positive epoch sends readers after the wrong key. The current-key fetch never substitutes a default either: `validateServedEpoch` rejects a served `key_version` that is not a positive safe integer as `MALFORMED_PAYLOAD`, on the same refetch-once budget as a malformed wrap, instead of replacing it with 1. An attachment reads its pair per file, after the metadata strip, never once for a whole batch. The read is not adjacent to the seal: the chunked path opens an upload session between them and re-seals the whole file on a 410 restart, and the legacy AES-GCM pass is itself asynchronous. So each path takes `createChannelOperationGuard` before the read and asserts it after sealing — the legacy path after `encryptFile`, the chunked path after every part and before its PUT, through the required `UploadSessionCallbacks.assertKeyCurrent` — and a `key_revocation` processed in that window stops the file instead of sending it. The guard trips on ANY invalidation of that channel's key, not only a revocation; peer-triggered voice decrypt recovery re-derives only that sender's decrypt key under exponential backoff and does not call `invalidateChannelKey`, so one peer's bad frames do not cancel uploads into the channel or DM. The server rejects a missing or zero epoch on every write. Message sends and edits also reject a revoked epoch; attachment uploads check only that the epoch was issued (`validateAttestedEpoch`, `internal/media/upload_session.go`), deliberately, so an upload racing a rotation is not failed; that client fence is therefore the only thing that stops a part sealed after the revocation was processed. For edits, on the first `409 epoch_revoked` response, invalidate that channel key and retry exactly once; all other failures stop without retry.
 - Current-key and versioned-key work is bound to both the E2EE session generation and the channel-key generation. `clearKeys()` and `invalidateChannelKey()` MUST invalidate pending fetch, unwrap, and decrypt continuations so late work cannot repopulate a cleared cache or apply content under stale credentials. Same-session content resets use `fencePendingOperations()` to reject prior continuations without discarding valid keys. Ordinary `invalidateChannelKey()` mismatches are retryable rotations; authoritative access loss MUST call `revokeChannelAccess()` before purging decrypted state so pre-revocation work fails terminally and never enters a history-refetch path.
 - A rotation coordinator captures `createChannelRotationGuard()` when it receives the event, before jitter. That guard intentionally survives ordinary `invalidateChannelKey()` calls (including its own `key_delivered` event between batches), but still rejects a changed E2EE session or terminal channel-access revocation. Do not delay guard capture until the timer fires or use the ordinary channel-operation guard for rotation batches.
 - Auth-flow cleanup after initialization MUST use the `E2EEInitializationReceipt` **returned by `initialize()` itself** with `clearKeysIfInitializationCurrent()`, never unconditional `clearKeys()`. **The receipt is invocation-owned:** `initialize()` returns `Promise<E2EEInitializationReceipt | null>` — the receipt is constructed at `finalizeKeys`' synchronous commit point from THAT call's local `sessionKeys` + `attempt`, so a caller always receives provenance for exactly the keys it committed, never a successor's ambient state. A guard-declined commit returns `null` (never a false commit, never a resident successor's receipt); teardown/supersession still throw `E2EEInitTeardownError`. Do NOT reintroduce a post-hoc `captureInitializationReceipt()` that reads mutable singleton state after the await — that lets a stale auth flow capture, persist or clear its successor's keys. Cleanup is admitted only while the exact `sessionKeys` object identity, its committed `sessionKeysInitAttempt`, and the latest-started `initAttemptSequence` all match the receipt attempt. The identity checks protect a newer committed keyset; the latest-attempt check protects a newer initializer that has started but not yet committed.
@@ -653,37 +721,16 @@ pipeline once (automatic media-session rebuild; `sessionStorage['concord.e2eeLeg
 manual override `localStorage['concord.forceLegacyE2EE']`). Decoded ciphertext is never an
 acceptable output: silence beats noise.
 
-**The PiP window decrypts its own consumers:** a PiP `BrowserWindow` is a separate
-renderer context, so it shares none of the main window's transforms. `PipVoiceClient` therefore owns
-a decrypt-only E2EE Worker (never sent `init` — a PiP has no producers) and attaches its own
-transform through mediasoup-client's `ConsumerOptions.onRtpReceiver`, the receive-side mirror of the
-`onRtpSender` rule above. It never touches `e2eeService`, IndexedDB, or CSK unwrap: it requests the
-single derived frame key over the PiP→Main `BroadcastChannel` proxy (`get-frame-key` →
-`voiceService.deriveFrameKeyForPip`), and because `CryptoKey` is structured-cloneable the key
-crosses as a handle rather than raw bytes. **That is not a confidentiality boundary:** frame keys
-are EXTRACTABLE by construction — `deriveFrameKey`/`ratchetKey` export raw bytes to derive the next
-epoch — so any same-origin listener on the `concord-pip` channel could export one. It is the same
-trust boundary the main window's `worker.postMessage` already relies on, widened from
-point-to-point to a named channel; same-origin script execution is out-of-model, since it can read
-the CSK directly. Do not describe this transport as non-extractable. The request carries an
-explicit `(keyVersion, keyId)` on a typed Worker miss, which may request only the current
-authoritative pair. An omitted initial request receives current material. Every refusal is
-fail-closed and the stream is not played — no transform constructor, `onRtpReceiver` never invoked,
-attachment threw, or the bypass probe confirmed after one re-attach. The PiP supports the
-`RTCRtpScriptTransform` path only, so it refuses whenever the shared resolver returns anything else.
-It sees the manual `localStorage['concord.forceLegacyE2EE']` override (localStorage is shared
-per-origin across `BrowserWindow`s) and refuses up front; it cannot see the automatic
-`sessionStorage['concord.e2eeLegacyFallback']` fallback, which is per-window, so there its own
-bypass probe reaches the same fail-closed outcome a few seconds later. Either way the PiP plays
-nothing rather than ciphertext.
+**A call pop-out holds no key** (ADR-0053). It is a display-only child document of the call's own
+renderer, so the process that already decrypts the video also draws it. Consumers, receivers and
+decrypt transforms stay in the main document, attached at receiver creation as above. No key, ICE
+credential or session token leaves that document. Do not add a key request, a decrypt Worker or a
+transport for a pop-out: that adds a second key path for video the main document already holds. The
+fail-closed rules above do not change, and a stream they refuse reaches no pop-out either.
 
-The main window sends each committed media CSK-version advance to the PiP over its authorized
-signaling session, even when no new frame or key request arrives. The decrypt-only PiP Worker
-retires prior-version keys after the fixed ten-second overlap; it applies each new authoritative
-version and derived decrypt key in one message. PiP drops an older in-flight key response after a
-newer version notification. Initial, authority-originated PiP provisioning may retry a CSK-rebase
-race at 500/1000/2000 ms delays (four total attempts); a Worker frame-miss request stays one RPC
-with no PiP-side retry. Neither path may resume a consumer without an attached decrypt transform.
+**Consumer identity binding:** `consumeProducerImpl`, `creationAttachConsumeOption`, and `finishConsumerSetup` require a non-empty `result.producerUserId` that matches any announced `senderUserId`. Mismatched or missing identities fail closed (`close-consumer` is emitted, no decrypt transform is attached, and no participant stream is routed to the store). That single validated identity drives both decrypt key selection and UI attribution.
+
+**Recovery and legacy budget parity:** Both the `RTCRtpScriptTransform` Worker (`e2eeWorker.ts`) and the legacy `createEncodedStreams` pipeline (`voiceE2eeTransforms.ts`) enforce the same typed-miss request budgets (`8 / 15s` per sender, `64 / 15s` session-global, `350 ms` per-key backoff, `512` key LRU, `2048` tracked senders) and share `DecryptRecoveryBackoff` (exponential `5s`–`60s` per-sender cooldown, `4 / 5 min` per-sender and `16 / 5 min` global attempt caps, reset only after `>= 100` consecutive healthy frames over `>= 60s`). Peer-triggered decrypt recovery re-derives only that sender's decrypt key and never calls `invalidateChannelKey`.
 
 **Key schedule:** `deriveFrameKey`, `ratchetKey`, the
 `senderId:keyVersion:keyId` decrypt-key map, and server-gated
@@ -693,7 +740,7 @@ sender, and 64 steps globally in each 15-second window. An exact missing-key ret
 350 ms. Authority-installed keys bypass this frame-triggered request/work limiter; no candidate is
 committed until full tag verification succeeds. An active decrypt key has no wall-clock cutoff;
 a newer epoch or CSK version retires the old key after a ten-second overlap. Frame-triggered
-Worker, legacy, and PiP provisioning share a main-thread gate: a frame stamp may request only the
+Worker and legacy provisioning share a main-thread gate: a frame stamp may request only the
 current authoritative version and epoch, with one in-flight request per sender/key tuple and
 sender/global request and ratchet-work budgets per 15-second window.
 Local epoch catch-up prepares decrypt ratchets before publishing the new encrypt epoch. A sender
