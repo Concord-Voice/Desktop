@@ -8,11 +8,12 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 
-import type { SSOSignInErrorCode, SSOSignInResult } from '../../shared/sso';
+import type { PendingSSOAgeAssurance, SSOSignInErrorCode, SSOSignInResult } from '../../shared/sso';
 import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 
 /**
- * Main-only response shape. Refresh credentials are removed by the IPC handler.
+ * Main-only response shape. Refresh credentials and pending age assurance are
+ * removed by the IPC handler before returning to the renderer.
  *
  * The `mfa_challenge` variant OMITS `credentialOwner` here: the flow orchestrator
  * (`mapSessionResponse`) parses the /session body before an owner exists — the SSO
@@ -25,9 +26,15 @@ export type MainSSOSignInResult =
       accessToken: string;
       refreshToken: string;
       sessionId: string;
+      ageAssurance?: PendingSSOAgeAssurance;
     }
-  | Omit<Extract<SSOSignInResult, { kind: 'mfa_challenge' }>, 'credentialOwner'>
-  | Exclude<SSOSignInResult, { kind: 'tokens' | 'mfa_challenge' }>;
+  | (Omit<Extract<SSOSignInResult, { kind: 'mfa_challenge' }>, 'credentialOwner'> & {
+      ageAssurance?: PendingSSOAgeAssurance;
+    })
+  | (Exclude<SSOSignInResult, { kind: 'tokens' | 'mfa_challenge' | 'error' }> & {
+      ageAssurance?: PendingSSOAgeAssurance;
+    })
+  | Extract<SSOSignInResult, { kind: 'error' }>;
 
 /**
  * Constant-time string equality via Node crypto.timingSafeEqual.

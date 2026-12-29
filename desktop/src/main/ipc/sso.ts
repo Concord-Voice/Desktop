@@ -109,6 +109,7 @@ import type { MainSSOSignInResult } from '../oauth/ssoFlowShared';
 import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 import type { CredentialOwner } from '../ipcContract';
 import type {
+  PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompleteRegistrationPayload,
@@ -200,6 +201,15 @@ interface PendingSSOMFA {
   mfaChallengeToken: string;
   /** The connection document the sign-in ran for; stale once its generation moves. */
   owner: OwnerBinding;
+}
+
+// Desktop#50: derived, single-use SSO age assurance held in main until the
+// renderer has an admitted session, unlocked E2EE key, and user id.
+interface PendingAgeAssuranceEntry {
+  apiBase: string;
+  credentialOwner: CredentialOwner;
+  owner: OwnerBinding;
+  assurance: PendingSSOAgeAssurance;
 }
 
 /** One Apple/Google sign-in, captured in the admission tick. */
@@ -579,6 +589,7 @@ function ownerNow(sender: ConnectionSender): OwnerBinding {
 export function registerSSOIPC(): void {
   const pendingCompletion = new Map<ConnectionId, PendingSSOCompletion>();
   const pendingMFA = new Map<ConnectionId, PendingSSOMFA>();
+  const pendingAgeAssurance = new Map<ConnectionId, PendingAgeAssuranceEntry>();
   // A newer sign-in on the same connection supersedes an older one still in flight.
   const signInGeneration = new Map<ConnectionId, number>();
   // The connection that started the provider flow now in flight (one per provider
@@ -594,6 +605,11 @@ export function registerSSOIPC(): void {
   const discardPendingMFA = (id: ConnectionId, mfa: PendingSSOMFA): void => {
     if (pendingMFA.get(id) === mfa) pendingMFA.delete(id);
   };
+  const discardPendingAgeAssurance = (id: ConnectionId, credentialOwner: CredentialOwner): void => {
+    if (pendingAgeAssurance.get(id)?.credentialOwner === credentialOwner) {
+      pendingAgeAssurance.delete(id);
+    }
+  };
 
   // Any advance (new document, renderer gone, credential event, disposal) makes every
   // owner binding of that connection stale, so the fences below already refuse what
@@ -601,6 +617,7 @@ export function registerSSOIPC(): void {
   onGenerationAdvanced((id, _from, _to, reason) => {
     pendingCompletion.delete(id);
     pendingMFA.delete(id);
+    pendingAgeAssurance.delete(id);
     if (reason === 'disposed') signInGeneration.delete(id);
     // After ANY advance the owner's flow can never finish usefully (its finish is fenced
     // by isLive), so end it and release the provider now rather than at its 5-minute
@@ -654,6 +671,14 @@ export function registerSSOIPC(): void {
         return { kind: 'error', code: 'sso_cancelled' };
       }
       pendingCompletion.delete(id);
+      if (result.ageAssurance) {
+        pendingAgeAssurance.set(id, {
+          apiBase,
+          credentialOwner: storedOwner,
+          owner: ctx.owner,
+          assurance: result.ageAssurance,
+        });
+      }
       return {
         kind: 'tokens',
         accessToken: result.accessToken,
@@ -671,7 +696,16 @@ export function registerSSOIPC(): void {
         ssoToken: result.ssoToken,
         owner: ctx.owner,
       });
-      return result;
+      if (result.ageAssurance) {
+        pendingAgeAssurance.set(id, {
+          apiBase,
+          credentialOwner,
+          owner: ctx.owner,
+          assurance: result.ageAssurance,
+        });
+      }
+      const { ageAssurance: _stripped, ...rendererResult } = result;
+      return rendererResult;
     }
 
     if (result.kind === 'mfa_challenge') {
@@ -688,7 +722,16 @@ export function registerSSOIPC(): void {
         mfaChallengeToken: result.mfaChallengeToken,
         owner: ctx.owner,
       });
-      return { ...result, credentialOwner };
+      if (result.ageAssurance) {
+        pendingAgeAssurance.set(id, {
+          apiBase,
+          credentialOwner,
+          owner: ctx.owner,
+          assurance: result.ageAssurance,
+        });
+      }
+      const { ageAssurance: _stripped, ...rendererResult } = result;
+      return { ...rendererResult, credentialOwner };
     }
 
     // Terminal error (the only remaining kind): revoke the cookie-bound session
@@ -696,7 +739,10 @@ export function registerSSOIPC(): void {
     // the pre-credential key staging path. A connection that moved on during the
     // revoke keeps its reservation; sso:abandonReservation releases an orphan.
     await revokeCookieBoundSession(ctx.fetch, apiBase, cookieBoundSessionId);
-    if (isLive(ctx)) custody.clearTokensIfOwner(credentialOwner);
+    if (isLive(ctx)) {
+      discardPendingAgeAssurance(id, credentialOwner);
+      custody.clearTokensIfOwner(credentialOwner);
+    }
     return result;
   };
 
@@ -765,6 +811,7 @@ export function registerSSOIPC(): void {
     ) {
       await revokeRefusedSessions(fetchFn, completion.apiBase, cookieBoundSessionId, body);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       if (isOwnerCurrent(completion.owner)) {
         custody.clearTokensIfOwner(completion.credentialOwner);
       }
@@ -777,6 +824,7 @@ export function registerSSOIPC(): void {
       pendingCompletion.get(id) !== completion
     ) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     pendingMFA.set(id, {
@@ -801,6 +849,7 @@ export function registerSSOIPC(): void {
     const fetchFn = sessionFetchFor(sender.service);
     if (!custody.credentialOwnerIsCurrent(completion.credentialOwner)) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -827,6 +876,7 @@ export function registerSSOIPC(): void {
     const body = await responseJson(response, signal);
     if (await revokeIfSuperseded(completion.owner, fetchFn, completion.apiBase, response, body)) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     if (!response.ok) {
@@ -849,6 +899,7 @@ export function registerSSOIPC(): void {
       // A token pair that fails strict parsing is still a live session.
       await revokeRefusedSessions(fetchFn, completion.apiBase, cookieBoundSessionId, body);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       if (isOwnerCurrent(completion.owner)) custody.clearTokensIfOwner(completion.credentialOwner);
       return { kind: 'error', status: 502, code: 'sso_session_rejected' };
     }
@@ -867,6 +918,7 @@ export function registerSSOIPC(): void {
       await revokeCookieBoundSession(fetchFn, completion.apiBase, cookieBoundSessionId);
       await revokeExplicitSession(completion.apiBase, tokens);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -893,6 +945,7 @@ export function registerSSOIPC(): void {
     const fetchFn = sessionFetchFor(sender.service);
     if (!custody.credentialOwnerIsCurrent(mfa.credentialOwner)) {
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -929,6 +982,7 @@ export function registerSSOIPC(): void {
     const body = await responseJson(response, signal);
     if (await revokeIfSuperseded(mfa.owner, fetchFn, mfa.apiBase, response, body)) {
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     if (!response.ok) {
@@ -947,6 +1001,7 @@ export function registerSSOIPC(): void {
       // A token pair that fails strict parsing is still a live session.
       await revokeRefusedSessions(fetchFn, mfa.apiBase, cookieBoundSessionId, body);
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       if (isOwnerCurrent(mfa.owner)) custody.clearTokensIfOwner(mfa.credentialOwner);
       return { kind: 'error', status: 502, code: 'sso_session_rejected' };
     }
@@ -965,6 +1020,7 @@ export function registerSSOIPC(): void {
       await revokeCookieBoundSession(fetchFn, mfa.apiBase, cookieBoundSessionId);
       await revokeExplicitSession(mfa.apiBase, tokens);
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -1024,6 +1080,7 @@ export function registerSSOIPC(): void {
     signInGeneration.set(id, ctx.signIn);
     pendingCompletion.delete(id);
     pendingMFA.delete(id);
+    pendingAgeAssurance.delete(id);
     flowOwner[provider] = id;
     let cookieBoundSessionId: string | null = null;
     let result: MainSSOSignInResult;
@@ -1273,6 +1330,7 @@ export function registerSSOIPC(): void {
       if (released) {
         pendingCompletion.delete(sender.ref.connectionId);
         pendingMFA.delete(sender.ref.connectionId);
+        pendingAgeAssurance.delete(sender.ref.connectionId);
       }
       return released;
     },
@@ -1282,6 +1340,41 @@ export function registerSSOIPC(): void {
         return false;
       },
     }
+  );
+
+  // Desktop#50: single-use, zero-argument handoff of main-derived SSO age
+  // assurance. Synchronous (no await) so admission, pre-completion fencing,
+  // deletion, and field-copy execute atomically.
+  registerIpc(
+    'sso:consumePendingAgeAssurance',
+    'connection-bound',
+    (sender, event): Promise<PendingSSOAgeAssurance | null> => {
+      const id = sender.ref.connectionId;
+      const entry = pendingAgeAssurance.get(id);
+      if (!entry) return Promise.resolve(null);
+      // Pre-completion fence: do not consume while registration, link, or MFA
+      // for this connection is still in flight.
+      if (pendingCompletion.has(id) || pendingMFA.has(id)) return Promise.resolve(null);
+      pendingAgeAssurance.delete(id);
+      if (
+        requireOwner(event, entry.owner) === null ||
+        !sender.custody.credentialOwnerIsCurrent(entry.credentialOwner) ||
+        entry.apiBase !== sender.service.origin
+      ) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve({
+        provider: entry.assurance.provider,
+        validAge: entry.assurance.validAge,
+        nsfwAuth: entry.assurance.nsfwAuth,
+        assuredDate: entry.assurance.assuredDate,
+        subHash: entry.assurance.subHash,
+        ...(entry.assurance.parentalSupervision !== undefined
+          ? { parentalSupervision: entry.assurance.parentalSupervision }
+          : {}),
+      });
+    },
+    { refusal: rejectUntrusted('sso:consumePendingAgeAssurance') }
   );
 
   registerIpc(

@@ -276,6 +276,8 @@ function AuthenticatedLayout() {
   // layout re-renders the moment e2eeService.initialize flips `ready=true`,
   // letting us fall through to <Outlet /> on the next render.
   const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
+  const e2eeReady = useE2EEStore((s) => s.ready);
+  const lastAssuranceAuthGenRef = useRef<number | null>(null);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const isInVoice =
@@ -342,6 +344,37 @@ function AuthenticatedLayout() {
     usePrivacyStore.getState().fetchPrivacy();
     void useAgeStatusStore.getState().fetchAgeStatus();
   }, [accessToken]);
+
+  // Desktop#50: consume any pending SSO age assurance once per authGeneration
+  // after E2EE is unlocked and user.id has loaded (closes the async user-fetch race).
+  useEffect(() => {
+    if (
+      !accessToken ||
+      !emailVerified ||
+      mfaSetupRequired ||
+      signupMfaPromptPending ||
+      !e2eeReady ||
+      needsSSOUnlock ||
+      !user?.id
+    ) {
+      return;
+    }
+    if (lastAssuranceAuthGenRef.current === authGeneration) return;
+    lastAssuranceAuthGenRef.current = authGeneration;
+    if (typeof globalThis.electron?.sso?.consumePendingAgeAssurance !== 'function') return;
+    void import('./services/system/ageClaim/ssoAgeAssuranceService').then(
+      ({ submitPendingSSOAgeAssurance }) => submitPendingSSOAgeAssurance()
+    );
+  }, [
+    accessToken,
+    emailVerified,
+    mfaSetupRequired,
+    signupMfaPromptPending,
+    e2eeReady,
+    needsSSOUnlock,
+    user?.id,
+    authGeneration,
+  ]);
 
   const activeVoiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceIsDMCall = useVoiceStore((s) => s.isDMCall);

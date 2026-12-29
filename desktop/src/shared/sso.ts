@@ -9,6 +9,29 @@
 import type { CredentialOwner } from '../main/ipcContract';
 import type { PhoneMfaOffer } from './phoneMfaOffer';
 
+export type AgeAssuranceProvider = 'apple' | 'google';
+
+/**
+ * Derived, renderer-safe SSO age assurance (Desktop#50). Contains zero raw
+ * provider tokens, zero numeric age bounds, and zero raw OIDC `sub`.
+ */
+export interface PendingSSOAgeAssurance {
+  readonly provider: AgeAssuranceProvider;
+  readonly validAge: boolean;
+  readonly nsfwAuth: boolean;
+  readonly assuredDate: string; // UTC YYYY-MM-DD
+  readonly subHash: string; // 64 lowercase hex SHA-256
+  readonly parentalSupervision?: boolean;
+}
+
+/** Optional metadata attached to PUT /api/v1/age/claim for SSO-assured claims (Self-Hosted#61 seam). */
+export interface AgeClaimAssuranceMetadata {
+  readonly provider: AgeAssuranceProvider;
+  readonly assuredDate: string;
+  readonly subHash: string;
+  readonly parentalSupervision?: boolean;
+}
+
 export type SSOSignInErrorCode =
   | 'sso_initiate_failed'
   | 'sso_cancelled'
