@@ -220,6 +220,7 @@ async function forgetConnection(
 
   if (!deps.isOpenerCurrent(opener)) return { status: 'rejected', reason: 'untrusted-sender' };
   if (!confirmed) return { status: 'rejected', reason: 'cancelled' };
+  if (deps.isCreateInFlight(target.origin)) return { status: 'rejected', reason: 'busy' };
 
   // Strict teardown order: dispose view -> clear custody -> revoke approval ->
   // remove connections.json -> clear reachability & active-profile -> remove dir.
@@ -244,7 +245,11 @@ async function forgetConnection(
   const revoked = deps.revokeApproval(target.origin);
   if (!revoked) return { status: 'rejected', reason: 'revoke-failed' };
 
-  await deps.removePersistedConnection(target.serviceId);
+  try {
+    await deps.removePersistedConnection(target.serviceId);
+  } catch {
+    /* Approval is already revoked; finish clearing local state and profile directory. */
+  }
   deps.clearReachability(target.serviceId);
   deps.clearActiveProfileIfOrigin(target.origin);
   deps.removeProfileDir(target.origin);

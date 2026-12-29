@@ -146,4 +146,27 @@ describe('connectionReachability (Desktop#88)', () => {
       },
     });
   });
+
+  it('drops reachability result if approval is revoked while probe is in flight', async () => {
+    let approved = true;
+    const probe = vi.fn(async () => {
+      approved = false;
+      clearReachability(SELF_HOST_ID);
+      return {
+        status: 'ok' as const,
+        apiBase: SELF_HOST_ORIGIN,
+        clientConfig: {},
+        capabilities: {},
+      };
+    });
+    const res = await checkApprovedServiceReachability(SELF_HOST_ID, {
+      probe,
+      isValidatedOrigin: () => approved,
+      resolveApprovedOrigin: () => (approved ? SELF_HOST_ORIGIN : null),
+      now: () => 9_000,
+      random: () => 0.5,
+    });
+    expect(res).toEqual({ status: 'rejected', reason: 'not-approved' });
+    expect(getCachedReachability(SELF_HOST_ID)).toBeNull();
+  });
 });

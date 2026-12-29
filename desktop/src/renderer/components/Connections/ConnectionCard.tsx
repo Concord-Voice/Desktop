@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CONNECTION_PERSISTENCE_LABEL,
   CONNECTION_STATUS_COPY,
@@ -148,6 +148,7 @@ interface SelfHostedCardActionsProps {
   readonly isBusy: boolean;
   readonly editing: boolean;
   readonly mode: 'settings' | 'pre-login';
+  readonly renameButtonRef: React.RefObject<HTMLButtonElement | null>;
   readonly onOpen: (serviceId: string) => void;
   readonly onCheck: (serviceId: string) => void;
   readonly onStartRename: () => void;
@@ -163,6 +164,7 @@ const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
   isBusy,
   editing,
   mode,
+  renameButtonRef,
   onOpen,
   onCheck,
   onStartRename,
@@ -194,6 +196,7 @@ const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
       <button
         type="button"
         className="connection-btn"
+        aria-label={`Check for updates for ${targetDesc}`}
         onClick={() => void globalThis.electron?.checkForUpdates?.()}
       >
         Check for Updates
@@ -201,6 +204,7 @@ const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
     )}
     {!editing && (
       <button
+        ref={renameButtonRef}
         type="button"
         className="connection-btn"
         disabled={isBusy}
@@ -247,6 +251,7 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
 }) => {
   const [editing, setEditing] = useState(false);
   const [draftLabel, setDraftLabel] = useState(entry.label ?? '');
+  const renameButtonRef = useRef<HTMLButtonElement | null>(null);
   const currentUser = useUserStore((s) => s.user);
   const status = deriveConnectionStatus(entry, isChecking);
   const statusInfo = CONNECTION_STATUS_COPY[status];
@@ -255,15 +260,23 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
   const targetDesc = `${title} (${entry.origin})`;
   const showSaasIdentity = entry.kind === 'saas' && isViewingSaasDocument() && currentUser !== null;
 
+  const restoreRenameFocus = () => {
+    setTimeout(() => renameButtonRef.current?.focus(), 0);
+  };
+
   const commitLabel = async () => {
     const trimmed = draftLabel.trim();
     const ok = await onSaveLabel(entry.serviceId, trimmed.length > 0 ? trimmed : null);
-    if (ok) setEditing(false);
+    if (ok) {
+      setEditing(false);
+      restoreRenameFocus();
+    }
   };
 
   const cancelEdit = () => {
     setDraftLabel(entry.label ?? '');
     setEditing(false);
+    restoreRenameFocus();
   };
 
   const handleLabelKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -338,6 +351,7 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
             isBusy={isBusy}
             editing={editing}
             mode={mode}
+            renameButtonRef={renameButtonRef}
             onOpen={onOpen}
             onCheck={onCheck}
             onStartRename={() => {

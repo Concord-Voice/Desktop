@@ -10,7 +10,7 @@ import { dirKeyForApiBase, profilePathsForApiBase } from './selfHostedProfile';
  * safety) and `self-hosted-approvals.json` v2 (fail-closed origin-trust ledger).
  * Local sensitive metadata only — never sent as telemetry.
  */
-export const PROFILE_META_VERSION = 1;
+const PROFILE_META_VERSION = 1;
 export const MAX_PROFILE_LABEL_LENGTH = 64;
 
 const CONTROL_OR_BIDI_RE =

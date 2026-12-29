@@ -236,4 +236,19 @@ describe('connectionCatalogHandlers (Desktop#88)', () => {
     expect(res).toEqual({ status: 'rejected', reason: 'invalid-service' });
     expect(deps.checkReachability).not.toHaveBeenCalled();
   });
+
+  it('re-checks isCreateInFlight after forget confirmation dialog returns', async () => {
+    let createInFlight = false;
+    const deps = makeDeps({
+      isCreateInFlight: vi.fn(() => createInFlight),
+      confirmForget: vi.fn(async () => {
+        createInFlight = true;
+        return true;
+      }),
+    });
+    registerConnectionCatalogHandlers(deps);
+    const res = await registered.get('connection:forget')!(sender, {}, SELF_ID);
+    expect(res).toEqual({ status: 'rejected', reason: 'busy' });
+    expect(deps.revokeApproval).not.toHaveBeenCalled();
+  });
 });

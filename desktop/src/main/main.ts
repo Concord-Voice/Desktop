@@ -2331,10 +2331,11 @@ app.whenReady().then(async () => {
           isValidatedOrigin: isValidatedSelfHostedApiBase,
           resolveApprovedOrigin: (id) => {
             if (id === SAAS_SERVICE_ID) return firstPartyApiOrigin();
+            let matched: string | null = null;
             for (const record of readApprovalsFile()) {
-              if (serviceIdForApiBase(record.origin) === id) return record.origin;
+              if (serviceIdForApiBase(record.origin) === id) matched = record.origin;
             }
-            return null;
+            return matched;
           },
         }),
       getCachedReachability,

@@ -243,7 +243,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract has moved through 49
+4. **W4. IPC surface that each release widens.** The contract has moved through 50
    versions. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.

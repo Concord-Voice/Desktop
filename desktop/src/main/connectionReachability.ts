@@ -8,7 +8,7 @@ import type { SelfHostedProbeResult } from './ipcContract';
 export const SUCCESS_COOLDOWN_MS = 15_000;
 export const FAILURE_BASE_BACKOFF_MS = 15_000;
 export const FAILURE_MAX_BACKOFF_MS = 120_000;
-export const BACKOFF_JITTER_RATIO = 0.2;
+const BACKOFF_JITTER_RATIO = 0.2;
 
 export interface ReachabilityDeps {
   probe(origin: string): Promise<SelfHostedProbeResult>;
@@ -129,10 +129,17 @@ export function checkApprovedServiceReachability(
       }
       const prevFailures = entries.get(serviceId)?.consecutiveFailures ?? 0;
       const next = snapshotFromProbe(probeResult, prevFailures, nowFn(), randFn());
+      // Re-check approval after the async probe so a concurrent forget never gets a zombie cache entry.
+      if (resolveOriginSafely(serviceId, deps) !== origin) {
+        resolve({ status: 'rejected', reason: 'not-approved' });
+        return;
+      }
       entries.set(serviceId, next);
       resolve({ status: 'ok', serviceId, reachability: next.snapshot, cached: false });
     });
-    probeQueueTail = task.catch(() => undefined);
+    probeQueueTail = task.catch(() => {
+      resolve({ status: 'rejected', reason: 'not-approved' });
+    });
   }).finally(() => {
     if (inFlightByService.get(serviceId) === run) {
       inFlightByService.delete(serviceId);
