@@ -10,6 +10,7 @@ import type {
   ConnectionCreateResult,
   ConnectionGenerationPush,
   CredentialOwner,
+  RestoreSessionResult,
   SelfHostedMediaEndpointResult,
   SelfHostedProbeInput,
   SelfHostedProbeResult,
@@ -315,20 +316,7 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('auth:storeRefreshToken', data) as Promise<
       CredentialOwner | { status: 'rejected' }
     >,
-  restoreSession: () =>
-    ipcRenderer.invoke('auth:restoreSession') as Promise<{
-      status: string;
-      accessToken?: string;
-      sessionId?: string;
-      e2eeKeys?: {
-        wrappingKeyBase64: string;
-        preferencesKeyBase64: string;
-        wrappedPrivateKeyBase64: string;
-      } | null;
-      rememberMe?: boolean;
-      credentialOwner?: CredentialOwner;
-      pendingE2EEUnlock?: boolean;
-    }>,
+  restoreSession: () => ipcRenderer.invoke('auth:restoreSession') as Promise<RestoreSessionResult>,
   refreshToken: () =>
     ipcRenderer.invoke('auth:refreshToken') as Promise<{
       status: string;
@@ -1127,20 +1115,7 @@ export interface ElectronAPI {
     /** Main-issued nonce from `stageRegistrationE2EEKeys` for signup key adoption. */
     registrationNonce?: string;
   }) => Promise<CredentialOwner | { status: 'rejected' }>;
-  restoreSession: () => Promise<{
-    status: string;
-    accessToken?: string;
-    sessionId?: string;
-    apiBase?: string;
-    e2eeKeys?: {
-      wrappingKeyBase64: string;
-      preferencesKeyBase64: string;
-      wrappedPrivateKeyBase64: string;
-    } | null;
-    rememberMe?: boolean;
-    credentialOwner?: CredentialOwner;
-    pendingE2EEUnlock?: boolean;
-  }>;
+  restoreSession: () => Promise<RestoreSessionResult>;
   refreshToken: () => Promise<{
     status: string;
     accessToken?: string;

@@ -44,15 +44,13 @@ import { apiFetch } from './services/system/apiClient';
 import { useE2EEStore } from './stores/auth/e2eeStore';
 import { useUserStore } from './stores/auth/userStore';
 import { errorMessage } from './utils/runtime/redactError';
-import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
+import { runStartupSessionRestore } from './utils/auth/sessionRestore';
 import { useVideoSettingsStore, type GpuReadOutcome } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
 import { useVoiceShortcuts } from './hooks/ui/useKeyboardShortcuts';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
-import { e2eeService } from './services/e2ee/e2eeService';
-import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
 import {
   hydratePostLogin,
   maybeSeedUpdateRecoveryPrompt,
@@ -79,6 +77,7 @@ import { startTraySync } from './services/system/traySync';
 import { startTrayActionDispatcher } from './services/system/trayActionDispatcher';
 import { installCaptureRevocationHandler } from './services/voice/captureRevocation';
 import { getApiBase } from './services/system/runtimeServerBase';
+import { bootConnection } from './services/system/bootConnection';
 import { usePendingRegistrationStore } from './stores/auth/pendingRegistrationStore';
 // resetService is eagerly registered by main.tsx; local dynamic imports resolve
 // from that loaded module while avoiding direct feature-module cycles.
@@ -139,78 +138,6 @@ export function handleAppRootError() {
     });
 }
 
-/**
- * Log an E2EE session-restore failure, distinguishing a benign superseded/
- * torn-down restore from a genuine key failure (Gitar quality note, PR #2337).
- * Module-level (not inlined in the restore catch) so its branch does not add
- * to App()'s cognitive complexity at the deep useEffect nesting depth (S3776).
- */
-function logE2EERestoreError(err: unknown): void {
-  if (err instanceof E2EEInitTeardownError) {
-    // Superseded or torn-down restore — expected when a fresh login raced the
-    // restore (the newer attempt owns the E2EE singleton) or a teardown landed
-    // mid-restore. Benign; not a key failure.
-    console.debug('E2EE restore superseded/torn down (benign):', errorMessage(err));
-    return;
-  }
-  console.warn(
-    'Failed to restore E2EE keys — E2EE features will require re-login:',
-    errorMessage(err)
-  );
-}
-
-/**
- * Clear a restored credential that arrived without a valid owner id, then reset
- * to a clean logged-out state. Extracted verbatim from App()'s session-restore
- * effect so the ownerless-credential rejection does not add to its cognitive
- * complexity (S3776) at the deep useEffect nesting depth. `electron` is the
- * caller's already-narrowed non-null handle, so the receiver is unchanged.
- */
-async function clearOwnerlessRestoredCredential(
-  electron: NonNullable<typeof globalThis.electron>
-): Promise<void> {
-  console.warn('[App] Session restore rejected: missing credential owner');
-  // Login-side: the user lands logged out at cold start and signs in next, so
-  // a deep link queued before any window existed must survive (#2363).
-  await (electron.clearTokens?.({ keepDeepLinks: true }) ?? Promise.resolve()).catch((err) => {
-    console.warn('Failed to clear ownerless restored credential:', errorMessage(err));
-  });
-  await runRecoveryModule(
-    () => import('./services/system/resetService'),
-    (m) => m.gracefulReset(),
-    'gracefulReset'
-  );
-}
-
-/**
- * Restore the E2EE service from owner-bound stored session keys, returning
- * whether the credential must still enter the eager-unlock gate
- * (`pendingE2EEUnlock`). Extracted verbatim from App()'s session-restore effect
- * to keep its cognitive complexity under the S3776 threshold. This does NOT
- * touch beginAuthLifecycle / needsSSOUnlock ordering — the caller still
- * sequences those after this resolves.
- */
-async function restoreStoredE2EEKeys(result: {
-  pendingE2EEUnlock?: boolean;
-  e2eeKeys?: {
-    wrappingKeyBase64: string;
-    preferencesKeyBase64: string;
-    wrappedPrivateKeyBase64: string;
-  } | null;
-}): Promise<boolean> {
-  let pendingE2EEUnlock = result.pendingE2EEUnlock === true || !result.e2eeKeys;
-  if (!pendingE2EEUnlock && result.e2eeKeys) {
-    try {
-      await e2eeService.initializeFromStoredKeys(result.e2eeKeys);
-      console.debug('E2EE service restored from stored session keys');
-    } catch (err) {
-      logE2EERestoreError(err);
-      pendingE2EEUnlock = true;
-    }
-  }
-  return pendingE2EEUnlock;
-}
-
 // ─── Launch-reset host (#1301) ─────────────────────────────────────────
 // Runs the once-per-session free-tier settings clamp after entitlements are
 // known (hydrated by hydratePostLogin) and surfaces the one-time explainer.
@@ -230,6 +157,8 @@ function AuthenticatedLayout() {
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
   const hasMfaEnabled = useAuthStore((state) => state.hasMfaEnabled);
+  const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
+  const e2eeReady = useE2EEStore((s) => s.ready);
   const [mfaPromptDismissed, setMfaPromptDismissed] = useState<boolean>(() => {
     try {
       return globalThis.sessionStorage?.getItem('concord_no_mfa_prompt_dismissed') === '1';
@@ -238,7 +167,15 @@ function AuthenticatedLayout() {
     }
   });
   useEffect(() => {
-    if (!accessToken || !emailVerified || mfaSetupRequired || signupMfaPromptPending) return;
+    if (
+      !accessToken ||
+      !emailVerified ||
+      mfaSetupRequired ||
+      signupMfaPromptPending ||
+      needsSSOUnlock
+    ) {
+      return;
+    }
     let active = true;
     void apiFetch('/api/v1/mfa/status')
       .then(async (res) => {
@@ -269,14 +206,12 @@ function AuthenticatedLayout() {
     return () => {
       active = false;
     };
-  }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending]);
+  }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending, needsSSOUnlock]);
   const user = useUserStore((state) => state.user);
   const fetchUser = useUserStore((state) => state.fetchUser);
-  // SSO eager-unlock gate (#270 Task 21b). Selectively subscribed so the
+  // SSO eager-unlock gate (#270 Task 21b). Selectively subscribed above so the
   // layout re-renders the moment e2eeService.initialize flips `ready=true`,
   // letting us fall through to <Outlet /> on the next render.
-  const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
-  const e2eeReady = useE2EEStore((s) => s.ready);
   const lastAssuranceAuthGenRef = useRef<number | null>(null);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
@@ -340,10 +275,10 @@ function AuthenticatedLayout() {
   // applied by services/messaging/gifProvider (side-effect import above), which owns that
   // wiring and stays subscribed to the privacy store.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || needsSSOUnlock) return;
     usePrivacyStore.getState().fetchPrivacy();
     void useAgeStatusStore.getState().fetchAgeStatus();
-  }, [accessToken]);
+  }, [accessToken, needsSSOUnlock]);
 
   // Desktop#50: consume any pending SSO age assurance once per authGeneration
   // after E2EE is unlocked and user.id has loaded (closes the async user-fetch race).
@@ -628,9 +563,9 @@ function App() {
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.
   useEffect(() => {
-    if (!hasSession) return;
+    if (!hasSession || needsSSOUnlock) return;
     void useDMStore.getState().fetchConversations();
-  }, [hasSession, authGeneration]);
+  }, [hasSession, authGeneration, needsSSOUnlock]);
 
   // #2403: the badge is DERIVED from unread state, so it is subscribed for the
   // session's lifetime rather than pushed at notification time. Starting it here
@@ -638,9 +573,9 @@ function App() {
   // whatever it was last told, and a reload alone never tells it anything — which
   // is why the stale count survived a reload and died only on a restart.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || needsSSOUnlock) return;
     return startBadgeSync();
-  }, [accessToken]);
+  }, [accessToken, needsSSOUnlock]);
 
   // Tray icon/menu status. Not gated on accessToken: signed-out is itself a
   // tray state and the sync must observe the logout to report it.
@@ -740,69 +675,20 @@ function App() {
     }
     restoreSessionCalled = true;
 
-    const restore = async () => {
-      if (!globalThis.electron?.restoreSession) {
-        setIsRestoring(false);
-        return;
-      }
-
-      const result = await globalThis.electron.restoreSession();
-      if (result.status === 'restored' && result.accessToken) {
-        const credentialOwner = result.credentialOwner;
-        if (
-          typeof credentialOwner !== 'number' ||
-          !Number.isSafeInteger(credentialOwner) ||
-          credentialOwner <= 0
-        ) {
-          await clearOwnerlessRestoredCredential(globalThis.electron);
-          setIsRestoring(false);
-          return;
-        }
-
-        if (typeof result.rememberMe === 'boolean') {
-          useAuthStore.getState().setRememberMe(result.rememberMe);
-        }
-
-        // Restore keys before publishing auth. A credential whose owner-bound
-        // E2EE blob is pending, missing, malformed, or from a predecessor must
-        // enter the eager-unlock gate and must not hydrate encrypted content.
-        const pendingE2EEUnlock = await restoreStoredE2EEKeys(result);
-
-        useE2EEStore
-          .getState()
-          .setNeedsSSOUnlock(pendingE2EEUnlock, pendingE2EEUnlock ? credentialOwner : undefined);
-        useAuthStore
-          .getState()
-          .beginAuthLifecycle(
-            result.accessToken,
-            result.sessionId ?? null,
-            result.apiBase ?? getApiBase()
-          );
-
-        // Hydrate only after this credential owner's E2EE keys are ready. A
-        // pending owner remains behind SSOEagerUnlock; that gate hydrates after
-        // passphrase unlock. Session-only soft reloads still hydrate here once
-        // their owner-matched in-memory keys are restored (#1297, #1870).
-        if (!pendingE2EEUnlock) {
-          try {
-            await hydratePostLogin();
-          } catch (err) {
-            console.warn('Post-login hydration failed during session restore:', errorMessage(err));
-          }
-        }
-      } else {
-        // Session cannot be restored — clear content stores but keep disk tokens.
-        // The refresh may have failed due to a transient error (server not ready,
-        // network issue). Preserving disk tokens allows the next launch to retry.
-        // If the user logs in fresh, new tokens overwrite the old files anyway.
-        console.warn('[App] Session restore failed:', result.status);
-        await runRecoveryModule(
-          () => import('./services/system/resetService'),
-          (m) => m.gracefulReset(),
-          'gracefulReset'
-        );
-      }
+    if (!globalThis.electron?.restoreSession && bootConnection().mode !== 'unavailable') {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears restoring flag synchronously when no restore bridge exists
       setIsRestoring(false);
+      return;
+    }
+
+    const restore = async () => {
+      try {
+        if (globalThis.electron) {
+          await runStartupSessionRestore(globalThis.electron);
+        }
+      } finally {
+        setIsRestoring(false);
+      }
     };
     void restore();
   }, []);

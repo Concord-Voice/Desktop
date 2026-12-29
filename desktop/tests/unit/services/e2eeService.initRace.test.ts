@@ -331,4 +331,46 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
     expect(e2eeService.isInitialized).toBe(true);
     expect(useE2EEStore.getState().ready).toBe(true);
   });
+
+  it('guard-declined initializeFromStoredKeys does not abort an in-flight initialize()', async () => {
+    const { wrappedPrivateKey, keyDerivationSalt } = await generateRegistrationKeys(password);
+    const storedKeys = {
+      wrappingKeyBase64: btoa('0123456789abcdef0123456789abcdef'),
+      preferencesKeyBase64: btoa('fedcba9876543210fedcba9876543210'),
+      wrappedPrivateKeyBase64: wrappedPrivateKey, // pragma: allowlist secret
+    };
+
+    const initPromise = e2eeService.initialize(password, wrappedPrivateKey, keyDerivationSalt);
+
+    // Stale restore with an already-false guard must bail before claiming initAttemptSequence.
+    await e2eeService.initializeFromStoredKeys(storedKeys, {
+      signal: new AbortController().signal,
+      isCurrent: () => false,
+    });
+
+    await expect(initPromise).resolves.not.toBeNull();
+    expect(e2eeService.isInitialized).toBe(true);
+    expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  it('initializeFromStoredKeys rejects with E2EEInitTeardownError on stale sinceEpoch without aborting successor', async () => {
+    const staleEpoch = e2eeService.captureTeardownEpoch();
+    e2eeService.clearKeys();
+    const { wrappedPrivateKey, keyDerivationSalt } = await generateRegistrationKeys(password);
+    const storedKeys = {
+      wrappingKeyBase64: btoa('0123456789abcdef0123456789abcdef'),
+      preferencesKeyBase64: btoa('fedcba9876543210fedcba9876543210'),
+      wrappedPrivateKeyBase64: wrappedPrivateKey, // pragma: allowlist secret
+    };
+
+    const initPromise = e2eeService.initialize(password, wrappedPrivateKey, keyDerivationSalt);
+
+    await expect(
+      e2eeService.initializeFromStoredKeys(storedKeys, undefined, staleEpoch)
+    ).rejects.toBeInstanceOf(E2EEInitTeardownError);
+
+    await expect(initPromise).resolves.not.toBeNull();
+    expect(e2eeService.isInitialized).toBe(true);
+    expect(useE2EEStore.getState().ready).toBe(true);
+  });
 });
