@@ -184,6 +184,8 @@ interface ClientConfig {
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
   serviceDescriptor: ServiceDescriptorSnapshot | null;
+  descriptorMinDesktopVersion: string;
+  descriptorFetchedAt: number | null;
   minIpcContract: number;
   minSpaVersion: string;
   protocolIncompatible: boolean;
@@ -198,6 +200,7 @@ interface ClientConfigState extends ClientConfig {
   setConfig: (config: ClientConfig, requestRevision: number) => void;
   setServiceDescriptor: (descriptor: ServiceDescriptorSnapshot | null) => void;
   setCompatibilityFloors: (floors: {
+    minDesktopVersion?: string;
     minIpcContract: number;
     minSpaVersion: string;
     protocolIncompatible: boolean;
@@ -218,6 +221,8 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaIpcContract: 0,
   serverCapabilities: null,
   serviceDescriptor: null,
+  descriptorMinDesktopVersion: '',
+  descriptorFetchedAt: null,
   minIpcContract: 0,
   minSpaVersion: '',
   protocolIncompatible: false,
@@ -235,7 +240,14 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
   setServiceDescriptor: (serviceDescriptor) => set({ serviceDescriptor }),
-  setCompatibilityFloors: (floors) => set({ ...floors }),
+  setCompatibilityFloors: (floors) =>
+    set({
+      descriptorMinDesktopVersion: floors.minDesktopVersion ?? '',
+      minIpcContract: floors.minIpcContract,
+      minSpaVersion: floors.minSpaVersion,
+      protocolIncompatible: floors.protocolIncompatible,
+      descriptorFetchedAt: Date.now(),
+    }),
   setServerCapabilities: (serverCapabilities) => set({ serverCapabilities }),
   setActivityHistoryCapability: (activityHistoryCapability) => set({ activityHistoryCapability }),
   setChunkedUploadCapability: (chunkedUploadCapability) => set({ chunkedUploadCapability }),
@@ -250,6 +262,8 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaIpcContract: 0,
       serverCapabilities: null,
       serviceDescriptor: null,
+      descriptorMinDesktopVersion: '',
+      descriptorFetchedAt: null,
       minIpcContract: 0,
       minSpaVersion: '',
       protocolIncompatible: false,

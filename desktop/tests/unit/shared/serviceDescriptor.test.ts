@@ -103,4 +103,15 @@ describe('serviceDescriptor', () => {
     expect(legacy.capabilities.media).toBe(true);
     expect(legacy.capabilities.gifsEnabled).toBe(true);
   });
+
+  it('rejects U+061C, U+200E, and U+200F bidi control characters in displayName', () => {
+    for (const ch of ['\u061c', '\u200e', '\u200f']) {
+      expect(
+        parseServiceDescriptor({
+          ...VALID_DESCRIPTOR,
+          service: { ...VALID_DESCRIPTOR.service, displayName: `bad${ch}name` },
+        })
+      ).toEqual({ ok: false, reason: 'descriptor_invalid' });
+    }
+  });
 });

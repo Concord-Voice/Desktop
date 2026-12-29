@@ -38,7 +38,7 @@ const MAX_RECORDS = 256;
 const MAX_FIELD_LENGTH = 128;
 const MAX_DISPLAY_NAME_LENGTH = 64;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 function isBounded(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.length <= max;
@@ -109,7 +109,19 @@ export function readApprovalsFile(): ApprovalRecord[] {
 
 /** Atomic 0o600 write + re-read-verify. Returns false on any failure; leaves cache unchanged. */
 export function appendApprovalRecord(record: ApprovalRecord): boolean {
-  const next: ApprovalsFile = { version: 2, approvals: [...readApprovalsFile(), record] };
+  let approvals = readApprovalsFile();
+  if (approvals.length >= MAX_RECORDS) {
+    // Compact superseded entries per origin (keep latest in order) before refusing.
+    const latestIndexByOrigin = new Map<string, number>();
+    for (let i = 0; i < approvals.length; i++) {
+      latestIndexByOrigin.set(approvals[i].origin, i);
+    }
+    approvals = approvals.filter((entry, idx) => latestIndexByOrigin.get(entry.origin) === idx);
+    if (approvals.length >= MAX_RECORDS) {
+      return false;
+    }
+  }
+  const next: ApprovalsFile = { version: 2, approvals: [...approvals, record] };
   const dest = approvalsPath();
   const tmp = `${dest}.${process.pid}.tmp`;
   try {

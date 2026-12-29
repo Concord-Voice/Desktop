@@ -165,14 +165,44 @@ describe('selfHostedApprovals', () => {
     expect(readApprovalsFile()).toEqual([]);
 
     // Control / bidi chars in displayName fail closed on read.
+    for (const ch of ['\u061c', '\u200e', '\u200f', '\u202e']) {
+      fs.writeFileSync(
+        path.join(dir, 'self-hosted-approvals.json'),
+        JSON.stringify({
+          version: 2,
+          approvals: [{ ...record('https://homelab.lan'), displayName: `bad${ch}name` }],
+        })
+      );
+      _resetApprovalsCacheForTesting();
+      expect(readApprovalsFile()).toEqual([]);
+    }
+  });
+
+  it('compacts superseded records at MAX_RECORDS and refuses beyond 256 distinct origins', () => {
+    const duplicates = Array.from({ length: 256 }, (_, i) => ({
+      ...record(i < 2 ? 'https://dup.example.com' : `https://host-${i}.example.com`),
+      approvedAt: `2026-12-28T00:00:${String(i % 60).padStart(2, '0')}.000Z`,
+    }));
     fs.writeFileSync(
       path.join(dir, 'self-hosted-approvals.json'),
-      JSON.stringify({
-        version: 2,
-        approvals: [{ ...record('https://homelab.lan'), displayName: 'bad\u202ename' }],
-      })
+      JSON.stringify({ version: 2, approvals: duplicates })
     );
     _resetApprovalsCacheForTesting();
-    expect(readApprovalsFile()).toEqual([]);
+    expect(
+      appendApprovalRecord({
+        ...record('https://new.example.com'),
+        approvedAt: '2026-12-28T01:00:00.000Z',
+      })
+    ).toBe(true);
+    expect(readApprovalsFile()).toHaveLength(256);
+
+    expect(
+      appendApprovalRecord({
+        ...record('https://overflow.example.com'),
+        approvedAt: '2026-12-28T02:00:00.000Z',
+      })
+    ).toBe(false);
+    expect(readApprovalsFile()).toHaveLength(256);
+    expect(findApprovalRecord('https://overflow.example.com')).toBeUndefined();
   });
 });

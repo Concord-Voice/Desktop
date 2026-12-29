@@ -22,10 +22,8 @@ CVNet uses the default Electron session. A self-hosted service gets its own brow
 
 1. The user enters the self-hosted service address and optional port (defaults to `443`).
 2. The main process normalizes the endpoint, checks SSRF/egress policy, and probes `GET /api/v1/service/descriptor` (falling back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`) under IPC contract v43 (`SPA_MIN_CONTRACT` stays `19`).
-3. It checks compatibility floors (`protocolVersion`, `minDesktopVersion`, `minIpcContract`, `minSpaVersion`) per service and verifies any pinned `service.id` in `self-hosted-approvals.json` v2 before opening or restoring the view.
-2. The main process checks the origin.
 3. If the shell asks for approval, the user confirms the connection.
-4. The main process requests `/api/v1/client/config` and `/api/v1/server/capabilities` without account credentials.
+4. It checks compatibility floors (`protocolVersion`, `minDesktopVersion`, `minIpcContract`, `minSpaVersion`) per service and verifies any pinned `service.id` in `self-hosted-approvals.json` v2 before opening or restoring the view.
 5. The shell opens the service view. The user signs in there.
 
 The shell records connections in `connections.json`. On startup, it checks each saved entry against the approved services before it restores a view. The file records connection choices and contains no passwords or tokens. See [the connection flow](../desktop/src/main/ipc/connection.ts) and [restore rules](self-hosted-client.md).

@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Self-hosted connections now discover server identity and compatibility requirements before opening a session, pin approved service IDs against silent changes, and support entering an optional port directly.
+
+### Added
+
+- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v43 (`SPA_MIN_CONTRACT` stays `19`) ([#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.

@@ -121,7 +121,7 @@ export const FAIL_COPY: Record<string, HostCopy | undefined> = Object.assign(
 
 type ConnectState =
   | { k: 'idle' }
-  | { k: 'invalid'; text: string }
+  | { k: 'invalid'; text: string; field: 'url' | 'port' | 'both' }
   | { k: 'probing' }
   | { k: 'probing-visible' }
   | { k: 'probing-slow' }
@@ -187,7 +187,7 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     clearTimers();
 
     if (!serverUrl) {
-      setState({ k: 'invalid', text: STATIC_COPY.emptyUrl });
+      setState({ k: 'invalid', text: STATIC_COPY.emptyUrl, field: 'url' });
       return;
     }
 
@@ -198,7 +198,13 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
         port_conflict: STATIC_COPY.portConflict,
         https_required: STATIC_COPY.httpsRequired,
       };
-      setState({ k: 'invalid', text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl });
+      const field =
+        normalized.code === 'invalid_port'
+          ? 'port'
+          : normalized.code === 'port_conflict'
+            ? 'both'
+            : 'url';
+      setState({ k: 'invalid', text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl, field });
       return;
     }
 
@@ -308,12 +314,13 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     state.k === 'probing-visible' ||
     state.k === 'probing-slow' ||
     state.k === 'approval-pending';
-  const hasErrorBorder =
-    state.k === 'invalid' ||
+  const probeHasError =
     state.k === 'refused' ||
     state.k === 'failed' ||
     state.k === 'identity-mismatch' ||
     state.k === 'incompatible';
+  const urlHasError = probeHasError || (state.k === 'invalid' && state.field !== 'port');
+  const portHasError = state.k === 'invalid' && (state.field === 'port' || state.field === 'both');
 
   const message = (() => {
     switch (state.k) {
@@ -380,11 +387,11 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
               id="server-url"
               ref={inputRef}
               type="text"
-              className={`server-url-input ${hasErrorBorder ? 'error' : ''}`}
+              className={`server-url-input ${urlHasError ? 'error' : ''}`}
               placeholder="voice.example.com, voice.home.arpa, 192.168.1.20, or [fd00::20]"
               value={serverUrl}
               readOnly={busy}
-              aria-invalid={hasErrorBorder || undefined}
+              aria-invalid={urlHasError || undefined}
               aria-describedby={STATUS_REGION_ID}
               onChange={(e) => {
                 setServerUrl(e.target.value);
@@ -403,11 +410,11 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
               type="text"
               inputMode="numeric"
               maxLength={5}
-              className={`server-url-input ${hasErrorBorder ? 'error' : ''}`}
+              className={`server-url-input ${portHasError ? 'error' : ''}`}
               placeholder="443"
               value={serverPort}
               readOnly={busy}
-              aria-invalid={hasErrorBorder || undefined}
+              aria-invalid={portHasError || undefined}
               aria-describedby={STATUS_REGION_ID}
               onChange={(e) => {
                 setServerPort(e.target.value);

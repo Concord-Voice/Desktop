@@ -606,8 +606,49 @@ describe('ForceUpdateOverlay', () => {
         availableCb?.();
       });
       expect(downloadMock).not.toHaveBeenCalled();
+      expect(screen.getByText('Download Update')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Download Update'));
+      expect(downloadMock).toHaveBeenCalledOnce();
     } finally {
       _resetBootConnectionForTesting();
     }
+  });
+
+  it('triggers overlay from descriptorFetchedAt when lastFetchedAt is null and re-arms dismissal on non-minVersion floor rises', async () => {
+    delete (globalThis.electron as Record<string, unknown>).connection;
+    (globalThis.electron as Record<string, unknown>).getIpcContract = vi.fn().mockResolvedValue(43);
+    useClientConfigStore.setState({
+      minVersion: '',
+      minIpcContract: 999,
+      lastFetchedAt: null,
+      descriptorFetchedAt: Date.now(),
+    });
+    (globalThis.electron as Record<string, unknown>).checkForUpdates = vi
+      .fn()
+      .mockRejectedValue(new Error('fail'));
+
+    const { container } = render(<ForceUpdateOverlay />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(container.querySelector('.force-update-overlay')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByText('Update Now'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('Retry'));
+    });
+    fireEvent.click(screen.getByText('Continue Anyway'));
+    expect(container.querySelector('.force-update-overlay')).toBeNull();
+
+    // Raising minIpcContract re-arms the dismissed gate.
+    act(() => {
+      useClientConfigStore.getState().setCompatibilityFloors({
+        minIpcContract: 1000,
+        minSpaVersion: '',
+        protocolIncompatible: false,
+      });
+    });
+    expect(container.querySelector('.force-update-overlay')).toBeInTheDocument();
   });
 });

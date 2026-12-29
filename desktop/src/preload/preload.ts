@@ -1000,7 +1000,7 @@ export interface ElectronAPI {
     activate: (serviceId: string) => Promise<boolean>;
     onGenerationChanged: (callback: (push: ConnectionGenerationPush) => void) => () => void;
     preferenceScope: () => Promise<PreferenceScope | null>;
-    serviceDescriptor: () => Promise<ServiceDescriptorSnapshot | null>;
+    serviceDescriptor?: () => Promise<ServiceDescriptorSnapshot | null>;
   };
 
   /**

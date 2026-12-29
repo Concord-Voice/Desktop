@@ -170,29 +170,13 @@ export class ClientConfigService {
       const store = useClientConfigStore.getState();
       store.setServiceDescriptor(descriptor);
       store.setCompatibilityFloors({
+        minDesktopVersion: descriptor.compatibility.minDesktopVersion ?? '',
         minIpcContract: descriptor.compatibility.minIpcContract ?? 0,
         minSpaVersion: descriptor.compatibility.minSpaVersion ?? '',
         protocolIncompatible: !descriptor.compatibility.supportedProtocolVersions.includes(
           SUPPORTED_PROTOCOL_VERSION
         ),
       });
-      if (descriptor.compatibility.minDesktopVersion) {
-        const rev = store.beginConfigRequest();
-        const boot = bootConnection();
-        const isSelfHosted =
-          boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
-        store.setConfig(
-          {
-            minVersion: descriptor.compatibility.minDesktopVersion,
-            featureFlags: store.featureFlags,
-            mediaPlaneUrl: store.mediaPlaneUrl || descriptor.media.signalingUrl || '',
-            turn: store.turn,
-            spaUrl: isSelfHosted ? '' : store.spaUrl,
-            spaIpcContract: isSelfHosted ? 0 : store.spaIpcContract,
-          },
-          rev
-        );
-      }
     } catch {
       // Non-fatal: background poll never triggers updater or blocks other connections.
     } finally {

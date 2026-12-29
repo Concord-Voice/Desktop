@@ -319,7 +319,10 @@ describe('connection:create', () => {
     expect(deps.probe).toHaveBeenCalledTimes(1);
     expect(deps.ceremony).toHaveBeenCalledTimes(1);
     expect(consumeCeremonyToken).toHaveBeenCalledTimes(1);
-    expect(commitSelfHostedApproval).toHaveBeenCalledWith(NEW, '203.0.113.10');
+    expect(commitSelfHostedApproval).toHaveBeenCalledWith(NEW, '203.0.113.10', {
+      advertisedServiceId: null,
+      displayName: null,
+    });
     expect(vi.mocked(registerService).mock.calls.filter((c) => c[0] === NEW)).toHaveLength(1);
     expect(deps.openConnectionView).toHaveBeenCalledWith(
       serviceId,
@@ -705,5 +708,13 @@ describe('connection:preferenceScope', () => {
     const out = (await call('connection:preferenceScope', ev(a.wc))) as Record<string, unknown>;
     expect(Object.keys(out).sort()).toEqual(['accountKey', 'serviceId']);
     expect(JSON.stringify(out)).not.toContain('a.example');
+  });
+});
+
+describe('connection:serviceDescriptor', () => {
+  it('returns null for an unbound sender and returns the descriptor for a bound sender', async () => {
+    const a = conn(A, 29);
+    expect(await call('connection:serviceDescriptor', ev(fakeWc(78)))).toBeNull();
+    expect(await call('connection:serviceDescriptor', ev(a.wc))).toBeNull();
   });
 });

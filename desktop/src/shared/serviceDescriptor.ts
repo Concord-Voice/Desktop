@@ -19,7 +19,7 @@ const MAX_STRING_LEN = 256;
 const MAX_DISPLAY_NAME_LEN = 64;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 export const SUPPORTED_DESCRIPTOR_SCHEMA_VERSION = 1;
 export const SUPPORTED_PROTOCOL_VERSION = 1;

@@ -3281,6 +3281,12 @@ async function replaceApprovedServiceIdentity(
     };
   }
   if (apiBase === sender.service.origin && !isSenderCurrent(sender)) {
+    if (result.descriptor) updateServiceDescriptor(targetServiceId, result.descriptor);
+    const reopened = await openConnectionView(targetServiceId, 'app://concord/index.html');
+    if (reopened.ok && activateConnection(targetServiceId)) {
+      return { status: 'opened-in-connection', serviceId: targetServiceId };
+    }
+    activateConnection(SAAS_SERVICE_ID);
     return {
       status: 'ok',
       apiBase,

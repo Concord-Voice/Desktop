@@ -13,17 +13,33 @@ import {
 } from '../../utils/runtime/clientVersion';
 import './ForceUpdateOverlay.css';
 
-type Phase = 'checking' | 'downloading' | 'downloaded' | 'error';
+type Phase = 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
+
+interface DismissedFloors {
+  minVersion: string;
+  minSpaVersion: string;
+  minIpcContract: number;
+  protocolIncompatible: boolean;
+}
+
+function isFloorRaised(current: string, dismissed: string): boolean {
+  if (!current) return false;
+  if (!dismissed) return true;
+  const cmp = compareDesktopClientVersionToStableFloor(current, dismissed);
+  return cmp !== null ? cmp > 0 : current !== dismissed;
+}
 
 const DOWNLOAD_URL = 'https://concordvoice.com/download';
 const ESCAPE_AFTER_FAILURES = 2;
 
 const ForceUpdateOverlay: React.FC = () => {
   const minVersion = useClientConfigStore((s) => s.minVersion);
+  const descriptorMinDesktopVersion = useClientConfigStore((s) => s.descriptorMinDesktopVersion);
   const minIpcContract = useClientConfigStore((s) => s.minIpcContract);
   const minSpaVersion = useClientConfigStore((s) => s.minSpaVersion);
   const protocolIncompatible = useClientConfigStore((s) => s.protocolIncompatible);
   const lastFetchedAt = useClientConfigStore((s) => s.lastFetchedAt);
+  const descriptorFetchedAt = useClientConfigStore((s) => s.descriptorFetchedAt);
   const acceptedConfigRevision = useClientConfigStore((s) => s.acceptedConfigRevision);
   const attestationVisible = useAttestationFailureStore((s) => s.visible);
   const attestationCode = useAttestationFailureStore((s) => s.code);
@@ -42,7 +58,7 @@ const ForceUpdateOverlay: React.FC = () => {
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const failureCountRef = useRef(0);
-  const [dismissedMinVersion, setDismissedMinVersion] = useState<string | null>(null);
+  const [dismissedFloors, setDismissedFloors] = useState<DismissedFloors | null>(null);
 
   const boot = bootConnection();
   const isSelfHostedConnection =
@@ -119,10 +135,16 @@ const ForceUpdateOverlay: React.FC = () => {
     const stripped = appVersion.split(/[-+]/, 1)[0];
     return /^\d+\.\d+\.\d+$/.test(stripped) ? stripped : null;
   })();
+  const effectiveMinDesktopVersion = (() => {
+    if (!minVersion) return descriptorMinDesktopVersion;
+    if (!descriptorMinDesktopVersion) return minVersion;
+    const cmp = compareDesktopClientVersionToStableFloor(descriptorMinDesktopVersion, minVersion);
+    return cmp !== null && cmp > 0 ? descriptorMinDesktopVersion : minVersion;
+  })();
   const desktopVersionForFloor = strictAppVersion ?? displayBaseVersion;
   const desktopFloorCmp =
-    desktopVersionForFloor && minVersion
-      ? compareDesktopClientVersionToStableFloor(desktopVersionForFloor, minVersion)
+    desktopVersionForFloor && effectiveMinDesktopVersion
+      ? compareDesktopClientVersionToStableFloor(desktopVersionForFloor, effectiveMinDesktopVersion)
       : null;
   const spaBase =
     (strictAppVersion ? extractStableDesktopBase(strictAppVersion) : null) ?? displayBaseVersion;
@@ -134,29 +156,25 @@ const ForceUpdateOverlay: React.FC = () => {
     minIpcContract > 0 && ipcContractVersion !== null && ipcContractVersion < minIpcContract;
   const configRequiresUpdate = !!(
     ready &&
-    lastFetchedAt &&
+    (lastFetchedAt || descriptorFetchedAt) &&
     (protocolIncompatible ||
-      (minVersion && desktopFloorCmp !== null && desktopFloorCmp < 0) ||
+      (effectiveMinDesktopVersion && desktopFloorCmp !== null && desktopFloorCmp < 0) ||
       (minSpaVersion && spaFloorCmp !== null && spaFloorCmp < 0) ||
       ipcFloorFailed)
   );
   const configOnlyRequiresUpdate = configRequiresUpdate && !attestationRequiresUpdate;
   const updateRequired = attestationRequiresUpdate || configRequiresUpdate;
-  const dismissedCmp =
-    dismissedMinVersion !== null && minVersion
-      ? compareDesktopClientVersionToStableFloor(minVersion, dismissedMinVersion)
-      : null;
   const configOnlyDismissed =
-    dismissedMinVersion !== null &&
-    (dismissedCmp !== null ? dismissedCmp <= 0 : minVersion === dismissedMinVersion);
+    dismissedFloors !== null &&
+    !isFloorRaised(effectiveMinDesktopVersion, dismissedFloors.minVersion) &&
+    !isFloorRaised(minSpaVersion, dismissedFloors.minSpaVersion) &&
+    minIpcContract <= dismissedFloors.minIpcContract &&
+    (!protocolIncompatible || dismissedFloors.protocolIncompatible);
   const configOnlyDismissalRearmed =
-    configOnlyRequiresUpdate &&
-    dismissedMinVersion !== null &&
-    dismissedCmp !== null &&
-    dismissedCmp > 0;
+    configOnlyRequiresUpdate && dismissedFloors !== null && !configOnlyDismissed;
   const requiredVersion = attestationRequiresUpdate
     ? attestationRequiredMinVersion || undefined
-    : minVersion || minSpaVersion || undefined;
+    : effectiveMinDesktopVersion || minSpaVersion || undefined;
 
   useEffect(() => {
     if (!configOnlyDismissalRearmed) return;
@@ -165,7 +183,7 @@ const ForceUpdateOverlay: React.FC = () => {
      * the dismissed floor's updater state; the render guard above prevents an escape flash. */
     setPhase(null);
     setErrorMsg('');
-    setDismissedMinVersion(null);
+    setDismissedFloors(null);
     /* eslint-enable @eslint-react/set-state-in-effect -- floor-transition reset ends here */
   }, [configOnlyDismissalRearmed]);
 
@@ -180,7 +198,7 @@ const ForceUpdateOverlay: React.FC = () => {
         globalThis.electron.onUpdateAvailable(() => {
           if (isSelfHostedConnection) {
             // Do not auto-download on a self-hosted compatibility refusal (Self-Hosted#112).
-            setPhase(null);
+            setPhase('available');
             return;
           }
           // Auto-download — this is a mandatory update
@@ -247,6 +265,12 @@ const ForceUpdateOverlay: React.FC = () => {
     }
   }, []);
 
+  const handleDownload = useCallback(() => {
+    setPhase('downloading');
+    setProgress(0);
+    void globalThis.electron?.downloadUpdate?.();
+  }, []);
+
   const handleInstall = useCallback(() => {
     void globalThis.electron?.installUpdate();
   }, []);
@@ -306,6 +330,12 @@ const ForceUpdateOverlay: React.FC = () => {
           </div>
         )}
 
+        {phase === 'available' && (
+          <div className="force-update-status">
+            <span>An update is available for Concord Voice.</span>
+          </div>
+        )}
+
         {phase === 'downloading' && (
           <div className="force-update-status">
             <div className="force-update-progress-bar">
@@ -334,6 +364,12 @@ const ForceUpdateOverlay: React.FC = () => {
               {phase === 'error' ? 'Retry' : 'Update Now'}
             </button>
           )}
+          {phase === 'available' && (
+            <button className="force-update-btn primary" onClick={handleDownload}>
+              <Download size={16} />
+              Download Update
+            </button>
+          )}
           {phase === 'downloaded' && (
             <button className="force-update-btn primary" onClick={handleInstall}>
               <RefreshCw size={16} />
@@ -342,7 +378,7 @@ const ForceUpdateOverlay: React.FC = () => {
           )}
         </div>
 
-        {phase === 'error' && (
+        {(phase === 'error' || phase === 'available') && (
           <a
             className="force-update-manual-link"
             href={DOWNLOAD_URL}
@@ -357,7 +393,14 @@ const ForceUpdateOverlay: React.FC = () => {
         {showEscape && !isSelfHostedConnection && (
           <button
             className="force-update-btn secondary force-update-escape"
-            onClick={() => setDismissedMinVersion(minVersion)}
+            onClick={() =>
+              setDismissedFloors({
+                minVersion: effectiveMinDesktopVersion,
+                minSpaVersion,
+                minIpcContract,
+                protocolIncompatible,
+              })
+            }
           >
             Continue Anyway
           </button>

@@ -721,5 +721,29 @@ describe('ServerInput', () => {
         })
       );
     });
+
+    it('scopes aria-invalid to port on invalid_port, url on url error, and both on port_conflict', () => {
+      const { container } = render(<ServerInput onConnect={mockOnConnect} onBack={mockOnBack} />);
+      const urlInput = container.querySelector('#server-url') as HTMLInputElement;
+      const portInput = container.querySelector('#server-port') as HTMLInputElement;
+
+      fireEvent.change(urlInput, { target: { value: 'voice.example.com' } });
+      fireEvent.change(portInput, { target: { value: '99999' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Connect to Server' }));
+      expect(urlInput.getAttribute('aria-invalid')).toBeNull();
+      expect(portInput.getAttribute('aria-invalid')).toBe('true');
+
+      fireEvent.change(urlInput, { target: { value: 'http://voice.example.com' } });
+      fireEvent.change(portInput, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Connect to Server' }));
+      expect(urlInput.getAttribute('aria-invalid')).toBe('true');
+      expect(portInput.getAttribute('aria-invalid')).toBeNull();
+
+      fireEvent.change(urlInput, { target: { value: 'https://voice.example.com:8443' } });
+      fireEvent.change(portInput, { target: { value: '9443' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Connect to Server' }));
+      expect(urlInput.getAttribute('aria-invalid')).toBe('true');
+      expect(portInput.getAttribute('aria-invalid')).toBe('true');
+    });
   });
 });

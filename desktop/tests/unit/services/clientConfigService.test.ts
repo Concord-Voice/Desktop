@@ -47,6 +47,14 @@ function jsonResponse(payload: unknown): Response {
   } as Response;
 }
 
+function errorResponse(status: number, payload: unknown = { error: 'not found' }): Response {
+  return {
+    ok: false,
+    status,
+    json: () => Promise.resolve(payload),
+  } as Response;
+}
+
 async function flushFetchPath(): Promise<void> {
   for (let i = 0; i < 8; i += 1) {
     await Promise.resolve();
@@ -749,8 +757,8 @@ describe('clientConfigService', () => {
         '/api/v1/service/descriptor',
         expect.objectContaining({ signal: expect.any(AbortSignal) })
       );
-      newDescriptor.resolve(jsonResponse({ error: 'not found' }, 404));
-      oldDescriptor.resolve(jsonResponse({ error: 'not found' }, 404));
+      newDescriptor.resolve(errorResponse(404));
+      oldDescriptor.resolve(errorResponse(404));
 
       newConfig.resolve(
         jsonResponse({
@@ -795,7 +803,7 @@ describe('clientConfigService', () => {
       mockApiFetch
         .mockResolvedValueOnce({ ok: true, json: oldJson } as Response)
         .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(false)))
-        .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
+        .mockResolvedValueOnce(errorResponse(404))
         .mockResolvedValueOnce(
           jsonResponse({
             ...validConfig,
@@ -804,7 +812,7 @@ describe('clientConfigService', () => {
           })
         )
         .mockResolvedValueOnce(jsonResponse(serverCapabilitiesPayload(true)))
-        .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404));
+        .mockResolvedValueOnce(errorResponse(404));
 
       const oldFetch = clientConfigService.fetch();
       await flushFetchPath();
@@ -1668,5 +1676,80 @@ describe('phone MFA capability — THROUGH THE PARSER (#390)', () => {
     await clientConfigService.refreshServerCapabilities();
 
     expect(renderHook(() => usePhoneMfa()).result.current).toBeUndefined();
+  });
+});
+
+describe('refreshServiceDescriptor', () => {
+  it('updates descriptor compatibility floors and descriptorFetchedAt without advancing configRequestRevision', async () => {
+    const revBefore = useClientConfigStore.getState().configRequestRevision;
+    const acceptedBefore = useClientConfigStore.getState().acceptedConfigRevision;
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        schemaVersion: 1,
+        protocolVersion: 1,
+        service: {
+          id: '11111111-1111-4111-8111-111111111111',
+          displayName: 'Home Voice',
+          version: '0.6.0',
+          instanceType: 'self-hosted',
+        },
+        compatibility: {
+          protocolVersion: 1,
+          supportedProtocolVersions: [1],
+          minDesktopVersion: '0.9.0',
+          minIpcContract: 43,
+          minSpaVersion: '0.8.0',
+        },
+        registration: {
+          mode: 'open',
+          emailVerificationRequired: false,
+          mfaRequiredAtSignup: false,
+        },
+        auth: {
+          mfaMethods: ['totp'],
+          passkeysSupported: false,
+          oauthProviders: [],
+        },
+        capabilities: {
+          media: true,
+          gifsEnabled: false,
+          e2eeEnforcedEverywhere: true,
+          voiceTiersSupported: false,
+          entitlementMode: 'self-hosted-unlocked',
+          chunkedAttachmentUpload: false,
+          mfaEnforcedDangerousActions: false,
+          purgeKeepsPinned: false,
+          expirationPinnedPolicySupported: false,
+          serverTagsSupported: false,
+          vanityInvitesSupported: false,
+          airspaceSupported: false,
+          linkPreviewPolicySync: false,
+        },
+        media: { turn: {} },
+      })
+    );
+
+    await clientConfigService.refreshServiceDescriptor();
+
+    const state = useClientConfigStore.getState();
+    expect(state.configRequestRevision).toBe(revBefore);
+    expect(state.acceptedConfigRevision).toBe(acceptedBefore);
+    expect(state.descriptorMinDesktopVersion).toBe('0.9.0');
+    expect(state.minIpcContract).toBe(43);
+    expect(state.minSpaVersion).toBe('0.8.0');
+    expect(state.protocolIncompatible).toBe(false);
+    expect(state.descriptorFetchedAt).not.toBeNull();
+    expect(state.serviceDescriptor?.service.id).toBe('11111111-1111-4111-8111-111111111111');
+  });
+
+  it('ignores 404/405/501 legacy responses without touching compatibility state', async () => {
+    for (const status of [404, 405, 501]) {
+      useClientConfigStore.getState().resetForRuntimeServer();
+      mockApiFetch.mockResolvedValueOnce(errorResponse(status));
+      await clientConfigService.refreshServiceDescriptor();
+      const state = useClientConfigStore.getState();
+      expect(state.serviceDescriptor).toBeNull();
+      expect(state.descriptorFetchedAt).toBeNull();
+    }
   });
 });
