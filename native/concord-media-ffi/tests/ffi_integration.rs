@@ -691,3 +691,77 @@ fn multithreaded_concurrent_encrypt_decrypt_rotate_revoke_stress() {
         cm_ctx_zeroize(shared.0);
     }
 }
+
+#[test]
+fn encrypt_and_decrypt_reject_lengths_above_isize_max() {
+    let ctx = cm_ctx_new();
+    assert!(!ctx.is_null());
+    let in_buf = [0u8; 16];
+    let mut out_buf = [0u8; 64];
+    let mut out_len = 999usize;
+
+    let enc_in = unsafe {
+        cm_encrypt_frame(
+            ctx,
+            CM_SCHEME_OPUS,
+            in_buf.as_ptr(),
+            usize::MAX,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+        )
+    };
+    assert_eq!(enc_in, CM_ERR_INVALID_ARG);
+    assert_eq!(out_len, 0);
+
+    out_len = 999;
+    let enc_out = unsafe {
+        cm_encrypt_frame(
+            ctx,
+            CM_SCHEME_OPUS,
+            in_buf.as_ptr(),
+            in_buf.len(),
+            out_buf.as_mut_ptr(),
+            usize::MAX,
+            &mut out_len,
+        )
+    };
+    assert_eq!(enc_out, CM_ERR_INVALID_ARG);
+    assert_eq!(out_len, 0);
+
+    out_len = 999;
+    let dec_in = unsafe {
+        cm_decrypt_frame(
+            ctx,
+            CM_SCHEME_OPUS,
+            PEER_UUID.as_ptr(),
+            in_buf.as_ptr(),
+            usize::MAX,
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+            &mut out_len,
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(dec_in, CM_ERR_INVALID_ARG);
+    assert_eq!(out_len, 0);
+
+    out_len = 999;
+    let dec_out = unsafe {
+        cm_decrypt_frame(
+            ctx,
+            CM_SCHEME_OPUS,
+            PEER_UUID.as_ptr(),
+            in_buf.as_ptr(),
+            in_buf.len(),
+            out_buf.as_mut_ptr(),
+            usize::MAX,
+            &mut out_len,
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(dec_out, CM_ERR_INVALID_ARG);
+    assert_eq!(out_len, 0);
+
+    unsafe { cm_ctx_destroy(ctx) };
+}

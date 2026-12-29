@@ -561,3 +561,25 @@ fn max_encrypted_len_handles_overflow_dtx_and_hevc() {
         );
     }
 }
+
+#[test]
+fn key_version_zero_rejected_in_core() {
+    let mut session = MediaSession::new();
+    let frame_key = [0x33u8; 32];
+    assert_eq!(
+        session.install_csk(0, &CSK, LOCAL_ID, 0),
+        Err(MediaError::InvalidArg)
+    );
+    assert_eq!(
+        session.set_min_key_version(0, 0),
+        Err(MediaError::InvalidArg)
+    );
+    assert_eq!(
+        session.install_peer_csk(0, 0, &CSK, PEER_A, 0),
+        Err(MediaError::InvalidArg)
+    );
+    assert_eq!(
+        session.install_decrypt_key(0, 0, frame_key, PEER_A, 0),
+        Err(MediaError::InvalidArg)
+    );
+}

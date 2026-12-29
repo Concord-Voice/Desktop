@@ -40,6 +40,8 @@ native/
 ├── rust-toolchain.toml                  # stable + rustfmt + clippy
 ├── deny.toml                            # cargo-deny v2 schema
 ├── README.md                            # build, cross-compile, fuzzing, ABI stability
+├── scripts/
+│   └── verify-windows-c-abi.cmd         # Windows MSVC C ABI verification script
 ├── concord-media/                       # #![forbid(unsafe_code)], zero binding types
 │   ├── Cargo.toml                       # default = [], test-utils = []
 │   ├── src/
@@ -138,7 +140,7 @@ No C `enum` types cross the ABI boundary (prevents `-fshort-enums` mismatch on `
   - H.264 (`5`): `base = in_len.checked_add(38)?; base.checked_add(in_len.checked_add(39)? / 2)`.
 - Input and output buffers MUST NOT overlap; `concord-media-ffi` checks pointer ranges and returns `CM_ERR_INVALID_ARG` before constructing slices.
 - `(NULL, 0)` maps safely to `&[]` (supports 0-byte Opus DTX); `(NULL, len > 0)` returns `CM_ERR_INVALID_ARG`.
-- `*out_miss` (when non-null) is zeroed on entry to `cm_decrypt_frame`. `*out_len` is zeroed on error except `CM_ERR_BUFFER_TOO_SMALL`, where it receives the required size and `out_buf` is untouched.
+- `*opt_miss` (when non-null) is zeroed on entry to `cm_decrypt_frame`. `*out_len` is zeroed on error except `CM_ERR_BUFFER_TOO_SMALL`, where it receives the required size and `out_buf` is untouched.
 - Every `extern "C"` entrypoint wraps its body in `std::panic::catch_unwind`; poisoned `RwLock` returns `CM_ERR_INTERNAL`.
 
 ---

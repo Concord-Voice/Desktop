@@ -66,6 +66,7 @@ SPDX URLs:
 - **CC0-1.0** — [https://creativecommons.org/publicdomain/zero/1.0/](https://creativecommons.org/publicdomain/zero/1.0/)
 - **CC-BY-3.0** — [https://creativecommons.org/licenses/by/3.0/](https://creativecommons.org/licenses/by/3.0/)
 - **CC-BY-4.0** — [https://creativecommons.org/licenses/by/4.0/](https://creativecommons.org/licenses/by/4.0/)
+- **Unicode-3.0** — [https://spdx.org/licenses/Unicode-3.0.html](https://spdx.org/licenses/Unicode-3.0.html)
 
 Each npm package's own copyright notice and license file ships with the
 application, inside the package's directory in the application archive

@@ -164,6 +164,9 @@ impl MediaSession {
         now_ms: u64,
     ) -> Result<(), MediaError> {
         self.assert_active()?;
+        if key_version == 0 {
+            return Err(MediaError::InvalidArg);
+        }
         if key_version < self.current_key_version {
             return Err(MediaError::VersionDowngrade);
         }
@@ -181,6 +184,9 @@ impl MediaSession {
     /// after [`OVERLAP_RETIRE_MS`].
     pub fn set_min_key_version(&mut self, key_version: u32, now_ms: u64) -> Result<(), MediaError> {
         self.assert_active()?;
+        if key_version == 0 {
+            return Err(MediaError::InvalidArg);
+        }
         if key_version < self.current_key_version {
             return Err(MediaError::VersionDowngrade);
         }
@@ -212,6 +218,9 @@ impl MediaSession {
         now_ms: u64,
     ) -> Result<(), MediaError> {
         self.assert_active()?;
+        if key_version == 0 {
+            return Err(MediaError::InvalidArg);
+        }
         if key_id > MAX_EXPLICIT_EPOCH_GAP {
             return Err(MediaError::EpochGapTooLarge);
         }
@@ -241,6 +250,9 @@ impl MediaSession {
     ) -> Result<(), MediaError> {
         let res = (|| {
             self.assert_active()?;
+            if key_version == 0 {
+                return Err(MediaError::InvalidArg);
+            }
             let key = Arc::new(FrameKey::from_raw(frame_key));
             self.remember_decrypt_key(peer_id, key_version, key_id, key, now_ms)
         })();

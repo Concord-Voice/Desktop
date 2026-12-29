@@ -17,10 +17,11 @@ pass=0; fail=0
 # $3 = pr-ci native node, $4 = main-ci native node.
 scaffold() {
   local d="$1"; rm -rf "$d"; mkdir -p "$d"
+  local media_node="${5-$GOOD_MEDIA_NODE}"
   cp "${ROOT}/.github/workflows/nightly-native-audiocap.yml" "${d}/nightly-native-audiocap.yml"
   printf '%s\n' "name: Native Audiocap" "$2" "jobs:" "  addon-build:" "    runs-on: ubuntu-latest" > "${d}/native-audiocap.yml"
   printf '%s\n' "name: Native Media" "$2" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${d}/native-media.yml"
-  printf '%s\n' "name: PR CI" "on:" "  pull_request:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$3" "$GOOD_MEDIA_NODE" > "${d}/pr-ci.yml"
+  printf '%s\n' "name: PR CI" "on:" "  pull_request:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$3" "$media_node" > "${d}/pr-ci.yml"
   printf '%s\n' "name: Main CI" "on:" "  push:" "jobs:" "  ioc:" "    uses: ./.github/workflows/ioc-scanning.yml" "$4" > "${d}/main-ci.yml"
 }
 
@@ -126,13 +127,34 @@ scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" ""
 printf '%s\n' "name: Native Media" "on:" "  workflow_call:" "  pull_request:" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${TMP}/wf/native-media.yml"
 check "native-media regrows its own pull_request trigger" fail
 
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" ""
+printf '%s\n' "name: Native Media" "on:" "  workflow_call:" "  workflow_dispatch:" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${TMP}/wf/native-media.yml"
+check "native-media regrows workflow_dispatch trigger" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" ""
+printf '%s\n' "name: Native Media" "on:" "  workflow_call:" "  push:" "    branches: [main]" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${TMP}/wf/native-media.yml"
+check "native-media regrows push trigger" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" ""
+printf '%s\n' "name: Native Media" "on:" "  workflow_call:" "  pull_request_target:" "jobs:" "  verify:" "    runs-on: ubuntu-latest" > "${TMP}/wf/native-media.yml"
+check "native-media regrows pull_request_target trigger" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" "" $'  native-media:\n    needs: [detect-changes]\n    uses: ./.github/workflows/native-media.yml'
+check "pr-ci drops needs: ioc on native-media" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" "" ""
+check "pr-ci deletes native-media job" fail
+
+scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" "" $'  native-media:\n    needs: [ioc]\n    uses: ./.github/workflows/some-other.yml'
+check "pr-ci points native-media at wrong workflow" fail
+
 scaffold "${TMP}/wf" "$GOOD_TRIGGER" "$GOOD_NODE" "$GOOD_MEDIA_NODE"
 check "main-ci regrows native-media node" fail
 
 echo
 # An assertion FLOOR: a suite whose helpers stop running would otherwise print
 # "passed 0, failed 0" and exit 0.
-MIN_CASES=17
+MIN_CASES=23
 if [ "$((pass + fail))" -lt "$MIN_CASES" ]; then
   echo "ONLY $((pass + fail)) cases ran; expected at least ${MIN_CASES}." >&2
   exit 1

@@ -115,7 +115,7 @@ unsafe fn read_slice<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], CmStatu
     if len == 0 {
         return Ok(&[]);
     }
-    if ptr.is_null() {
+    if ptr.is_null() || len > isize::MAX as usize {
         return Err(CM_ERR_INVALID_ARG);
     }
     Ok(unsafe { slice::from_raw_parts(ptr, len) })
@@ -498,6 +498,9 @@ pub unsafe extern "C" fn cm_encrypt_frame(
         if ctx.is_null() || (out_buf.is_null() && out_cap > 0) {
             return CM_ERR_INVALID_ARG;
         }
+        if in_len > isize::MAX as usize || out_cap > isize::MAX as usize {
+            return CM_ERR_INVALID_ARG;
+        }
         if ranges_overlap(in_buf, in_len, out_buf, out_cap) {
             return CM_ERR_INVALID_ARG;
         }
@@ -528,6 +531,15 @@ pub unsafe extern "C" fn cm_encrypt_frame(
             Ok(bytes) => bytes,
             Err(err) => return map_error(err),
         };
+
+        {
+            let Ok(session) = ctx_ref.session.read() else {
+                return CM_ERR_INTERNAL;
+            };
+            if session.is_destroyed() {
+                return CM_ERR_DESTROYED;
+            }
+        }
 
         unsafe { write_output(out_buf, out_cap, out_len, &encrypted) }
     })
@@ -593,6 +605,9 @@ pub unsafe extern "C" fn cm_decrypt_frame(
         }
         unsafe { *out_len = 0 };
         if ctx.is_null() || (out_buf.is_null() && out_cap > 0) {
+            return CM_ERR_INVALID_ARG;
+        }
+        if in_len > isize::MAX as usize || out_cap > isize::MAX as usize {
             return CM_ERR_INVALID_ARG;
         }
         if ranges_overlap(in_buf, in_len, out_buf, out_cap) {

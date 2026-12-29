@@ -18,11 +18,14 @@ cd native
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test --release --test fuzz_smoke -- --ignored
+cargo test -p concord-media --features test-utils
+cargo test -p concord-media --features test-utils --release --test fuzz_smoke -- --ignored
 cargo build -p concord-media-ffi --release --locked
 ```
 
 ### C11 & C++20 Header Verification
+
+Run from the repository root (`cd ..` if you are inside `native/`):
 
 ```bash
 # C11 ABI + ASAN/UBSAN test (Linux; omit -ldl on macOS if unneeded)
@@ -66,9 +69,9 @@ cargo +nightly fuzz run fuzz_decrypt_dispatch
 
 ## Security & ABI Notes
 
-- `concord-media-ffi` never enables `concord-media/test-utils` (OS CSPRNG only).
+- `concord-media-ffi` never enables `concord-media/test-utils` (OS CSPRNG only; `fuzz_entry` and `FixedNonceSource` are gated behind `test-utils`).
 - No C `enum` types appear in `concord_media_v6.h` (`CmScheme = uint8_t`, `CmStatus = int32_t`).
 - `cm_ctx_zeroize` wipes all key material and tombstones the handle (`CM_ERR_DESTROYED`).
 - Input and output buffers must not overlap.
 - `opt_session_salt` must be `NULL` with length `0` in v6 (`CM_ERR_UNSUPPORTED` otherwise).
-- `key_version == 0` is rejected at the C ABI boundary (`CM_ERR_INVALID_ARG`).
+- `key_version == 0` is rejected in both `concord-media` and at the C ABI boundary (`CM_ERR_INVALID_ARG`).

@@ -8,6 +8,7 @@
 pub mod av1;
 pub mod error;
 pub mod fifo_map;
+#[cfg(any(test, feature = "test-utils"))]
 pub mod fuzz_entry;
 pub mod h264;
 pub mod kdf;

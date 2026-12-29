@@ -380,11 +380,11 @@ repos:
   - repo: local
     hooks:
       - id: check-native-ioc-gate
-        name: 'native-audiocap stays IOC-gated (ADR-0018)'
+        name: 'native-audiocap and native-media stay IOC-gated (ADR-0018)'
         entry: scripts/check-native-ioc-gate.sh
         language: python
         additional_dependencies: ['PyYAML==6.0.3']
-        files: '^(\.github/workflows/(native-audiocap|nightly-native-audiocap|ioc-scanning|pr-ci|main-ci)\.yml|scripts/check-native-ioc-gate\.sh)$'
+        files: '^(\.github/workflows/(native-audiocap|native-media|nightly-native-audiocap|ioc-scanning|pr-ci|main-ci)\.yml|scripts/check-native-ioc-gate\.sh)$'
         pass_filenames: false
 
       - id: test-check-native-ioc-gate

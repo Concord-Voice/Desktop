@@ -32,6 +32,9 @@ jobs:
       - name: Run unit, golden-vector, lifecycle, and FFI tests
         working-directory: native
         run: cargo test --workspace --locked
+      - name: Run deterministic golden-vector and fast fuzz tests (test-utils)
+        working-directory: native
+        run: cargo test -p concord-media --features test-utils --locked
       - name: Build release staticlib (no test-utils)
         working-directory: native
         run: cargo build -p concord-media-ffi --release --locked
@@ -104,7 +107,7 @@ jobs:
           fetch-depth: 1
       - name: Run deterministic corpus and mutation smoke tests
         working-directory: native
-        run: cargo test -p concord-media --release --locked --test fuzz_smoke -- --ignored
+        run: cargo test -p concord-media --features test-utils --release --locked --test fuzz_smoke -- --ignored
 
   staticlib-matrix:
     name: Staticlib — ${{ matrix.label }}

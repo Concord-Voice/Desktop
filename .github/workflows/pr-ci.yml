@@ -287,7 +287,7 @@ jobs:
     # internal-reference P3/P8.5: !cancelled()
     # removes default needs-success chaining so detector failure is conservative;
     # explicit IOC success still precedes every repository-code execution.
-    if: ${{ !inputs.enforcement-only && !cancelled() && needs.ioc.result == 'success' && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.static_guards || needs.detect-changes.outputs.spa == 'true' || needs.detect-changes.outputs.services == 'true') }}
+    if: ${{ !inputs.enforcement-only && !cancelled() && needs.ioc.result == 'success' && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.static_guards || needs.detect-changes.outputs.spa == 'true' || needs.detect-changes.outputs.services == 'true' || needs.detect-changes.outputs.native-media == 'true') }}
     # Formerly sized 2 or 4 vCPU by self-host relevance (ADR-0016). GitHub's
     # standard public-repo runner has 4 vCPU, so one label now serves both.
     runs-on: ubuntu-24.04
@@ -318,11 +318,11 @@ jobs:
           python3 -m pip install --user --quiet --disable-pip-version-check --require-hashes --only-binary=:all: -r .github/requirements-pyyaml.txt
 
       - name: Native addon IOC-gate wiring (ADR-0018)
-        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
+        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc || needs.detect-changes.outputs.native-media == 'true') }}
         run: bash scripts/check-native-ioc-gate.sh
 
       - name: Test native addon IOC-gate guard (self-test)
-        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
+        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc || needs.detect-changes.outputs.native-media == 'true') }}
         run: bash scripts/test-check-native-ioc-gate.sh
 
       # Copilot mirror guard: not used in this repository.

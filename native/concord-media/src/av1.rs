@@ -404,7 +404,10 @@ pub fn decrypt_av1_entries_with_key(
     for (i, entry) in entries.iter().enumerate() {
         out.extend_from_slice(&entry.head[..entry.head_len]);
         if let (Some(_mini), Some(iv)) = (&entry.mini, &entry.iv) {
-            let ct_and_tag = &entry.payload[MEDIA_FRAME_MINI_HEADER_SIZE..];
+            let ct_and_tag = entry
+                .payload
+                .get(MEDIA_FRAME_MINI_HEADER_SIZE..)
+                .ok_or(MediaError::Malformed)?;
             if ct_and_tag.len() < GCM_TAG_LEN {
                 return Err(MediaError::Malformed);
             }
