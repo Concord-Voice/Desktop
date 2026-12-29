@@ -48,7 +48,7 @@ import {
 import { registerVersionInfoIpc } from './ipc/versionInfo';
 import { buildBrowserWindowConfig } from './browserWindowConfig';
 import { PRODUCTION_API_BASE } from './apiBaseUrl';
-import { pinFirstPartyApiOrigin } from './firstPartyOrigin';
+import { firstPartyApiOrigin, pinFirstPartyApiOrigin } from './firstPartyOrigin';
 import { revealLoadFailure } from './loadFailureVisibility';
 import { loadWindowState, attachWindowState } from './windowState';
 import { isWayland } from './waylandDetect';
@@ -234,6 +234,7 @@ import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/c
 import {
   IPC_CONTRACT_VERSION,
   type CredentialOwner,
+  type RestoreSessionResult,
   type SelfHostedMediaEndpointResult,
   type SelfHostedProbeResult,
 } from './ipcContract';
@@ -4007,16 +4008,6 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
 // useEffect twice, causing two IPC calls.  Without dedup each call would
 // trigger a separate token rotation, wasting rotations and widening the
 // window for race conditions.
-type RestoreSessionResult = {
-  status: string;
-  accessToken?: string;
-  sessionId?: string;
-  apiBase?: string;
-  e2eeKeys?: unknown;
-  rememberMe?: boolean;
-  credentialOwner?: CredentialOwner;
-  pendingE2EEUnlock?: boolean;
-};
 // Keyed by connection (#86): a shared promise would hand one connection's restored
 // access token to another connection's renderer. Each entry also carries the generation
 // that started it, and only a caller at that same generation joins it: a document that
@@ -4160,13 +4151,47 @@ function bindOwnerlessErasureLinks(owner: CredentialOwner): void {
   drainErasureConfirmations();
 }
 
+function canonicalHttpOrigin(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.origin === 'null'
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function allowedRestoreOriginFor(sender: ConnectionSender): string | null {
+  const origin = canonicalHttpOrigin(sender.service.origin);
+  if (origin === null || origin !== sender.service.origin) return null;
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    return !app.isPackaged || origin === firstPartyApiOrigin() ? origin : null;
+  }
+  if (sender.service.kind === 'selfhost') {
+    return isValidatedSelfHostedApiBase(origin) ? origin : null;
+  }
+  return null;
+}
+
 registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
   const connectionId = sender.ref.connectionId;
   const inFlight = restoreSessionByConnection.get(connectionId);
   if (inFlight?.generation === sender.ref.generation) return inFlight.promise;
 
   const isSaas = sender.service.serviceId === SAAS_SERVICE_ID;
+  const expectedOrigin = allowedRestoreOriginFor(sender);
   const restore: Promise<RestoreSessionResult> = (async () => {
+    if (expectedOrigin === null) {
+      return { status: 'no_session' };
+    }
     // The sender's own custody (#86), and every read below stays on it. Each await
     // is followed by a check that the connection is still at the generation that
     // asked, so a reload or a dispose in between abandons the restore.
@@ -4174,8 +4199,12 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     const ownerIfActive = (): CredentialOwner | null =>
       isSenderCurrent(sender) ? custody.getCredentialCustodyState().credentialOwner : null;
     const restored = await custody.restoreRefreshToken();
-    if (restored.status !== 'ok') {
-      return { status: restored.status };
+    if (
+      restored.status !== 'ok' ||
+      canonicalHttpOrigin(restored.apiBase) !== expectedOrigin ||
+      allowedRestoreOriginFor(sender) !== expectedOrigin
+    ) {
+      return { status: restored.status === 'ok' ? 'no_session' : restored.status };
     }
     const restoreOwner = ownerIfActive();
     if (restoreOwner === null) {
@@ -4216,7 +4245,12 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
       // these keys paired with the access token above.
       const e2eeKeys = await custody.restoreE2EEKeys();
       const state = custody.getCredentialCustodyState();
-      if (!isSenderCurrent(sender) || state.credentialOwner !== restoreOwner) {
+      if (
+        !isSenderCurrent(sender) ||
+        state.credentialOwner !== restoreOwner ||
+        allowedRestoreOriginFor(sender) !== expectedOrigin ||
+        canonicalHttpOrigin(custody.getCredentialApiBase()) !== expectedOrigin
+      ) {
         return { status: 'refresh_failed' };
       }
       // Only the saas restore verifies the owner an erasure link is fenced by: owner
@@ -4227,7 +4261,7 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
         status: 'restored',
         accessToken: refreshResult.accessToken,
         sessionId: refreshResult.sessionId,
-        apiBase: sender.service.origin,
+        apiBase: expectedOrigin,
         e2eeKeys,
         rememberMe: restored.rememberMe,
         credentialOwner: state.credentialOwner,

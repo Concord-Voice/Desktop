@@ -587,6 +587,25 @@ export interface RefreshResult {
   mfaDefaultMethod?: string;
 }
 
+/**
+ * Result shape returned by `auth:restoreSession` in the main process and
+ * relayed to the renderer via preload. Single source of truth.
+ */
+export interface RestoreSessionResult {
+  status: string;
+  accessToken?: string;
+  sessionId?: string;
+  apiBase?: string;
+  e2eeKeys?: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  } | null;
+  rememberMe?: boolean;
+  credentialOwner?: CredentialOwner;
+  pendingE2EEUnlock?: boolean;
+}
+
 export type SelfHostedProbeInput =
   | string
   | {

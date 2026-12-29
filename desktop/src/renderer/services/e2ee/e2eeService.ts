@@ -483,21 +483,25 @@ class E2EEService {
    * Initialize from stored session keys (restored from safeStorage).
    * Imports raw key bytes as non-extractable CryptoKey objects.
    */
-  async initializeFromStoredKeys(keys: E2EESessionKeys): Promise<void> {
+  async initializeFromStoredKeys(
+    keys: E2EESessionKeys,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<void> {
     // Same commit fence as initialize()/finalizeKeys(): snapshot the generation
     // before the importKey awaits, re-import into LOCALS, and only publish the
     // singleton fields once no teardown fired. Restore has no Argon2id window
     // (only two fast importKey ops), but it is the same publish surface — a
     // 401 -> nuclearReset landing between the two awaits would otherwise leave a
     // ready=true / wrappingKey=null split-brain and resurrect sessionKeys for
-    // the torn-down account (CWE-212, #2199). This mirrors finalizeKeys' commit
-    // discipline; this path takes no guard, so the generation check is the fence.
-    // keyClearGeneration (destruction-only), NOT keySessionGeneration — see the
-    // field comment (same-session recoveryReset must not abort a commit).
-    const startGeneration = this.keyClearGeneration;
-    // This restore is now the newest initialization attempt — a still-pending
-    // earlier attempt (or one that starts later) supersedes/aborts per the
-    // initAttemptSequence contract (Codex P1, PR #2337).
+    // the torn-down account (CWE-212, #2199). keyClearGeneration
+    // (destruction-only), NOT keySessionGeneration — same-session recoveryReset
+    // must not abort a commit.
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Check guard and teardown epoch BEFORE claiming initAttemptSequence so a
+    // stale restore can never abort a newer login's in-flight derivation.
+    if (!initializationIsCurrent(guard)) return;
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
     const attempt = ++this.initAttemptSequence;
     const wrappingRaw = base64ToArrayBuffer(keys.wrappingKeyBase64);
     const prefsRaw = base64ToArrayBuffer(keys.preferencesKeyBase64);
@@ -509,7 +513,7 @@ class E2EEService {
       false,
       ['wrapKey', 'unwrapKey']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
     const preferencesKey = await crypto.subtle.importKey(
       'raw',
       prefsRaw,
@@ -517,7 +521,7 @@ class E2EEService {
       false,
       ['encrypt', 'decrypt']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
 
     // Synchronous commit — no await between the gate above and setReady().
     this.wrappingKey = wrappingKey;

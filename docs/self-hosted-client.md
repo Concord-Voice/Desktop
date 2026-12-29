@@ -129,6 +129,37 @@ an origin or do not match the active server base are discarded on rehydrate/star
 confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
 Session storage never mutates the runtime server base.
 
+**Session restore binding (implementation status).** Historically, cold self-hosted
+session restores refreshed against the saved service while `auth:restoreSession` omitted
+`apiBase` and renderer startup fell back to the build-default CVNet origin (tracked in
+[Security#17](https://github.com/Concord-Voice/Security/issues/17), VulnHunter
+`VULN-008`, `VULN-090`, and `VULN-091`, and Design of Record §§2.1, 3–4). Those
+historical findings are preserved for record; the current implementation enforces binding
+end to end without changing `IPC_CONTRACT_VERSION` (49) or `SPA_MIN_CONTRACT` (19):
+
+- **Main & preload:** `RestoreSessionResult` is shared from
+  `desktop/src/main/ipcContract.ts` across main and preload. `tokenManager` re-checks
+  canonical origin ownership and packaged approval (`firstPartyApiOrigin()` for SaaS,
+  `isValidatedSelfHostedApiBase()` for self-hosted) for both disk and in-memory restores.
+  `auth:restoreSession` verifies sender origin ownership and self-hosted approval before
+  and after async steps, cross-checks `restored.apiBase` and the active profile origin
+  against `sender.service.origin`, and returns the validated canonical origin without
+  logging origins, tokens, or keys.
+- **Renderer startup:** `desktop/src/renderer/utils/auth/sessionRestore.ts` fails closed
+  on `unavailable` boot mode, rejected IPC calls, invalid `credentialOwner`, or missing,
+  malformed, non-HTTP(S), credential/path/query/fragment-bearing, or mismatched `apiBase`
+  values (using owner-fenced `clearTokensIfOwner` when an owner is present). In `legacy`
+  mode it binds `setRuntimeServerBase` and refreshes `clientConfigService` before E2EE
+  restore and `beginAuthLifecycleIfCurrent`; in `connection` mode it enforces exact
+  equality against the boot-immutable `bootConnection().identity.apiOrigin`.
+- **Supersession & unlock gating:** `e2eeService.initializeFromStoredKeys` accepts a
+  guard and teardown epoch and checks both before claiming `initAttemptSequence`.
+  `postLoginHydrationLifecycle` aborts active hydration on runtime server selection
+  changes. Concurrent sign-in, logout, teardown, or server switches fence late restore
+  commits and failure resets. While `needsSSOUnlock` is true, post-login hydration and
+  authenticated content effects (conversations, badge sync, privacy/age status, MFA
+  status) remain held until unlock completes.
+
 **Main-process auth transport and cookie isolation.** Token refresh, logout, attestation,
 and SSO/MFA requests in the main process run through `authFetch`
 (`desktop/src/main/authFetch.ts`). `authFetch` pins the target URL to the approved

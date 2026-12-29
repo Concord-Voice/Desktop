@@ -15,6 +15,7 @@ import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { extractInviteCodes } from '@/renderer/utils/messaging/inviteUrl';
+import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 const mockDirectMessagesView = vi.hoisted(() => ({ shouldThrow: false }));
@@ -95,7 +96,11 @@ vi.mock('@/renderer/components/Auth/SSOEagerUnlock', () => ({
   ),
 }));
 vi.mock('@/renderer/services/system/clientConfigService', () => ({
-  clientConfigService: { start: vi.fn(), stop: vi.fn() },
+  clientConfigService: {
+    start: vi.fn(),
+    stop: vi.fn(),
+    resetAndRefreshRuntimeServer: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   detectCodecCapabilities: vi.fn().mockResolvedValue({}),
@@ -389,6 +394,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -431,6 +437,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -445,7 +452,11 @@ describe('App', () => {
     });
     // E2EE initialized from the memory-restored keys, AND post-login state
     // hydrated — not the old authenticated-but-empty half-restore.
-    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(e2eeKeys);
+    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(
+      e2eeKeys,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
+      undefined
+    );
     await waitFor(() => expect(mockHydratePostLogin).toHaveBeenCalledTimes(1));
   });
 
@@ -462,6 +473,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -494,9 +506,11 @@ describe('App', () => {
   });
 
   it('gates a restored credential with pending E2EE custody before hydration', async () => {
+    const fetchConversations = vi.spyOn(useDMStore.getState(), 'fetchConversations');
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: true,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -510,10 +524,23 @@ describe('App', () => {
     });
     expect(mockInitializeFromStoredKeys).not.toHaveBeenCalled();
     expect(mockHydratePostLogin).not.toHaveBeenCalled();
+    expect(fetchConversations).not.toHaveBeenCalled();
     expect(useE2EEStore.getState()).toMatchObject({
       needsSSOUnlock: true,
       ssoCredentialOwner: 41,
     });
+    fetchConversations.mockRestore();
+  });
+
+  it('clears isRestoring when restoreSession rejects instead of hanging', async () => {
+    const restoreSession = vi.fn().mockRejectedValue(new Error('ipc refused'));
+    Object.assign(globalThis.electron ?? {}, { restoreSession });
+
+    render(<App />);
+
+    await waitFor(() => expect(mockGracefulReset).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('auth-flow')).toBeInTheDocument());
+    expect(useAuthStore.getState().accessToken).toBeNull();
   });
 
   // ── App structure ──
