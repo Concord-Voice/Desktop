@@ -15,8 +15,8 @@ import {
   type AgeClaimKind,
   type AgeClaimObligationSource,
   type AgeClaimV2,
-  type ObligationLevel,
-} from '../../../../shared/age';
+} from '../../../../shared/age/ageClaimCanonicalV2';
+import type { ObligationLevel } from '../../../../shared/age';
 import type { AgeClaimAssuranceMetadata } from '../../../../shared/sso';
 import { e2eeService } from '../../e2ee/e2eeService';
 import { apiFetch } from '../apiClient';
