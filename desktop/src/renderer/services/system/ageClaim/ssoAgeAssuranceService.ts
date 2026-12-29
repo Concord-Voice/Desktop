@@ -17,6 +17,9 @@ import { submitSignedAgeClaim, type AgeClaimResult } from './ageClaimService';
 export const AGE_REQUIREMENT_DISABLED_NOTICE =
   "Your account has been disabled because it did not meet Concord's minimum age requirement. If you believe this is a mistake, please contact support to request a review.";
 
+// `invalid_signature` is intentionally excluded: silent E2EE device-key
+// re-initialization cannot run without the user's passphrase, so a stale
+// device key degrades cleanly to interactive DOB attestation in NsfwContentGate.
 const RETRYABLE_CODES = new Set([
   'unavailable',
   'stale_key_version',
