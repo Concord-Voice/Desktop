@@ -54,10 +54,7 @@ const VALID_DESCRIPTOR = {
 describe('serviceDescriptor', () => {
   it('parses a valid v1 descriptor and strips prototype-pollution keys', () => {
     const raw = JSON.parse(
-      JSON.stringify({ ...VALID_DESCRIPTOR, extraField: 'ignored' }).replace(
-        '{',
-        '{"__proto__":{"polluted":true},'
-      )
+      `{"__proto__":{"polluted":true},${JSON.stringify({ ...VALID_DESCRIPTOR, extraField: 'ignored' }).slice(1)}`
     );
     const result = parseServiceDescriptor(raw);
     expect(result.ok).toBe(true);
