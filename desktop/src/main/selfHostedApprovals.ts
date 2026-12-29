@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -124,9 +125,9 @@ export function appendApprovalRecord(record: ApprovalRecord): boolean {
   }
   const next: ApprovalsFile = { version: 2, approvals: [...approvals, record] };
   const dest = approvalsPath();
-  const tmp = `${dest}.${process.pid}.tmp`;
+  const tmp = `${dest}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, dest); // same-directory atomic
     cache = null;
     const latest = findApprovalRecord(record.origin);
@@ -169,9 +170,9 @@ export function removeApprovalRecords(origin: string): boolean {
   if (remaining.length === existing.length) return true;
   const next: ApprovalsFile = { version: 2, approvals: remaining };
   const dest = approvalsPath();
-  const tmp = `${dest}.${process.pid}.tmp`;
+  const tmp = `${dest}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, dest);
     cache = null;
     return findApprovalRecord(origin) === undefined;

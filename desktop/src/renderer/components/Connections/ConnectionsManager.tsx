@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
-import { useConnectionsCatalog } from '../../hooks/useConnectionsCatalog';
+import type { ConnectionCatalogEntry } from '../../../shared/connectionCatalog';
+import {
+  useConnectionsCatalog,
+  type ConnectionsCatalogState,
+} from '../../hooks/useConnectionsCatalog';
 import ServerInput from '../Auth/ServerInput';
 import { ConnectionCard } from './ConnectionCard';
 import './ConnectionsManager.css';
@@ -10,6 +14,97 @@ interface ConnectionsManagerProps {
   readonly onBack?: () => void;
   readonly onJoinConcordVoice?: () => void;
 }
+
+interface SelfHostedConnectionsSectionProps {
+  readonly catalog: ConnectionsCatalogState;
+  readonly entries: readonly ConnectionCatalogEntry[];
+  readonly mode: 'settings' | 'pre-login';
+}
+
+const SelfHostedConnectionsSection: React.FC<SelfHostedConnectionsSectionProps> = ({
+  catalog,
+  entries,
+  mode,
+}) => (
+  <section id="section-self-hosted-connections" className="connections-section">
+    <h3 className="connections-section-title">Self-Hosted Connections</h3>
+    {catalog.loading && <p className="connections-empty">Loading saved connections…</p>}
+    {!catalog.loading && entries.length === 0 && (
+      <p className="connections-empty">
+        No self-hosted connections saved yet. Add a server address below to get started.
+      </p>
+    )}
+    {!catalog.loading && entries.length > 0 && (
+      <div className="connections-list">
+        {entries.map((entry) => (
+          <ConnectionCard
+            key={entry.serviceId}
+            entry={entry}
+            isChecking={catalog.checkingIds.has(entry.serviceId)}
+            isBusy={catalog.busyId === entry.serviceId}
+            mode={mode}
+            onOpen={(id) => void catalog.openConnection(id)}
+            onCheck={(id) => void catalog.checkReachability(id)}
+            onSaveLabel={catalog.setLabel}
+            onClearSignIn={(id) => void catalog.clearSignIn(id)}
+            onForget={(id) => void catalog.forgetConnection(id)}
+          />
+        ))}
+      </div>
+    )}
+  </section>
+);
+
+interface AddConnectionSectionProps {
+  readonly showAddForm: boolean;
+  readonly mode: 'settings' | 'pre-login';
+  readonly hasSavedSelfHosted: boolean;
+  readonly onShowAddForm: () => void;
+  readonly onHideAddForm: () => void;
+  readonly onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  readonly onConnected: (url: string) => void;
+  readonly onBack?: () => void;
+}
+
+const AddConnectionSection: React.FC<AddConnectionSectionProps> = ({
+  showAddForm,
+  mode,
+  hasSavedSelfHosted,
+  onShowAddForm,
+  onHideAddForm,
+  onKeyDown,
+  onConnected,
+  onBack,
+}) => (
+  <section id="section-add-connection" className="connections-section" onKeyDown={onKeyDown}>
+    <h3 className="connections-section-title">Add Connection</h3>
+    {!showAddForm && (
+      <div className="connections-footer-actions">
+        <button
+          type="button"
+          className="connection-btn connection-btn--primary"
+          onClick={onShowAddForm}
+        >
+          Add self-hosted server
+        </button>
+      </div>
+    )}
+    {showAddForm && (
+      <div className="connections-add-panel">
+        <ServerInput
+          onConnect={onConnected}
+          onBack={() => {
+            if (mode === 'pre-login' && !hasSavedSelfHosted && onBack) {
+              onBack();
+            } else {
+              onHideAddForm();
+            }
+          }}
+        />
+      </div>
+    )}
+  </section>
+);
 
 /**
  * Shared Connections manager used by both Settings > Connections and the
@@ -100,67 +195,19 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
       )}
 
       {catalog.supported && (
-        <section id="section-self-hosted-connections" className="connections-section">
-          <h3 className="connections-section-title">Self-Hosted Connections</h3>
-          {catalog.loading && <p className="connections-empty">Loading saved connections…</p>}
-          {!catalog.loading && !hasSavedSelfHosted && (
-            <p className="connections-empty">
-              No self-hosted connections saved yet. Add a server address below to get started.
-            </p>
-          )}
-          {!catalog.loading && hasSavedSelfHosted && (
-            <div className="connections-list">
-              {selfHostedEntries.map((entry) => (
-                <ConnectionCard
-                  key={entry.serviceId}
-                  entry={entry}
-                  isChecking={catalog.checkingIds.has(entry.serviceId)}
-                  isBusy={catalog.busyId === entry.serviceId}
-                  mode={mode}
-                  onOpen={(id) => void catalog.openConnection(id)}
-                  onCheck={(id) => void catalog.checkReachability(id)}
-                  onSaveLabel={catalog.setLabel}
-                  onClearSignIn={(id) => void catalog.clearSignIn(id)}
-                  onForget={(id) => void catalog.forgetConnection(id)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+        <SelfHostedConnectionsSection catalog={catalog} entries={selfHostedEntries} mode={mode} />
       )}
 
-      <section
-        id="section-add-connection"
-        className="connections-section"
+      <AddConnectionSection
+        showAddForm={showAddForm}
+        mode={mode}
+        hasSavedSelfHosted={hasSavedSelfHosted}
+        onShowAddForm={() => setShowAddForm(true)}
+        onHideAddForm={() => setShowAddForm(false)}
         onKeyDown={handleAddKeyDown}
-      >
-        <h3 className="connections-section-title">Add Connection</h3>
-        {!showAddForm && (
-          <div className="connections-footer-actions">
-            <button
-              type="button"
-              className="connection-btn connection-btn--primary"
-              onClick={() => setShowAddForm(true)}
-            >
-              Add self-hosted server
-            </button>
-          </div>
-        )}
-        {showAddForm && (
-          <div className="connections-add-panel">
-            <ServerInput
-              onConnect={handleServerConnected}
-              onBack={() => {
-                if (mode === 'pre-login' && !hasSavedSelfHosted && onBack) {
-                  onBack();
-                } else {
-                  setShowAddForm(false);
-                }
-              }}
-            />
-          </div>
-        )}
-      </section>
+        onConnected={handleServerConnected}
+        onBack={onBack}
+      />
 
       {mode === 'pre-login' && onBack && (
         <div className="connections-footer-actions">

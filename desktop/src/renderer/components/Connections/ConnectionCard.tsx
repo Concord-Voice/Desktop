@@ -31,6 +31,208 @@ function isViewingSaasDocument(): boolean {
   return boot.mode === 'legacy' || (boot.mode === 'connection' && boot.identity.kind === 'saas');
 }
 
+interface LabelEditorProps {
+  readonly serviceId: string;
+  readonly placeholder: string;
+  readonly draftLabel: string;
+  readonly isBusy: boolean;
+  readonly onChange: (value: string) => void;
+  readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+  readonly onSave: () => void;
+  readonly onCancel: () => void;
+}
+
+const ConnectionLabelEditor: React.FC<LabelEditorProps> = ({
+  serviceId,
+  placeholder,
+  draftLabel,
+  isBusy,
+  onChange,
+  onKeyDown,
+  onSave,
+  onCancel,
+}) => (
+  <div className="connection-card-edit">
+    <label htmlFor={`connection-label-${serviceId}`} className="connection-field-label">
+      Local label (stored on this device only)
+    </label>
+    <div className="connection-card-edit-row">
+      <input
+        id={`connection-label-${serviceId}`}
+        type="text"
+        className="connection-label-input"
+        maxLength={64}
+        value={draftLabel}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        autoFocus
+      />
+      <button
+        type="button"
+        className="connection-btn connection-btn--primary"
+        disabled={isBusy}
+        onClick={onSave}
+      >
+        Save label
+      </button>
+      <button type="button" className="connection-btn" onClick={onCancel}>
+        Cancel
+      </button>
+    </div>
+  </div>
+);
+
+interface SaasCardActionsProps {
+  readonly entry: ConnectionCatalogEntry;
+  readonly targetDesc: string;
+  readonly isChecking: boolean;
+  readonly isBusy: boolean;
+  readonly onOpen: (serviceId: string) => void;
+  readonly onCheck: (serviceId: string) => void;
+  readonly onJoinConcordVoice?: () => void;
+}
+
+const SaasCardActions: React.FC<SaasCardActionsProps> = ({
+  entry,
+  targetDesc,
+  isChecking,
+  isBusy,
+  onOpen,
+  onCheck,
+  onJoinConcordVoice,
+}) => {
+  const joinLabel = entry.hasActiveSession
+    ? 'Switch to Concord Voice'
+    : 'Join Concord Voice (Sign in or create account)';
+  const joinText = entry.hasActiveSession ? 'Switch to Concord Voice' : 'Join Concord Voice';
+  const handleJoin = () => {
+    if (onJoinConcordVoice) {
+      onJoinConcordVoice();
+    } else {
+      onOpen(entry.serviceId);
+    }
+  };
+
+  return (
+    <>
+      {!entry.isForeground && (
+        <button
+          type="button"
+          className="connection-btn connection-btn--primary"
+          disabled={isBusy}
+          aria-label={joinLabel}
+          onClick={handleJoin}
+        >
+          {joinText}
+        </button>
+      )}
+      <button
+        type="button"
+        className="connection-btn"
+        disabled={isChecking || isBusy}
+        aria-label={`Check status for ${targetDesc}`}
+        onClick={() => onCheck(entry.serviceId)}
+      >
+        {isChecking ? 'Checking…' : 'Check status'}
+      </button>
+    </>
+  );
+};
+
+interface SelfHostedCardActionsProps {
+  readonly entry: ConnectionCatalogEntry;
+  readonly status: ReturnType<typeof deriveConnectionStatus>;
+  readonly targetDesc: string;
+  readonly isChecking: boolean;
+  readonly isBusy: boolean;
+  readonly editing: boolean;
+  readonly mode: 'settings' | 'pre-login';
+  readonly onOpen: (serviceId: string) => void;
+  readonly onCheck: (serviceId: string) => void;
+  readonly onStartRename: () => void;
+  readonly onClearSignIn: (serviceId: string) => void;
+  readonly onForget: (serviceId: string) => void;
+}
+
+const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
+  entry,
+  status,
+  targetDesc,
+  isChecking,
+  isBusy,
+  editing,
+  mode,
+  onOpen,
+  onCheck,
+  onStartRename,
+  onClearSignIn,
+  onForget,
+}) => (
+  <>
+    {!entry.isForeground && (
+      <button
+        type="button"
+        className="connection-btn connection-btn--primary"
+        disabled={isBusy}
+        aria-label={`Open ${targetDesc}`}
+        onClick={() => onOpen(entry.serviceId)}
+      >
+        {mode === 'pre-login' ? 'Use server' : 'Switch to connection'}
+      </button>
+    )}
+    <button
+      type="button"
+      className="connection-btn"
+      disabled={isChecking || isBusy}
+      aria-label={`Check status for ${targetDesc}`}
+      onClick={() => onCheck(entry.serviceId)}
+    >
+      {isChecking ? 'Checking…' : 'Check status'}
+    </button>
+    {status === 'incompatible' && (
+      <button
+        type="button"
+        className="connection-btn"
+        onClick={() => void globalThis.electron?.checkForUpdates?.()}
+      >
+        Check for Updates
+      </button>
+    )}
+    {!editing && (
+      <button
+        type="button"
+        className="connection-btn"
+        disabled={isBusy}
+        aria-label={`Rename ${targetDesc}`}
+        onClick={onStartRename}
+      >
+        Rename
+      </button>
+    )}
+    {entry.persistence !== 'signed-out' && (
+      <button
+        type="button"
+        className="connection-btn"
+        disabled={isBusy}
+        aria-label={`Clear remembered sign-in for ${targetDesc}`}
+        onClick={() => onClearSignIn(entry.serviceId)}
+      >
+        Clear sign-in
+      </button>
+    )}
+    <button
+      type="button"
+      className="connection-btn connection-btn--danger"
+      disabled={isBusy}
+      aria-label={`Forget ${targetDesc}`}
+      onClick={() => onForget(entry.serviceId)}
+    >
+      Forget
+    </button>
+  </>
+);
+
 export const ConnectionCard: React.FC<ConnectionCardProps> = ({
   entry,
   isChecking,
@@ -59,13 +261,17 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
     if (ok) setEditing(false);
   };
 
+  const cancelEdit = () => {
+    setDraftLabel(entry.label ?? '');
+    setEditing(false);
+  };
+
   const handleLabelKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       // Keep Escape inside the inline edit without closing the Settings <dialog>.
       event.stopPropagation();
       event.preventDefault();
-      setDraftLabel(entry.label ?? '');
-      setEditing(false);
+      cancelEdit();
     } else if (event.key === 'Enter') {
       event.preventDefault();
       void commitLabel();
@@ -100,144 +306,47 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
       </div>
 
       {editing && (
-        <div className="connection-card-edit">
-          <label htmlFor={`connection-label-${entry.serviceId}`} className="connection-field-label">
-            Local label (stored on this device only)
-          </label>
-          <div className="connection-card-edit-row">
-            <input
-              id={`connection-label-${entry.serviceId}`}
-              type="text"
-              className="connection-label-input"
-              maxLength={64}
-              value={draftLabel}
-              placeholder={entry.displayName ?? 'Optional nickname'}
-              onChange={(e) => setDraftLabel(e.target.value)}
-              onKeyDown={handleLabelKeyDown}
-              autoFocus
-            />
-            <button
-              type="button"
-              className="connection-btn connection-btn--primary"
-              disabled={isBusy}
-              onClick={() => void commitLabel()}
-            >
-              Save label
-            </button>
-            <button
-              type="button"
-              className="connection-btn"
-              onClick={() => {
-                setDraftLabel(entry.label ?? '');
-                setEditing(false);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+        <ConnectionLabelEditor
+          serviceId={entry.serviceId}
+          placeholder={entry.displayName ?? 'Optional nickname'}
+          draftLabel={draftLabel}
+          isBusy={isBusy}
+          onChange={setDraftLabel}
+          onKeyDown={handleLabelKeyDown}
+          onSave={() => void commitLabel()}
+          onCancel={cancelEdit}
+        />
       )}
 
       <div className="connection-card-actions">
         {entry.kind === 'saas' ? (
-          <>
-            {!entry.isForeground && (
-              <button
-                type="button"
-                className="connection-btn connection-btn--primary"
-                disabled={isBusy}
-                aria-label={
-                  entry.hasActiveSession
-                    ? 'Switch to Concord Voice'
-                    : 'Join Concord Voice (Sign in or create account)'
-                }
-                onClick={() => {
-                  if (onJoinConcordVoice) {
-                    onJoinConcordVoice();
-                  } else {
-                    onOpen(entry.serviceId);
-                  }
-                }}
-              >
-                {entry.hasActiveSession ? 'Switch to Concord Voice' : 'Join Concord Voice'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="connection-btn"
-              disabled={isChecking || isBusy}
-              aria-label={`Check status for ${targetDesc}`}
-              onClick={() => onCheck(entry.serviceId)}
-            >
-              {isChecking ? 'Checking…' : 'Check status'}
-            </button>
-          </>
+          <SaasCardActions
+            entry={entry}
+            targetDesc={targetDesc}
+            isChecking={isChecking}
+            isBusy={isBusy}
+            onOpen={onOpen}
+            onCheck={onCheck}
+            onJoinConcordVoice={onJoinConcordVoice}
+          />
         ) : (
-          <>
-            {!entry.isForeground && (
-              <button
-                type="button"
-                className="connection-btn connection-btn--primary"
-                disabled={isBusy}
-                aria-label={`Open ${targetDesc}`}
-                onClick={() => onOpen(entry.serviceId)}
-              >
-                {mode === 'pre-login' ? 'Use server' : 'Switch to connection'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="connection-btn"
-              disabled={isChecking || isBusy}
-              aria-label={`Check status for ${targetDesc}`}
-              onClick={() => onCheck(entry.serviceId)}
-            >
-              {isChecking ? 'Checking…' : 'Check status'}
-            </button>
-            {status === 'incompatible' && (
-              <button
-                type="button"
-                className="connection-btn"
-                onClick={() => void globalThis.electron?.checkForUpdates?.()}
-              >
-                Check for Updates
-              </button>
-            )}
-            {!editing && (
-              <button
-                type="button"
-                className="connection-btn"
-                disabled={isBusy}
-                aria-label={`Rename ${targetDesc}`}
-                onClick={() => {
-                  setDraftLabel(entry.label ?? '');
-                  setEditing(true);
-                }}
-              >
-                Rename
-              </button>
-            )}
-            {entry.persistence !== 'signed-out' && (
-              <button
-                type="button"
-                className="connection-btn"
-                disabled={isBusy}
-                aria-label={`Clear remembered sign-in for ${targetDesc}`}
-                onClick={() => onClearSignIn(entry.serviceId)}
-              >
-                Clear sign-in
-              </button>
-            )}
-            <button
-              type="button"
-              className="connection-btn connection-btn--danger"
-              disabled={isBusy}
-              aria-label={`Forget ${targetDesc}`}
-              onClick={() => onForget(entry.serviceId)}
-            >
-              Forget
-            </button>
-          </>
+          <SelfHostedCardActions
+            entry={entry}
+            status={status}
+            targetDesc={targetDesc}
+            isChecking={isChecking}
+            isBusy={isBusy}
+            editing={editing}
+            mode={mode}
+            onOpen={onOpen}
+            onCheck={onCheck}
+            onStartRename={() => {
+              setDraftLabel(entry.label ?? '');
+              setEditing(true);
+            }}
+            onClearSignIn={onClearSignIn}
+            onForget={onForget}
+          />
         )}
       </div>
     </article>

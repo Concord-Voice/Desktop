@@ -98,6 +98,7 @@ import {
   beginPendingApproval,
   clearPendingApproval,
   commitSelfHostedApproval,
+  dirKeyForApiBase,
   isValidatedSelfHostedApiBase,
   loadApprovedSelfHostedOrigins,
   profilePathsForApiBase,
@@ -2294,6 +2295,7 @@ app.whenReady().then(async () => {
       removePersistedConnection,
       clearActiveProfileIfOrigin,
       removeProfileDir: (origin) => {
+        if (dirKeyForApiBase(origin) === '') return;
         clearProfileMetaCacheFor(origin);
         try {
           const dir = path.dirname(profilePathsForApiBase(origin).metaFile);
@@ -2325,7 +2327,7 @@ app.whenReady().then(async () => {
       },
       checkReachability: (serviceId) =>
         checkApprovedServiceReachability(serviceId, {
-          probe: (origin) => probeSelfHostedServer(origin),
+          probe: (origin) => runBoundedServerProbe(origin),
           isValidatedOrigin: isValidatedSelfHostedApiBase,
           resolveApprovedOrigin: (id) => {
             if (id === SAAS_SERVICE_ID) return firstPartyApiOrigin();
