@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { submitSignedAgeClaim } from '../../services/system/ageClaim/ageClaimService';
+import { toAgeStatusMetadata } from '../../services/system/ageClaim/ageClaimResultHelpers';
 import { type AgeSignal } from '../../services/system/ageClaim/evaluateAge';
 import { useAgeStatus } from '../../hooks/ui/useAgeStatus';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
@@ -138,18 +139,9 @@ const NsfwContentGate = () => {
       // enforces the disable on — never a second client recompute that could disagree at a
       // birthday boundary across the round-trip (#1625).
       if (result.validAge) {
-        useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth, {
-          ...(result.claimSource !== undefined ? { claimSource: result.claimSource } : {}),
-          ...(result.assuranceProvider !== undefined
-            ? { assuranceProvider: result.assuranceProvider }
-            : {}),
-          ...(result.assuredDate !== undefined ? { assuredDate: result.assuredDate } : {}),
-          ...(result.lastChange !== undefined ? { lastChange: result.lastChange } : {}),
-          ...(result.conflictFlag !== undefined ? { conflictFlag: result.conflictFlag } : {}),
-          ...(result.jurisdictionObligation !== undefined
-            ? { jurisdictionObligation: result.jurisdictionObligation }
-            : {}),
-        });
+        useAgeStatusStore
+          .getState()
+          .applyVerifiedClaim(true, result.nsfwAuth, toAgeStatusMetadata(result));
         setPhase({ kind: result.nsfwAuth ? 'unlocked' : 'verifiedLocked' });
       } else {
         useAgeStatusStore.getState().applyVerifiedClaim(false, false);

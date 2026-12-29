@@ -164,6 +164,33 @@ function parseRetryAfterSeconds(header: string | null): number | undefined {
   return delta > 0 ? Math.min(delta, MAX_RETRY_AFTER_SECONDS) : 0;
 }
 
+async function readClaimJson(res: Response): Promise<ServerClaimResponse | null> {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    return null;
+  }
+  if (text.trim().length === 0) return null;
+  try {
+    return JSON.parse(text) as ServerClaimResponse;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeClaimSource(value: unknown): AgeClaimKind | undefined {
+  return value === 'assurance' || value === 'attestation' ? value : undefined;
+}
+
+function normalizeAssuranceProvider(value: unknown): AgeAssuranceProvider | undefined {
+  return value === 'apple' || value === 'google' ? value : undefined;
+}
+
+function normalizeObligationLevel(value: unknown): ObligationLevel | undefined {
+  return value === 0 || value === 1 || value === 2 ? value : undefined;
+}
+
 async function parseClaimSuccess(
   res: Response,
   fallbackValidAge: boolean,
@@ -176,48 +203,26 @@ async function parseClaimSuccess(
     nsfwAuth: fallbackNsfwAuth,
     ...(fallbackAssuredDate ? { assuredDate: fallbackAssuredDate } : {}),
   };
-  let text = '';
-  try {
-    text = await res.text();
-  } catch {
-    return base;
-  }
-  if (text.trim().length === 0) return base;
+  const data = await readClaimJson(res);
+  if (!data) return base;
 
-  let data: ServerClaimResponse;
-  try {
-    data = JSON.parse(text) as ServerClaimResponse;
-  } catch {
-    return base;
-  }
+  const claimSource = normalizeClaimSource(data.claim_source);
+  const assuranceProvider = normalizeAssuranceProvider(data.assurance_provider);
+  const jurisdictionObligation = normalizeObligationLevel(data.jurisdiction_obligation);
 
-  const claimSource: AgeClaimKind | undefined =
-    data.claim_source === 'assurance' || data.claim_source === 'attestation'
-      ? data.claim_source
-      : undefined;
-  const assuranceProvider: AgeAssuranceProvider | undefined =
-    data.assurance_provider === 'apple' || data.assurance_provider === 'google'
-      ? data.assurance_provider
-      : undefined;
-  const jurisdictionObligation: ObligationLevel | undefined =
-    data.jurisdiction_obligation === 0 ||
-    data.jurisdiction_obligation === 1 ||
-    data.jurisdiction_obligation === 2
-      ? data.jurisdiction_obligation
-      : undefined;
-
-  return {
+  const result: AgeClaimSuccess = {
     ok: true,
     validAge: typeof data.valid_age === 'boolean' ? data.valid_age : fallbackValidAge,
     nsfwAuth: typeof data.nsfw_auth === 'boolean' ? data.nsfw_auth : fallbackNsfwAuth,
-    ...(typeof data.changed === 'boolean' ? { changed: data.changed } : {}),
-    ...(claimSource !== undefined ? { claimSource } : {}),
-    ...(assuranceProvider !== undefined ? { assuranceProvider } : {}),
-    ...(fallbackAssuredDate ? { assuredDate: fallbackAssuredDate } : {}),
-    ...(typeof data.last_change === 'string' ? { lastChange: data.last_change } : {}),
-    ...(typeof data.conflict_flag === 'boolean' ? { conflictFlag: data.conflict_flag } : {}),
-    ...(jurisdictionObligation !== undefined ? { jurisdictionObligation } : {}),
   };
+  if (typeof data.changed === 'boolean') result.changed = data.changed;
+  if (claimSource !== undefined) result.claimSource = claimSource;
+  if (assuranceProvider !== undefined) result.assuranceProvider = assuranceProvider;
+  if (fallbackAssuredDate) result.assuredDate = fallbackAssuredDate;
+  if (typeof data.last_change === 'string') result.lastChange = data.last_change;
+  if (typeof data.conflict_flag === 'boolean') result.conflictFlag = data.conflict_flag;
+  if (jurisdictionObligation !== undefined) result.jurisdictionObligation = jurisdictionObligation;
+  return result;
 }
 
 function buildV2Claim(

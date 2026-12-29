@@ -3,7 +3,15 @@ import { useAgeStatus } from '../../hooks/ui/useAgeStatus';
 import { useAgeStatusStore, type AgeStatus } from '../../stores/auth/ageStatusStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
-import { submitAgeResync } from '../../services/system/ageClaim/ageClaimService';
+import {
+  submitAgeResync,
+  type AgeClaimResult,
+} from '../../services/system/ageClaim/ageClaimService';
+import {
+  isAccountDisabledResult,
+  toAgeStatusMetadata,
+} from '../../services/system/ageClaim/ageClaimResultHelpers';
+import type { PendingSSOAgeAssurance } from '../../../shared/sso';
 import { AGE_REQUIREMENT_DISABLED_NOTICE } from '../../services/system/ageClaim/ssoAgeAssuranceService';
 import {
   apiRequestContextIsCurrent,
@@ -61,11 +69,72 @@ const RESYNC_ERROR_COPY: Record<string, string> = {
   unavailable: "Couldn't reach the server. Check your connection and try again.",
 };
 
+function formatResyncError(result: Extract<AgeClaimResult, { ok: false }>): string {
+  if (result.code === 'rate_limited') {
+    return `Resync limit reached (3 per 24 hours). ${formatRetryAfter(result.retryAfterSeconds)}`;
+  }
+  return RESYNC_ERROR_COPY[result.code] ?? 'Could not resync age verification.';
+}
+
+async function submitPendingResync(pending: PendingSSOAgeAssurance): Promise<AgeClaimResult> {
+  const obligationLevel = useJurisdictionGateStore.getState().obligationLevel;
+  const assurance = {
+    provider: pending.provider,
+    assuredDate: pending.assuredDate,
+    subHash: pending.subHash,
+    ...(pending.parentalSupervision !== undefined
+      ? { parentalSupervision: pending.parentalSupervision }
+      : {}),
+  };
+  return submitAgeResync({
+    signal: {
+      kind: 'derived',
+      validAge: pending.validAge,
+      nsfwAuth: pending.nsfwAuth,
+    },
+    jurisdictionObligation: obligationLevel,
+    obligationSources: ['sso'],
+    assurance,
+  });
+}
+
+async function teardownDisabledAccount(
+  context: ReturnType<typeof captureApiRequestContext>
+): Promise<void> {
+  const { nuclearReset } = await import('../../services/system/resetService');
+  if (!apiRequestContextIsCurrent(context)) return;
+  useAgeStatusStore.getState().applyVerifiedClaim(false, false);
+  useAuthStore.getState().setLoginNotice(AGE_REQUIREMENT_DISABLED_NOTICE);
+  nuclearReset();
+}
+
 const AgeVerificationStatusCard: React.FC = () => {
   const status = useAgeStatus();
   const [resyncing, setResyncing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const applyOutcome = async (
+    result: AgeClaimResult,
+    context: ReturnType<typeof captureApiRequestContext>
+  ): Promise<void> => {
+    if (isAccountDisabledResult(result)) {
+      await teardownDisabledAccount(context);
+      return;
+    }
+    if (result.ok) {
+      useAgeStatusStore
+        .getState()
+        .applyVerifiedClaim(result.validAge, result.nsfwAuth, toAgeStatusMetadata(result));
+      setNotice(
+        result.changed === false
+          ? 'Your age verification is already up to date (no changes applied).'
+          : 'Age verification synced and updated.'
+      );
+      return;
+    }
+    setError(formatResyncError(result));
+  };
 
   const handleResync = async (): Promise<void> => {
     if (resyncing) return;
@@ -88,64 +157,9 @@ const AgeVerificationStatusCard: React.FC = () => {
         return;
       }
 
-      const obligationLevel = useJurisdictionGateStore.getState().obligationLevel;
-      const result = await submitAgeResync({
-        signal: {
-          kind: 'derived',
-          validAge: pending.validAge,
-          nsfwAuth: pending.nsfwAuth,
-        },
-        jurisdictionObligation: obligationLevel,
-        obligationSources: ['sso'],
-        assurance: {
-          provider: pending.provider,
-          assuredDate: pending.assuredDate,
-          subHash: pending.subHash,
-          ...(pending.parentalSupervision !== undefined
-            ? { parentalSupervision: pending.parentalSupervision }
-            : {}),
-        },
-      });
+      const result = await submitPendingResync(pending);
       if (!apiRequestContextIsCurrent(context)) return;
-
-      if ((result.ok && !result.validAge) || (!result.ok && result.code === 'account_disabled')) {
-        const { nuclearReset } = await import('../../services/system/resetService');
-        if (!apiRequestContextIsCurrent(context)) return;
-        useAgeStatusStore.getState().applyVerifiedClaim(false, false);
-        useAuthStore.getState().setLoginNotice(AGE_REQUIREMENT_DISABLED_NOTICE);
-        nuclearReset();
-        return;
-      }
-
-      if (result.ok) {
-        useAgeStatusStore.getState().applyVerifiedClaim(result.validAge, result.nsfwAuth, {
-          ...(result.claimSource !== undefined ? { claimSource: result.claimSource } : {}),
-          ...(result.assuranceProvider !== undefined
-            ? { assuranceProvider: result.assuranceProvider }
-            : {}),
-          ...(result.assuredDate !== undefined ? { assuredDate: result.assuredDate } : {}),
-          ...(result.lastChange !== undefined ? { lastChange: result.lastChange } : {}),
-          ...(result.conflictFlag !== undefined ? { conflictFlag: result.conflictFlag } : {}),
-          ...(result.jurisdictionObligation !== undefined
-            ? { jurisdictionObligation: result.jurisdictionObligation }
-            : {}),
-        });
-        setNotice(
-          result.changed === false
-            ? 'Your age verification is already up to date (no changes applied).'
-            : 'Age verification synced and updated.'
-        );
-        return;
-      }
-
-      if (result.code === 'rate_limited') {
-        setError(
-          `Resync limit reached (3 per 24 hours). ${formatRetryAfter(result.retryAfterSeconds)}`
-        );
-        return;
-      }
-
-      setError(RESYNC_ERROR_COPY[result.code] ?? 'Could not resync age verification.');
+      await applyOutcome(result, context);
     } catch {
       if (apiRequestContextIsCurrent(context)) {
         setError('Could not resync age verification. Please try again.');
