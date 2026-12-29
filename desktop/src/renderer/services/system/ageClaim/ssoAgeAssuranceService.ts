@@ -126,7 +126,18 @@ export async function submitPendingSSOAgeAssurance(options?: {
   }
 
   if (result.ok) {
-    useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+    useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth, {
+      ...(result.claimSource !== undefined ? { claimSource: result.claimSource } : {}),
+      ...(result.assuranceProvider !== undefined
+        ? { assuranceProvider: result.assuranceProvider }
+        : {}),
+      ...(result.assuredDate !== undefined ? { assuredDate: result.assuredDate } : {}),
+      ...(result.lastChange !== undefined ? { lastChange: result.lastChange } : {}),
+      ...(result.conflictFlag !== undefined ? { conflictFlag: result.conflictFlag } : {}),
+      ...(result.jurisdictionObligation !== undefined
+        ? { jurisdictionObligation: result.jurisdictionObligation }
+        : {}),
+    });
     return 'verified';
   }
   // Any non-disable error (exhausted retries or non-disable 403) degrades cleanly

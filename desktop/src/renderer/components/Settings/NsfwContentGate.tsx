@@ -138,7 +138,18 @@ const NsfwContentGate = () => {
       // enforces the disable on — never a second client recompute that could disagree at a
       // birthday boundary across the round-trip (#1625).
       if (result.validAge) {
-        useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+        useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth, {
+          ...(result.claimSource !== undefined ? { claimSource: result.claimSource } : {}),
+          ...(result.assuranceProvider !== undefined
+            ? { assuranceProvider: result.assuranceProvider }
+            : {}),
+          ...(result.assuredDate !== undefined ? { assuredDate: result.assuredDate } : {}),
+          ...(result.lastChange !== undefined ? { lastChange: result.lastChange } : {}),
+          ...(result.conflictFlag !== undefined ? { conflictFlag: result.conflictFlag } : {}),
+          ...(result.jurisdictionObligation !== undefined
+            ? { jurisdictionObligation: result.jurisdictionObligation }
+            : {}),
+        });
         setPhase({ kind: result.nsfwAuth ? 'unlocked' : 'verifiedLocked' });
       } else {
         useAgeStatusStore.getState().applyVerifiedClaim(false, false);
