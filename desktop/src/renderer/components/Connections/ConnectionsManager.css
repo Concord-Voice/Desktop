@@ -11,7 +11,7 @@
   margin: 0 auto;
   padding: 28px 24px;
   background: var(--bg-secondary, rgba(24, 24, 28, 0.92));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--border-color);
   border-radius: 16px;
 }
 
@@ -46,7 +46,7 @@
   border-radius: 8px;
   background: rgba(239, 68, 68, 0.14);
   border: 1px solid rgba(239, 68, 68, 0.45);
-  color: var(--text-danger, #fca5a5);
+  color: var(--text-error-strong);
   font-size: 0.875rem;
 }
 
@@ -75,7 +75,7 @@
   margin: 0;
   padding: 16px;
   border-radius: 10px;
-  border: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.16));
+  border: 1px dashed var(--border-color);
   font-size: 0.9rem;
   color: var(--text-secondary, rgba(255, 255, 255, 0.72));
 }
@@ -87,7 +87,7 @@
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--bg-tertiary, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--border-color);
 }
 
 .connection-card-header {
@@ -118,7 +118,7 @@
 
 .connection-card-origin {
   margin: 0;
-  font-family: var(--font-mono, monospace);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.8rem;
   color: var(--text-secondary, rgba(255, 255, 255, 0.7));
   word-break: break-all;
@@ -192,8 +192,8 @@
   min-width: 0;
   padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.2));
-  background: var(--bg-input, rgba(0, 0, 0, 0.28));
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
   color: var(--text-primary, #f4f4f5);
   font-size: 0.875rem;
 }
@@ -208,7 +208,7 @@
 .connection-btn {
   padding: 6px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.2));
+  border: 1px solid var(--border-color);
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary, #f4f4f5);
   font-size: 0.82rem;
@@ -218,7 +218,7 @@
 
 .connection-btn:focus-visible,
 .connection-label-input:focus-visible {
-  outline: 2px solid var(--accent, #7c9cff);
+  outline: 2px solid var(--state-focused);
   outline-offset: 2px;
 }
 
@@ -228,19 +228,20 @@
 }
 
 .connection-btn--primary {
-  background: var(--accent, #5865f2);
-  border-color: transparent;
-  color: #fff;
+  background: var(--bg-active);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .connection-btn--danger {
   border-color: rgba(248, 113, 113, 0.45);
-  color: var(--text-danger, #fca5a5);
+  color: var(--text-error-strong);
 }
 
 .connections-add-panel {
   border-radius: 12px;
   padding: 12px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--border-color);
   background: rgba(0, 0, 0, 0.18);
 }
