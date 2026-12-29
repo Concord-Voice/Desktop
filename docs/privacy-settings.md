@@ -43,18 +43,17 @@ availability depends on the instance. When available, you can choose 7, 30,
 turn off** deletes the stored history and stops recording. See the
 [Privacy Policy](privacy-policy.md) for the data-handling details.
 
-**About & Updates ▸ Client Info** places **Legal & Attribution** above
-**Third-Party Services**. The documents are **License**, **Privacy Policy**,
-**Terms of Service**, and **Third-Party Attribution and Disclosure**; the latter
-displays the source `NOTICE.md`. Document content follows the source files,
-with Markdown formatting where applicable. The KLIPY service entry includes
-**Powered by KLIPY** attribution and its
-[privacy policy](https://klipy.com/support/privacy-policy). A second entry,
-**Trademarks and video codecs**, credits the graphics-hardware and video-format
-names shown under **Audio & Video ▸ Advanced ▸ Codec & Hardware** and lists the
-software video codecs included with Electron; `NOTICE.md` carries the same text
-under **Third-Party Services ▸ Trademarks and Video Codecs**. GIF privacy controls remain together under
-**Privacy Controls**.
+**About & Updates ▸ Client Info** includes **Legal & Attribution** with
+**License**, **Privacy Policy**, **Terms of Service**, and **Third-Party
+Attribution and Disclosure**; the latter displays the source `NOTICE.md`.
+Document content follows the source files, with Markdown formatting where
+applicable. Its **Third-Party Services** section covers **Powered by KLIPY**
+attribution (with a link to the
+[KLIPY Privacy Policy](https://klipy.com/support/privacy-policy)) and
+**Trademarks and Video Codecs**, which credits the graphics-hardware and
+video-format names shown under **Audio & Video ▸ Advanced ▸ Codec & Hardware**
+and lists the software video codecs included with Electron. GIF privacy controls
+remain together under **Privacy Controls**.
 
 **About & Updates ▸ Developer** lists **Developer Agreements**: the
 **Contributor License Agreement** (`docs/legal/contributor-license-agreement.md`)

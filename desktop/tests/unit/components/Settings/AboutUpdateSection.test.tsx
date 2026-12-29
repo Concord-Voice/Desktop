@@ -247,7 +247,7 @@ describe('AboutUpdateSection', () => {
     }
   });
 
-  it('shows the Third-Party Services section in the bundled NOTICE', async () => {
+  it('shows the formatted Third-Party Services section in the bundled NOTICE', async () => {
     render(<AboutUpdateSection />);
     const summary = screen.getByText('Third-Party Attribution and Disclosure', {
       selector: 'summary',
@@ -255,9 +255,42 @@ describe('AboutUpdateSection', () => {
     fireEvent.click(summary);
     const details = summary.closest('details') as HTMLDetailsElement;
     await vi.waitFor(() => {
-      const text = details.querySelector('.about-legal-content')?.textContent ?? '';
-      expect(text).toContain('Third-Party Services');
+      const content = within(details);
+      expect(content.getByRole('heading', { name: 'Third-Party Services' })).toBeInTheDocument();
+      expect(content.getByRole('heading', { name: 'Powered by KLIPY' })).toBeInTheDocument();
+      expect(
+        content.getByRole('heading', { name: 'Trademarks and Video Codecs' })
+      ).toBeInTheDocument();
+      expect(content.getByRole('heading', { name: 'Trademarks' })).toBeInTheDocument();
+      expect(content.getByRole('heading', { name: 'Software Video Codecs' })).toBeInTheDocument();
+
+      const text = (details.querySelector('.about-legal-content')?.textContent ?? '').replace(
+        /\s+/g,
+        ' '
+      );
       expect(text).toContain('GIF search and delivery in Concord Voice is powered by KLIPY');
+      expect(text).toContain(
+        'Concord Voice is independently developed and is not affiliated with or endorsed by KLIPY.'
+      );
+      expect(text).toContain(
+        'Concord Voice uses the names below only to identify graphics hardware and'
+      );
+      expect(text).toContain('included with Electron');
+
+      expect(content.getByRole('link', { name: 'KLIPY Privacy Policy' })).toHaveAttribute(
+        'href',
+        'https://klipy.com/support/privacy-policy'
+      );
+
+      const tables = content.getAllByRole('table');
+      expect(tables.length).toBeGreaterThanOrEqual(2);
+      const trademarkText = tables.map((table) => table.textContent ?? '').join(' ');
+      for (const term of ['Apple', 'Intel', 'NVIDIA', 'AMD', 'Qualcomm', 'Arm', 'AV1', 'VP8']) {
+        expect(trademarkText).toContain(term);
+      }
+      for (const codec of ['OpenH264', 'FFmpeg', 'libvpx', 'libaom', 'dav1d']) {
+        expect(trademarkText).toContain(codec);
+      }
     });
   });
 
@@ -287,34 +320,14 @@ describe('AboutUpdateSection', () => {
     );
   });
 
-  it('places Legal and Attribution before services and shows KLIPY privacy transparency', async () => {
+  it('does not render a standalone inline Third-Party Services section in Client Info', async () => {
     render(<AboutUpdateSection />);
     await userEvent.setup().click(screen.getByText('Client Info'));
-    const legal = screen.getByText(/Legal (?:and|&) Attribution/i);
-    const services = screen.getByText(/Third-party services/i);
-    expect(legal.compareDocumentPosition(services) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole('link', { name: /KLIPY.*privacy|privacy.*KLIPY/i })).toHaveAttribute(
-      'href',
-      'https://klipy.com/support/privacy-policy'
-    );
-    expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
-  });
-
-  it('lists trademark and video codec credits next to the KLIPY item', async () => {
-    render(<AboutUpdateSection />);
-    await userEvent.setup().click(screen.getByText('Client Info'));
-    expect(screen.getByText('Trademarks and video codecs')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Concord Voice uses these names only to identify graphics hardware and video formats, and is not affiliated with or endorsed by these companies or organizations\./
-      )
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Software video codecs come from OpenH264 \(H\.264 encoding\), FFmpeg \(H\.264 decoding\), libvpx \(VP8 and VP9\), libaom \(AV1 encoding\) and dav1d \(AV1 decoding\), included with Electron\./
-      )
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Powered by KLIPY/i)).toBeInTheDocument();
+    expect(screen.getByText(/Legal (?:and|&) Attribution/i)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Third-Party Services/i })).toBeNull();
+    expect(screen.queryByText(/Powered by KLIPY/i)).toBeNull();
+    expect(screen.queryByText(/Trademarks and video codecs/i)).toBeNull();
+    expect(screen.queryByRole('link', { name: /KLIPY.*privacy|privacy.*KLIPY/i })).toBeNull();
   });
 
   it('shows owning-source privacy Markdown as headings rather than raw preformatted text', async () => {
