@@ -98,15 +98,31 @@ import {
   beginPendingApproval,
   clearPendingApproval,
   commitSelfHostedApproval,
+  dirKeyForApiBase,
   isValidatedSelfHostedApiBase,
   loadApprovedSelfHostedOrigins,
+  profilePathsForApiBase,
   ratchetApprovedServiceIdentity,
+  revokeSelfHostedApproval,
   serviceIdForApiBase,
   verifyApprovedServiceIdentity,
 } from './selfHostedProfile';
+import { readProfileLabel, writeProfileLabel, clearProfileMetaCacheFor } from './profileMeta';
+import {
+  checkApprovedServiceReachability,
+  clearReachability,
+  getCachedReachability,
+} from './connectionReachability';
 import { isServerUserId } from '../shared/serverUserId';
 import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
-import { canonicalHttpOrigin, type CredentialIdentity } from './tokenManager';
+import {
+  canonicalHttpOrigin,
+  clearActiveProfileIfOrigin,
+  clearProfileCustodyFiles,
+  evictCustody,
+  hasPersistedRememberedSession,
+  type CredentialIdentity,
+} from './tokenManager';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
 import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
@@ -221,7 +237,9 @@ import {
   openConnectionView,
   initPersistedConnections,
   disposeConnectionView,
+  getPersistedConnectionsSnapshot,
   persistAddedConnections,
+  removePersistedConnection,
   restorePersistedConnections,
   saasPrimary,
   sendToConnection,
@@ -2263,6 +2281,66 @@ app.whenReady().then(async () => {
     writeConnections: persistAddedConnections,
     serviceDeps: connectionServiceDeps,
     viewUrl: () => (app.isPackaged ? 'app://concord/index.html' : DEV_SERVER_URL),
+    catalog: {
+      listApprovals: readApprovalsFile,
+      isValidatedOrigin: isValidatedSelfHostedApiBase,
+      firstPartyOrigin: firstPartyApiOrigin,
+      getPersistedConnections: getPersistedConnectionsSnapshot,
+      readProfileLabel,
+      writeProfileLabel,
+      hasPersistedRememberedSession,
+      clearProfileCustodyFiles,
+      evictCustody,
+      revokeApproval: revokeSelfHostedApproval,
+      removePersistedConnection,
+      clearActiveProfileIfOrigin,
+      removeProfileDir: (origin) => {
+        if (dirKeyForApiBase(origin) === '') return;
+        clearProfileMetaCacheFor(origin);
+        try {
+          const dir = path.dirname(profilePathsForApiBase(origin).metaFile);
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best effort: Windows may hold Chromium session lockfiles transiently.
+        }
+      },
+      disposeConnectionView,
+      activateConnection,
+      confirmForget: async (origin, displayLabel) => {
+        const win = shellWindow();
+        const heading = displayLabel ? `${displayLabel} (${origin})` : origin;
+        const opts: Electron.MessageBoxOptions = {
+          type: 'warning',
+          buttons: ['Forget connection', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          title: 'Forget Connection',
+          message: `Forget ${heading}?`,
+          detail:
+            'This closes the connection, clears its saved sign-in and encryption keys on this device, and removes its approval. You can add it again later.',
+        };
+        const answer = win
+          ? await dialog.showMessageBox(win, opts)
+          : await dialog.showMessageBox(opts);
+        return answer.response === 0;
+      },
+      checkReachability: (serviceId) =>
+        checkApprovedServiceReachability(serviceId, {
+          probe: (origin) => runBoundedServerProbe(origin),
+          isValidatedOrigin: isValidatedSelfHostedApiBase,
+          resolveApprovedOrigin: (id) => {
+            if (id === SAAS_SERVICE_ID) return firstPartyApiOrigin();
+            let matched: string | null = null;
+            for (const record of readApprovalsFile()) {
+              if (serviceIdForApiBase(record.origin) === id) matched = record.origin;
+            }
+            return matched;
+          },
+        }),
+      getCachedReachability,
+      clearReachability,
+    },
   });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.

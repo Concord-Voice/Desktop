@@ -63,6 +63,10 @@ import {
 } from '../selfHostedProfile';
 import type { ConnectionViewLoader, OpenConnectionViewResult } from '../shellWindow';
 import { requireConnectionSender, type ConnectionSender } from './connectionSender';
+import {
+  registerConnectionCatalogHandlers,
+  type ConnectionCatalogDeps,
+} from './connectionCatalogHandlers';
 import { currentRemoteSpaOrigin, registerIpc } from './registry';
 
 export type { ConnectionCreateResult, ConnectionGenerationPush };
@@ -111,6 +115,8 @@ export interface ConnectionIpcDeps<P extends ConnectionProbe = ConnectionProbe> 
   serviceDeps: RegisterServiceDeps;
   /** The URL a new view loads; defaults to the bundled renderer. */
   viewUrl?: () => string;
+  /** Optional catalog/reachability/forget handlers (contract v50, Desktop#88). */
+  catalog?: Omit<ConnectionCatalogDeps, 'openApproved' | 'isCreateInFlight' | 'isOpenerCurrent'>;
 }
 
 /** The deps a create uses once the origin is approved. */
@@ -475,6 +481,15 @@ export function registerConnectionIpc<P extends ConnectionProbe>(deps: Connectio
     (sender): ServiceDescriptorSnapshot | null => sender.service.descriptor ?? null,
     { refusal: () => null }
   );
+
+  if (deps.catalog) {
+    registerConnectionCatalogHandlers({
+      ...deps.catalog,
+      openApproved: (opener, origin) => openApprovedConnection(opener, origin),
+      isCreateInFlight: (origin) => createsInFlight.has(origin),
+      isOpenerCurrent: (opener) => openerRefusal(opener) === null,
+    });
+  }
 
   unsubscribeGenerationPush?.();
   unsubscribeGenerationPush = onGenerationAdvanced(pushGeneration);

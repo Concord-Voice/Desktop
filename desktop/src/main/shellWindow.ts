@@ -421,6 +421,21 @@ export function persistAddedConnections(added: readonly ConnectionsFileEntry[]):
   return writeConnectionsFile(state.root, state.entries);
 }
 
+/** Remove one service from `connections.json` (no-op if not present or not yet seeded). */
+export function removePersistedConnection(serviceId: ServiceId): Promise<void> {
+  const state = persisted;
+  if (!state) return Promise.resolve();
+  const next = state.entries.filter((e) => e.serviceId !== serviceId);
+  if (next.length === state.entries.length) return Promise.resolve();
+  state.entries = next;
+  return writeConnectionsFile(state.root, state.entries);
+}
+
+/** Read-only snapshot of persisted `connections.json` entries (empty if not yet seeded). */
+export function getPersistedConnectionsSnapshot(): readonly ConnectionsFileEntry[] {
+  return persisted ? persisted.entries : [];
+}
+
 /** A valid OS deep link arrived before this window's restore chose a view (#86 C8). */
 let saasForegroundRequested = false;
 /** This window's restore has chosen its first view; reset with every new window. */

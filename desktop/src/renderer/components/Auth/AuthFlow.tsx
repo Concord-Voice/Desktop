@@ -14,7 +14,6 @@ import {
 } from '../../services/system/runtimeServerBase';
 import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
 import ConnectionSelector from './ConnectionSelector';
-import ServerInput from './ServerInput';
 import Register from './Register';
 import Login from './Login';
 import AccountRecovery from './AccountRecovery';
@@ -22,6 +21,7 @@ import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
+const ConnectionsManager = lazy(() => import('../Connections/ConnectionsManager'));
 const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
 import ssoErrorExpiredIcon from '../../assets/auth/sso-error-expired.svg';
 import ssoErrorCancelledIcon from '../../assets/auth/sso-error-cancelled.svg';
@@ -208,6 +208,24 @@ const AuthFlow: React.FC = () => {
     setStep('hosted-login');
   };
 
+  const handleJoinConcordVoice = () => {
+    if (bootConnection().mode === 'connection') {
+      // Switch to CVNet view without ending or modifying any self-hosted session.
+      globalThis.electron.connection.activate(SAAS_SERVICE_ID).then(
+        (activated) => {
+          if (!activated) console.warn('[AuthFlow] connection.activate refused');
+        },
+        () => {
+          console.warn('[AuthFlow] connection.activate failed');
+        }
+      );
+      return;
+    }
+    resetRuntimeServerBase();
+    void clientConfigService.resetAndRefreshRuntimeServer();
+    setStep('connection-select');
+  };
+
   const handleBack = () => {
     if (bootConnection().mode === 'connection') {
       // Back leaves for the saas connection instead of re-homing this document, which
@@ -330,7 +348,14 @@ const AuthFlow: React.FC = () => {
 
       {step === 'server-input' && (
         <div key="server-input" className="auth-screen">
-          <ServerInput onConnect={handleServerConnect} onBack={handleBack} />
+          <Suspense fallback={null}>
+            <ConnectionsManager
+              mode="pre-login"
+              onConnect={handleServerConnect}
+              onBack={handleBack}
+              onJoinConcordVoice={handleJoinConcordVoice}
+            />
+          </Suspense>
         </div>
       )}
 

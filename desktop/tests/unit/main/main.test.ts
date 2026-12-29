@@ -336,6 +336,10 @@ vi.mock('../../../src/main/tokenManager', () => {
     performLogout: vi.fn(() => Promise.resolve()),
     clearTokens: vi.fn(),
     clearTokensIfOwner: vi.fn((owner: number) => owner === 41),
+    hasPersistedRememberedSession: vi.fn(() => false),
+    clearActiveProfileIfOrigin: vi.fn(),
+    clearProfileCustodyFiles: vi.fn(),
+    evictCustody: vi.fn(),
     getCapabilities: vi.fn(() => ({ safeStorage: true, secureKeychain: true })),
     stageRegistrationE2EEKeys: vi.fn(() => ({
       ok: true,
