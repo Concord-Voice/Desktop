@@ -295,6 +295,44 @@ async function patchEncryptedMessage(
   return { kind: 'error', message: 'Failed to edit message' };
 }
 
+function applyEditedMessage(
+  chatId: string,
+  messageId: string,
+  newContent: string,
+  gifSlug: string | undefined,
+  saved: { keyVersion: number; message: EncryptedEditResult['message'] },
+  updateMessage: (channelId: string, msgId: string, updates: Partial<MessageWithStatus>) => void
+): void {
+  const messageStillExists = useChatStore
+    .getState()
+    .messagesByChannel.get(chatId)
+    ?.some((candidate) => candidate.id === messageId);
+  if (!messageStillExists) return;
+
+  updateMessage(chatId, messageId, {
+    content: newContent,
+    key_version: saved.keyVersion,
+    decryptFailed: false,
+    pendingKeys: false,
+    ...(gifSlug !== undefined && { gif_slug: gifSlug }),
+    edited_at: saved.message.edited_at,
+    ...(saved.message.updated_at && { updated_at: saved.message.updated_at }),
+  });
+  if (newContent) {
+    indexMessage(messageId, newContent, chatId);
+  } else {
+    removeMessage(messageId);
+  }
+}
+
+function logEditFailure(isDM: boolean, err: unknown): void {
+  if (isDM) {
+    console.error('Failed to edit DM message:', (err as Error).message);
+  } else {
+    console.error('Failed to edit message:', (err as Error).message);
+  }
+}
+
 export function useChatController(ctx: ChatContext) {
   const messaging = useMessaging();
   const user = useUserStore((s) => s.user);
@@ -420,38 +458,12 @@ export function useChatController(ctx: ChatContext) {
 
         pendingEditRef.current = null;
         if (step !== undefined) setDeleteRefusal(null);
-        const messageStillExists = useChatStore
-          .getState()
-          .messagesByChannel.get(ctx.id)
-          ?.some((candidate) => candidate.id === messageId);
-        if (!messageStillExists) return { saved: true, outcome: { kind: 'success' } };
-
-        updateMessage(ctx.id, messageId, {
-          content: newContent,
-          key_version: outcome.keyVersion,
-          decryptFailed: false,
-          pendingKeys: false,
-          ...(gifSlug !== undefined && { gif_slug: gifSlug }),
-          edited_at: outcome.message.edited_at,
-          ...(outcome.message.updated_at && { updated_at: outcome.message.updated_at }),
-        });
-        if (newContent) {
-          indexMessage(messageId, newContent, ctx.id);
-        } else {
-          removeMessage(messageId);
-        }
+        applyEditedMessage(ctx.id, messageId, newContent, gifSlug, outcome, updateMessage);
         return { saved: true, outcome: { kind: 'success' } };
       } catch (err) {
         if (isAbortError(err)) return { saved: false, outcome: { kind: 'aborted' } };
-        if (isDM) {
-          console.error('Failed to edit DM message:', (err as Error).message);
-        } else {
-          console.error('Failed to edit message:', (err as Error).message);
-        }
-        if (step !== undefined) {
-          reportIfShowing(() => ({ view: 'failed' }));
-          return { saved: false, outcome: { kind: 'transport' } };
-        }
+        logEditFailure(isDM, err);
+        if (step !== undefined) reportIfShowing(() => ({ view: 'failed' }));
         return { saved: false, outcome: { kind: 'transport' } };
       }
     },

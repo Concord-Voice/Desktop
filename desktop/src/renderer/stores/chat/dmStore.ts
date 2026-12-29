@@ -1445,12 +1445,12 @@ export const useDMStore = wrapStore(
             context?: ApiRequestContext
           ): Promise<DangerousActionSendResult> => {
             const lifecycle = captureAuthLifecycle();
-            const payload =
-              step?.mfaCode !== undefined
-                ? { mfa_code: step.mfaCode }
-                : step?.stepUpToken !== undefined
-                  ? { step_up_token: step.stepUpToken }
-                  : undefined;
+            let payload: { mfa_code: string } | { step_up_token: string } | undefined;
+            if (step?.mfaCode !== undefined) {
+              payload = { mfa_code: step.mfaCode };
+            } else if (step?.stepUpToken !== undefined) {
+              payload = { step_up_token: step.stepUpToken };
+            }
             let response: Response;
             try {
               response = await apiFetchInContext(

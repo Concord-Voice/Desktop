@@ -283,6 +283,26 @@ describe('GroupInfoPanel', () => {
         screen.getByText("Confirm it's you to permanently delete this group.")
       ).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await vi.waitFor(() => {
+      expect(
+        screen.queryByText("Confirm it's you to permanently delete this group.")
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows no error when deleteGroupWithStepUp is aborted', async () => {
+    const mockDelete = vi.fn().mockResolvedValue({ kind: 'aborted' });
+    useDMStore.setState({ deleteGroupWithStepUp: mockDelete });
+
+    renderPanel();
+    fireEvent.click(screen.getByText('Delete Group'));
+
+    await vi.waitFor(() => {
+      expect(mockDelete).toHaveBeenCalled();
+    });
+    expect(screen.queryByText('Failed to delete group')).not.toBeInTheDocument();
   });
 
   // --- Role change and remove member error handling ---

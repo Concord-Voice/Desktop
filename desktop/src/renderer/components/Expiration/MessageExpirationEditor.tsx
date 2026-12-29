@@ -889,12 +889,13 @@ export default function MessageExpirationEditor({
     const context = captureApiRequestContext();
     const result = await onApplyPolicy(request, context);
     if (!isCurrent(operation, capturedScope, lifecycle)) return;
-    const refusal =
-      result.kind === 'gated'
-        ? scope.kind === 'dm'
+    let refusal: StepUpFactorRefusal | null = null;
+    if (result.kind === 'gated') {
+      refusal =
+        scope.kind === 'dm'
           ? adaptOwnRuleActionRefusal(result.status, result.body)
-          : stepUpSeed(result.status, result.body)
-        : null;
+          : stepUpSeed(result.status, result.body);
+    }
     if (refusal !== null && request.mode === 'set') {
       // A challenge that lands after a server change belongs to the old server: no dialog.
       if (!apiRequestContextIsCurrent(context)) throw new Error(FIRST_SEND_SESSION_CHANGED);
