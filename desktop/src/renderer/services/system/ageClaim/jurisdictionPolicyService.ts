@@ -28,7 +28,7 @@ export async function fetchAgeJurisdictionPolicy(
 ): Promise<AgeJurisdictionPolicy> {
   const selection = captureRuntimeServerSelection();
   const base = (explicitApiBase ?? getApiBase()).replace(/\/$/, '');
-  if (inFlightFetch && inFlightFetch.origin === base) {
+  if (inFlightFetch?.origin === base) {
     return inFlightFetch.promise;
   }
 

@@ -367,7 +367,7 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
     useJurisdictionGateStore
       .getState()
       .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
-    beginSSO(provider);
+    void beginSSO(provider);
   };
 
   if (isLevel2Blocked) {
@@ -566,10 +566,10 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
           )}
 
           {jurisdiction.gateAction === 'age_signal_required' && (
-            <p className="register-age-notice" role="status">
+            <output className="register-age-notice">
               Your region requires an age check (via Google/Apple sign-in or date-of-birth
               verification right after email confirmation) before completing onboarding.
-            </p>
+            </output>
           )}
 
           <div className="form-group">

@@ -51,7 +51,7 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
     const context = captureApiRequestContext();
     const obligationLevel = useJurisdictionGateStore.getState().obligationLevel;
     void submitPendingSSOAgeAssurance({
-      jurisdictionObligation: obligationLevel >= 1 ? obligationLevel : 1,
+      jurisdictionObligation: obligationLevel === 2 ? 2 : 1,
     }).then((outcome) => {
       if (!active || !apiRequestContextIsCurrent(context)) return;
       if (outcome === 'verified') {
@@ -88,7 +88,7 @@ const SignupAgeVerification: React.FC<SignupAgeVerificationProps> = ({ onComplet
     const obligationLevel = useJurisdictionGateStore.getState().obligationLevel;
     const result = await submitSignedAgeClaim({
       signal: pendingSignal,
-      jurisdictionObligation: obligationLevel >= 1 ? obligationLevel : 1,
+      jurisdictionObligation: obligationLevel === 2 ? 2 : 1,
     });
     if (!apiRequestContextIsCurrent(context)) return;
 
