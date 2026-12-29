@@ -182,6 +182,90 @@ function bindLegacyServerBase(validatedApiBase: string, ctx: RestoreContext): bo
   return normalizeTokenOrigin(getApiBase()) === validatedApiBase;
 }
 
+interface ValidatedRestore {
+  credentialOwner: CredentialOwner;
+  apiBase: string;
+  accessToken: string;
+}
+
+async function validateAndBindRestore(
+  electron: ElectronBridge,
+  result: RestoreSessionResult,
+  ctx: RestoreContext
+): Promise<ValidatedRestore | null> {
+  if (result.status !== 'restored' || !result.accessToken) {
+    // Session cannot be restored — clear content stores but keep disk tokens.
+    console.warn('[App] Session restore failed:', result.status);
+    await runGracefulResetIfCurrent(ctx.isCurrent);
+    return null;
+  }
+
+  if (!isValidCredentialOwner(result.credentialOwner)) {
+    console.warn('[App] Session restore rejected: missing credential owner');
+    await clearRejectedRestoredCredential(electron, null, ctx.isCurrent);
+    return null;
+  }
+
+  const credentialOwner = result.credentialOwner;
+  const validatedApiBase = validateRestoredApiBase(result.apiBase, ctx.boot);
+  if (validatedApiBase === null) {
+    console.warn('[App] Session restore rejected: invalid or mismatched service origin');
+    await clearRejectedRestoredCredential(electron, credentialOwner, ctx.isCurrent);
+    return null;
+  }
+
+  if (!bindLegacyServerBase(validatedApiBase, ctx)) {
+    if (ctx.isCurrent()) {
+      console.warn('[App] Session restore rejected: service origin binding failed');
+      await clearRejectedRestoredCredential(electron, credentialOwner, ctx.isCurrent);
+    }
+    return null;
+  }
+
+  return { credentialOwner, apiBase: validatedApiBase, accessToken: result.accessToken };
+}
+
+async function commitAndHydrateRestore(
+  result: RestoreSessionResult,
+  validated: ValidatedRestore,
+  pendingE2EEUnlock: boolean,
+  ctx: RestoreContext
+): Promise<void> {
+  // Single synchronous commit tick: verify supersession and bound origin again
+  // immediately before publishing rememberMe, needsSSOUnlock, and authLifecycle.
+  if (!ctx.isCurrent() || normalizeTokenOrigin(getApiBase()) !== validated.apiBase) {
+    return;
+  }
+
+  const authStore = useAuthStore.getState();
+  if (typeof result.rememberMe === 'boolean') {
+    authStore.setRememberMe(result.rememberMe);
+  }
+  const unlockOwner = pendingE2EEUnlock ? validated.credentialOwner : undefined;
+  useE2EEStore.getState().setNeedsSSOUnlock(pendingE2EEUnlock, unlockOwner);
+
+  const admittedGen = authStore.beginAuthLifecycleIfCurrent(
+    ctx.initialAuthGeneration,
+    validated.accessToken,
+    result.sessionId ?? null,
+    validated.apiBase
+  );
+  if (admittedGen === null || pendingE2EEUnlock) return;
+
+  if (
+    useAuthStore.getState().authGeneration !== admittedGen ||
+    !runtimeServerSelectionIsCurrent(ctx.activeServerSelection)
+  ) {
+    return;
+  }
+
+  try {
+    await hydratePostLogin();
+  } catch (err) {
+    console.warn('Post-login hydration failed during session restore:', errorMessage(err));
+  }
+}
+
 /**
  * Restore a remembered or session-only session at startup.
  *
@@ -210,37 +294,10 @@ export async function runStartupSessionRestore(electron: ElectronBridge): Promis
     await runGracefulResetIfCurrent(ctx.isCurrent);
     return;
   }
-
   if (!ctx.isCurrent()) return;
 
-  if (result.status !== 'restored' || !result.accessToken) {
-    // Session cannot be restored — clear content stores but keep disk tokens.
-    console.warn('[App] Session restore failed:', result.status);
-    await runGracefulResetIfCurrent(ctx.isCurrent);
-    return;
-  }
-
-  if (!isValidCredentialOwner(result.credentialOwner)) {
-    console.warn('[App] Session restore rejected: missing credential owner');
-    await clearRejectedRestoredCredential(electron, null, ctx.isCurrent);
-    return;
-  }
-
-  const credentialOwner = result.credentialOwner;
-  const validatedApiBase = validateRestoredApiBase(result.apiBase, ctx.boot);
-  if (validatedApiBase === null) {
-    console.warn('[App] Session restore rejected: invalid or mismatched service origin');
-    await clearRejectedRestoredCredential(electron, credentialOwner, ctx.isCurrent);
-    return;
-  }
-
-  if (!bindLegacyServerBase(validatedApiBase, ctx)) {
-    if (ctx.isCurrent()) {
-      console.warn('[App] Session restore rejected: service origin binding failed');
-      await clearRejectedRestoredCredential(electron, credentialOwner, ctx.isCurrent);
-    }
-    return;
-  }
+  const validated = await validateAndBindRestore(electron, result, ctx);
+  if (validated === null) return;
 
   const keyOutcome = await restoreStoredE2EEKeysFenced(
     result,
@@ -249,39 +306,5 @@ export async function runStartupSessionRestore(electron: ElectronBridge): Promis
   );
   if (keyOutcome === 'superseded') return;
 
-  const pendingE2EEUnlock = keyOutcome === 'pending_unlock';
-
-  // Single synchronous commit tick: verify supersession and bound origin again
-  // immediately before publishing rememberMe, needsSSOUnlock, and authLifecycle.
-  if (!ctx.isCurrent() || normalizeTokenOrigin(getApiBase()) !== validatedApiBase) {
-    return;
-  }
-
-  const authStore = useAuthStore.getState();
-  if (typeof result.rememberMe === 'boolean') {
-    authStore.setRememberMe(result.rememberMe);
-  }
-  useE2EEStore
-    .getState()
-    .setNeedsSSOUnlock(pendingE2EEUnlock, pendingE2EEUnlock ? credentialOwner : undefined);
-
-  const admittedGen = authStore.beginAuthLifecycleIfCurrent(
-    ctx.initialAuthGeneration,
-    result.accessToken,
-    result.sessionId ?? null,
-    validatedApiBase
-  );
-  if (admittedGen === null) return;
-
-  if (
-    !pendingE2EEUnlock &&
-    useAuthStore.getState().authGeneration === admittedGen &&
-    runtimeServerSelectionIsCurrent(ctx.activeServerSelection)
-  ) {
-    try {
-      await hydratePostLogin();
-    } catch (err) {
-      console.warn('Post-login hydration failed during session restore:', errorMessage(err));
-    }
-  }
+  await commitAndHydrateRestore(result, validated, keyOutcome === 'pending_unlock', ctx);
 }

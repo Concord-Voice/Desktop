@@ -231,7 +231,7 @@ const DEFAULT_PROFILE_API_BASE = 'https://api.concordvoice.chat';
 // intact, so it must not be deleted as tampered.
 const DECRYPT_TEMPORARILY_UNAVAILABLE = /temporarily unavailable/i;
 
-function canonicalHttpOrigin(value: unknown): string | null {
+export function canonicalHttpOrigin(value: unknown): string | null {
   if (typeof value !== 'string' || value.length === 0) return null;
   try {
     const parsed = new URL(value);

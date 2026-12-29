@@ -362,6 +362,23 @@ vi.mock('../../../src/main/tokenManager', () => {
   };
   return {
     ...custody,
+    canonicalHttpOrigin: (value: unknown) => {
+      if (typeof value !== 'string' || value.length === 0) return null;
+      try {
+        const parsed = new URL(value);
+        if (
+          (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+          parsed.username !== '' ||
+          parsed.password !== '' ||
+          parsed.origin === 'null'
+        ) {
+          return null;
+        }
+        return parsed.origin;
+      } catch {
+        return null;
+      }
+    },
     custodyFor: vi.fn(() => custody),
     custodyForApiBase: vi.fn(() => custody),
     liveCustody: vi.fn(() => custody),

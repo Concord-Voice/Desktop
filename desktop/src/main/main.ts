@@ -106,7 +106,7 @@ import {
 } from './selfHostedProfile';
 import { isServerUserId } from '../shared/serverUserId';
 import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
-import { type CredentialIdentity } from './tokenManager';
+import { canonicalHttpOrigin, type CredentialIdentity } from './tokenManager';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
 import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
@@ -4149,24 +4149,6 @@ function isCredentialOwner(value: unknown): value is CredentialOwner {
 function bindOwnerlessErasureLinks(owner: CredentialOwner): void {
   for (const confirmation of pendingErasureConfirmations) confirmation.owner ??= owner;
   drainErasureConfirmations();
-}
-
-function canonicalHttpOrigin(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length === 0) return null;
-  try {
-    const parsed = new URL(value);
-    if (
-      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      parsed.origin === 'null'
-    ) {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
 }
 
 function allowedRestoreOriginFor(sender: ConnectionSender): string | null {
