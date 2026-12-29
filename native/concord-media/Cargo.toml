@@ -1,0 +1,30 @@
+[package]
+name = "concord-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust Media E2EE v6 frame crypto core (no binding types, no unsafe code)"
+
+[features]
+default = []
+# Test-only deterministic nonce provider for golden-vector encryption assertions.
+# NEVER enable in concord-media-ffi or production builds.
+test-utils = []
+
+[dependencies]
+aes-gcm.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[test]]
+name = "fuzz_smoke"
+required-features = ["test-utils"]

@@ -1,0 +1,245 @@
+name: Native Media
+
+# Verification, supply-chain audit, fuzz smoke, and 5-OS staticlib build matrix
+# for concord-media (pure-Rust Media E2EE v6 core) and concord-media-ffi
+# (frozen C11 ABI). Issue #149 (Wave 1).
+#
+# REUSABLE ONLY (ADR-0018 IOC-first invariant). Invoked by pr-ci.yml with
+# `needs: [ioc, detect-changes]`. Enforced by scripts/check-native-ioc-gate.sh.
+# DELIBERATELY absent from main-ci.yml (whose `ioc` job is hotfix-gated).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify core, FFI, and C/C++ ABI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check formatting
+        working-directory: native
+        run: cargo fmt --all -- --check
+      - name: Clippy lint (-D warnings)
+        working-directory: native
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run unit, golden-vector, lifecycle, and FFI tests
+        working-directory: native
+        run: cargo test --workspace --locked
+      - name: Run deterministic golden-vector and fast fuzz tests (test-utils)
+        working-directory: native
+        run: cargo test -p concord-media --features test-utils --locked
+      - name: Build release staticlib (no test-utils)
+        working-directory: native
+        run: cargo build -p concord-media-ffi --release --locked
+      - name: C11 ABI test (ASAN + UBSAN)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -Inative/concord-media-ffi/include \
+            native/concord-media-ffi/tests/c_abi_test.c \
+            native/target/release/libconcord_media_ffi.a \
+            -lpthread -ldl -lm -o /tmp/c_abi_test
+          /tmp/c_abi_test
+      - name: C++20 header syntax check
+        shell: bash
+        run: |
+          set -euo pipefail
+          c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -x c++ \
+            native/concord-media-ffi/include/concord_media_v6.h
+
+  supply-chain:
+    name: Cargo audit and deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install SHA-256-pinned cargo-audit and cargo-deny
+        env:
+          CARGO_AUDIT_VERSION: v0.23.0
+          CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  # pragma: allowlist secret
+          CARGO_DENY_VERSION: 0.22.3
+          CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  # pragma: allowlist secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cargo-tools"
+
+          AUDIT_TAR="cargo-audit-x86_64-unknown-linux-musl-${CARGO_AUDIT_VERSION}.tgz"
+          curl -fsSL -o "${RUNNER_TEMP}/${AUDIT_TAR}" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2F${CARGO_AUDIT_VERSION}/${AUDIT_TAR}"
+          echo "${CARGO_AUDIT_SHA256}  ${RUNNER_TEMP}/${AUDIT_TAR}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${AUDIT_TAR}" -C "$RUNNER_TEMP/cargo-tools" --strip-components=1 \
+            "cargo-audit-x86_64-unknown-linux-musl-${CARGO_AUDIT_VERSION}/cargo-audit"
+
+          DENY_TAR="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${DENY_TAR}" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${DENY_TAR}"
+          echo "${CARGO_DENY_SHA256}  ${RUNNER_TEMP}/${DENY_TAR}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${DENY_TAR}" -C "$RUNNER_TEMP/cargo-tools" --strip-components=1 \
+            "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
+
+          echo "$RUNNER_TEMP/cargo-tools" >> "$GITHUB_PATH"
+      - name: Run cargo-deny
+        run: cargo-deny --manifest-path native/Cargo.toml check
+      - name: Run cargo-audit
+        run: cargo-audit audit --file native/Cargo.lock --deny warnings
+
+  fuzz-smoke:
+    name: Parser fuzz smoke (stable Rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Run deterministic corpus and mutation smoke tests
+        working-directory: native
+        run: cargo test -p concord-media --features test-utils --release --locked --test fuzz_smoke -- --ignored
+
+  staticlib-matrix:
+    name: Staticlib — ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            kind: linux-run
+          - label: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            kind: windows-run
+          - label: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            kind: macos-run
+          - label: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            kind: macos-x64-link
+          - label: ios-arm64
+            os: macos-latest
+            target: aarch64-apple-ios
+            kind: ios-device-link
+          - label: ios-sim-arm64
+            os: macos-latest
+            target: aarch64-apple-ios-sim
+            kind: ios-sim-link
+          - label: android-arm64-api26
+            os: ubuntu-24.04
+            target: aarch64-linux-android
+            kind: android-link
+            ndk_cc: aarch64-linux-android26-clang
+          - label: android-armv7-api26
+            os: ubuntu-24.04
+            target: armv7-linux-androideabi
+            kind: android-link
+            ndk_cc: armv7a-linux-androideabi26-clang
+          - label: android-x86_64-api26
+            os: ubuntu-24.04
+            target: x86_64-linux-android
+            kind: android-link
+            ndk_cc: x86_64-linux-android26-clang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install Rust target and build staticlib
+        env:
+          TARGET: ${{ matrix.target }}
+          KIND: ${{ matrix.kind }}
+          NDK_CC: ${{ matrix.ndk_cc }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          if [[ "$KIND" == "android-link" ]]; then
+            NDK_BIN="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            CC_PATH="${NDK_BIN}/${NDK_CC}"
+            AR_PATH="${NDK_BIN}/llvm-ar"
+            test -x "$CC_PATH"
+            TARGET_ENV="$(echo "$TARGET" | tr '[:lower:]-' '[:upper:]_')"
+            TARGET_UNDERSCORE="${TARGET//-/_}"
+            export "CARGO_TARGET_${TARGET_ENV}_LINKER=${CC_PATH}"
+            export "CC_${TARGET_UNDERSCORE}=${CC_PATH}"
+            export "AR_${TARGET_UNDERSCORE}=${AR_PATH}"
+          fi
+          cargo build --manifest-path native/Cargo.toml -p concord-media-ffi \
+            --release --locked --target "$TARGET"
+      - name: Verify artifact and C ABI (Unix)
+        if: matrix.kind != 'windows-run'
+        env:
+          TARGET: ${{ matrix.target }}
+          KIND: ${{ matrix.kind }}
+          NDK_CC: ${{ matrix.ndk_cc }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB="native/target/${TARGET}/release/libconcord_media_ffi.a"
+          test -f "$LIB"
+          case "$KIND" in
+            linux-run)
+              cc -std=c11 -Wall -Wextra -Werror \
+                -Inative/concord-media-ffi/include \
+                native/concord-media-ffi/tests/c_abi_test.c \
+                "$LIB" -lpthread -ldl -lm -o /tmp/c_abi_test
+              /tmp/c_abi_test
+              ;;
+            macos-run)
+              lipo -archs "$LIB" | grep -qw arm64
+              clang -std=c11 -Wall -Wextra -Werror -arch arm64 \
+                -Inative/concord-media-ffi/include \
+                native/concord-media-ffi/tests/c_abi_test.c \
+                "$LIB" -lpthread -lm -o /tmp/c_abi_test
+              /tmp/c_abi_test
+              ;;
+            macos-x64-link)
+              lipo -archs "$LIB" | grep -qw x86_64
+              clang -std=c11 -Wall -Wextra -Werror -arch x86_64 \
+                -Inative/concord-media-ffi/include \
+                native/concord-media-ffi/tests/c_abi_test.c \
+                "$LIB" -lpthread -lm -o /tmp/c_abi_test_x64
+              ;;
+            ios-device-link)
+              lipo -archs "$LIB" | grep -qw arm64
+              xcrun --sdk iphoneos clang -std=c11 -Wall -Wextra -Werror -arch arm64 \
+                -Inative/concord-media-ffi/include \
+                -c native/concord-media-ffi/tests/c_abi_test.c \
+                -o /tmp/c_abi_test_ios.o
+              ;;
+            ios-sim-link)
+              lipo -archs "$LIB" | grep -qw arm64
+              xcrun --sdk iphonesimulator clang -std=c11 -Wall -Wextra -Werror -arch arm64 \
+                -Inative/concord-media-ffi/include \
+                -c native/concord-media-ffi/tests/c_abi_test.c \
+                -o /tmp/c_abi_test_iossim.o
+              ;;
+            android-link)
+              NDK_BIN="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+              "${NDK_BIN}/${NDK_CC}" -std=c11 -Wall -Wextra -Werror \
+                -Inative/concord-media-ffi/include \
+                native/concord-media-ffi/tests/c_abi_test.c \
+                "$LIB" -ldl -lm -o /tmp/c_abi_test_android
+              ;;
+          esac
+      - name: Verify artifact and C ABI (Windows MSVC)
+        if: matrix.kind == 'windows-run'
+        shell: cmd
+        run: native\scripts\verify-windows-c-abi.cmd
