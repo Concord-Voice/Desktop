@@ -36,10 +36,14 @@ describe('jurisdictionPolicyService', () => {
     expect(first.policy_version).toBe('2026-12-29.2');
     expect(second.policy_version).toBe('2026-12-29.2');
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(mockFetch).toHaveBeenCalledWith('https://api.example.com/api/v1/age/policy', {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://api.example.com/api/v1/age/policy',
+      expect.objectContaining({
+        method: 'GET',
+        credentials: 'omit',
+        headers: { Accept: 'application/json' },
+      })
+    );
     expect(useJurisdictionGateStore.getState().policyLoaded).toBe(true);
   });
 

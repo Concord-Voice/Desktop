@@ -357,6 +357,13 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
 
   const handleStartSSO = (provider: 'google' | 'apple') => {
     if (isLevel2Blocked) return;
+    if (jurisdiction.requiresNegativeCertification) {
+      setErrors((prev) => ({
+        ...prev,
+        negativeCertification: 'Please confirm your residency status to continue',
+      }));
+      return;
+    }
     useJurisdictionGateStore
       .getState()
       .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);

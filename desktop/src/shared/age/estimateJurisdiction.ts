@@ -115,7 +115,9 @@ function estimateFromTimeZone(rawTimeZone?: string | null): RawEstimate {
   if (tz.length === 0 || GENERIC_TIMEZONE_RE.test(tz)) {
     return UNKNOWN_ESTIMATE;
   }
-  const exact = EXACT_TIMEZONE_TO_ESTIMATE[tz];
+  const exact = Object.hasOwn(EXACT_TIMEZONE_TO_ESTIMATE, tz)
+    ? EXACT_TIMEZONE_TO_ESTIMATE[tz]
+    : undefined;
   if (exact) {
     return exact;
   }

@@ -36,9 +36,15 @@ export async function fetchAgeJurisdictionPolicy(
   const run = (async (): Promise<AgeJurisdictionPolicy> => {
     let resolved: AgeJurisdictionPolicy = DEFAULT_AGE_JURISDICTION_POLICY;
     try {
+      const signal =
+        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(5_000)
+          : undefined;
       const response = await fetch(`${base}/api/v1/age/policy`, {
         method: 'GET',
+        credentials: 'omit',
         headers: { Accept: 'application/json' },
+        ...(signal ? { signal } : {}),
       });
       if (response.ok) {
         const raw: unknown = await response.json();
