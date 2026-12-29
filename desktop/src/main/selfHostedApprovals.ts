@@ -159,6 +159,32 @@ export function findApprovalRecord(origin: string): ApprovalRecord | undefined {
   return undefined;
 }
 
+/**
+ * Atomically remove all approval records for `origin` (mode 0o600 temp+rename).
+ * Clears the cache and re-reads to verify none remain.
+ */
+export function removeApprovalRecords(origin: string): boolean {
+  const existing = readApprovalsFile();
+  const remaining = existing.filter((record) => record.origin !== origin);
+  if (remaining.length === existing.length) return true;
+  const next: ApprovalsFile = { version: 2, approvals: remaining };
+  const dest = approvalsPath();
+  const tmp = `${dest}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    fs.renameSync(tmp, dest);
+    cache = null;
+    return findApprovalRecord(origin) === undefined;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* best effort */
+    }
+    return false;
+  }
+}
+
 export function _resetApprovalsCacheForTesting(): void {
   cache = null;
 }

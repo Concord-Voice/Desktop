@@ -183,6 +183,41 @@ names the server the key is for. Three things must be true of a self-hosted serv
 - Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
   Otherwise the app asks for the key, and the server then refuses it.
 
+## Connections Manager (Settings > Connections & Pre-Login)
+
+**Settings > Connections** and the pre-login **Connect to Self-Hosted Server** screen
+share one accessible Connections manager (`desktop/src/renderer/components/Connections/ConnectionsManager.tsx`)
+backed by six foreground-only IPC channels (`app-global-mutate`, contract **v50**;
+`SPA_MIN_CONTRACT` stays **19** via renderer feature detection):
+
+- **Concord Voice & self-host-only support:** Shows the CVNet identity card alongside
+  every locally approved self-hosted profile. Self-host-only users can add, rename, check,
+  and open remembered self-hosted profiles without a Concord Voice account. **Join Concord
+  Voice** switches to Concord Voice for ordinary sign-in or signup while preserving all
+  self-hosted sessions and never creating an account implicitly.
+- **Local profile metadata (`profiles/<dirKey>/profile-meta.json`, mode `0o600`):**
+  Optional user-chosen labels are sanitized (control/bidi chars stripped, trimmed, capped
+  at 64 chars) and stored per profile outside `connections.json` v1 and
+  `self-hosted-approvals.json` v2 to preserve ADR-0051 downgrade safety and keep mutable
+  UI state decoupled from the origin-trust ledger. Labels and endpoint metadata stay on
+  this device only — never sent as telemetry, and separate from any future encrypted
+  backup opt-in. Canonical origins are always displayed verbatim alongside custom labels.
+- **Clear sign-in vs Forget connection:** **Clear sign-in** signs out and wipes local
+  tokens/E2EE files while keeping the server approved and listed. **Forget** requires a
+  native OS confirmation dialog, disposes the live view (switching to Concord Voice if it
+  was foreground), clears custody, revokes all approval records in
+  `self-hosted-approvals.json`, removes the `connections.json` entry, clears
+  `active-profile.json` if it pointed there, and best-effort deletes the profile directory.
+- **Bounded reachability & honest 7-state status:** Main checks only already-approved
+  services once per service through a serialized single-flight queue using credential-free
+  `probeSelfHostedServer` / `guardedRequest`, with a 15s success cooldown and exponential
+  backoff (`15s → 30s → 60s → 120s`, ±20% jitter) on failure. No unapproved endpoint is
+  ever probed, and no per-community polling or port scanning occurs. Persistence badges
+  (*Remembered on this device*, *Session only*, *Not signed in*) stay separate from the
+  7-state status pill (*Not checked*, *Checking…*, *Reachable*, *Connected*, *Offline*,
+  *Sign-in required*, *Incompatible*), and *Reachable* explicitly states that an
+  unauthenticated check does not verify sign-in or voice/media health.
+
 ## Voice and capture across connections
 
 Only one connection can be in a voice call at a time, because the microphone can
@@ -204,9 +239,9 @@ only be in one call.
   another connection is in a call, and a running test stops when you switch to
   another connection.
 
-**Terminology.** These messages say "connection" for each server you are signed in
-to. When [#88](https://github.com/Concord-Voice/Desktop/issues/88) settles the name,
-every message changes together.
+**Terminology.** Desktop uses **connection** consistently for each Concord Voice
+or self-hosted service you connect to (settled by
+[#88](https://github.com/Concord-Voice/Desktop/issues/88)).
 
 ## TLS Modes
 

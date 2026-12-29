@@ -1,7 +1,12 @@
 import { app } from 'electron';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { appendApprovalRecord, findApprovalRecord, readApprovalsFile } from './selfHostedApprovals';
+import {
+  appendApprovalRecord,
+  findApprovalRecord,
+  readApprovalsFile,
+  removeApprovalRecords,
+} from './selfHostedApprovals';
 import { classifyAddress } from './egressPolicy';
 import { firstPartyApiOrigin } from './firstPartyOrigin';
 import type { ServiceId } from '../shared/connectionIdentity';
@@ -247,6 +252,19 @@ export function isTier2DialApproved(apiBase: string): boolean {
   // widens the predicate for exactly one origin for exactly one probe.
   const origin = originForApiBase(apiBase);
   return pendingCeremony?.origin === origin && pendingCeremony.tier === 'tier2';
+}
+
+/** Revoke all durable and in-memory approval grants for a self-hosted origin. */
+export function revokeSelfHostedApproval(apiBase: string): boolean {
+  const origin = originForApiBase(apiBase);
+  if (origin === SAAS_API_ORIGIN) return false;
+  const removed = removeApprovalRecords(origin);
+  if (!removed) return false;
+  validatedSelfHostedOrigins.delete(origin);
+  if (pendingCeremony?.origin === origin) {
+    pendingCeremony = null;
+  }
+  return true;
 }
 
 export function _resetSelfHostedProfileForTesting(): void {

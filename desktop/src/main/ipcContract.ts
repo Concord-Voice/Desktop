@@ -469,8 +469,13 @@ import type {
  *        `SelfHostedProbeResult`, and adds `'incompatible' |
  *        'service-identity-mismatch'` to `ConnectionCreateResult` refusals.
  *        `SPA_MIN_CONTRACT` stays 19.
+ * - v50: Shared Connections manager (Desktop#88). Adds six foreground-only
+ *        (`app-global-mutate`) channels: `connection:list`, `connection:open`,
+ *        `connection:checkReachability`, `connection:setLabel`,
+ *        `connection:clearSignIn`, and `connection:forget`. Renderer
+ *        feature-detects each method so `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 49;
+export const IPC_CONTRACT_VERSION = 50;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
@@ -638,6 +643,17 @@ export type SelfHostedProbeResult =
   // approved origin opens that origin in its own connection and activates it. The
   // probing view is never re-homed, so it receives no apiBase to navigate to.
   | { status: 'opened-in-connection'; serviceId: ServiceId };
+
+export type {
+  ConnectionCatalogEntry,
+  ConnectionListResult,
+  ConnectionMutationResult,
+  ConnectionPersistence,
+  ConnectionReachabilityRefusal,
+  ConnectionReachabilityResult,
+  ConnectionReachabilitySnapshot,
+  ConnectionStatus,
+} from '../shared/connectionCatalog';
 
 /** Result of main's exact API/media-pair admission for an authorized voice join (v39). */
 export type SelfHostedMediaEndpointResult = 'allowed' | 'denied' | 'reloading';

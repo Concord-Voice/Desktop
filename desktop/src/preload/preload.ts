@@ -9,6 +9,9 @@ import type { AudiocapStartResult } from '../main/audiocapHost';
 import type {
   ConnectionCreateResult,
   ConnectionGenerationPush,
+  ConnectionListResult,
+  ConnectionMutationResult,
+  ConnectionReachabilityResult,
   CredentialOwner,
   RestoreSessionResult,
   SelfHostedMediaEndpointResult,
@@ -240,6 +243,24 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(
         'connection:serviceDescriptor'
       ) as Promise<ServiceDescriptorSnapshot | null>,
+    // Desktop #88 (contract v50): foreground-only shared Connections manager channels.
+    list: () => ipcRenderer.invoke('connection:list') as Promise<ConnectionListResult>,
+    open: (serviceId: string) =>
+      ipcRenderer.invoke('connection:open', serviceId) as Promise<ConnectionCreateResult>,
+    checkReachability: (serviceId: string) =>
+      ipcRenderer.invoke(
+        'connection:checkReachability',
+        serviceId
+      ) as Promise<ConnectionReachabilityResult>,
+    setLabel: (serviceId: string, label: string | null) =>
+      ipcRenderer.invoke('connection:setLabel', {
+        serviceId,
+        label,
+      }) as Promise<ConnectionMutationResult>,
+    clearSignIn: (serviceId: string) =>
+      ipcRenderer.invoke('connection:clearSignIn', serviceId) as Promise<ConnectionMutationResult>,
+    forget: (serviceId: string) =>
+      ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
   },
 
   // SPA self-heal (#753, ADR-0001): renderer signals chunk-load failure or
@@ -1061,6 +1082,12 @@ export interface ElectronAPI {
     onGenerationChanged: (callback: (push: ConnectionGenerationPush) => void) => () => void;
     preferenceScope: () => Promise<PreferenceScope | null>;
     serviceDescriptor?: () => Promise<ServiceDescriptorSnapshot | null>;
+    list?: () => Promise<ConnectionListResult>;
+    open?: (serviceId: string) => Promise<ConnectionCreateResult>;
+    checkReachability?: (serviceId: string) => Promise<ConnectionReachabilityResult>;
+    setLabel?: (serviceId: string, label: string | null) => Promise<ConnectionMutationResult>;
+    clearSignIn?: (serviceId: string) => Promise<ConnectionMutationResult>;
+    forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
   };
 
   /**

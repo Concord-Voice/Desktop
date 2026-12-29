@@ -1684,6 +1684,66 @@ export function custodyFor(serviceId: ServiceId, apiOrigin: string): ProfileCust
   return custody;
 }
 
+/**
+ * Read-only check for whether a profile directory currently holds a remembered
+ * refresh credential for `origin`, without decrypting or mutating state.
+ */
+export function hasPersistedRememberedSession(origin: string): boolean {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return false;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    const meta = readMeta(paths.metaFile);
+    if (!meta || !meta.rememberMe) return false;
+    return canonicalHttpOrigin(meta.apiBase) === expected && fs.existsSync(paths.tokenFile);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove `active-profile.json` if it currently names `origin`, preventing a
+ * downgraded shell from attempting to restore a forgotten server.
+ */
+export function clearActiveProfileIfOrigin(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const current = readActiveApiBase();
+    if (current !== null && canonicalHttpOrigin(current) === expected) {
+      fs.unlinkSync(activeProfileFile());
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Best-effort removal of a profile's persisted auth/E2EE custody files when no
+ * live `ProfileCustody` instance exists.
+ */
+export function clearProfileCustodyFiles(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    for (const file of [paths.tokenFile, paths.metaFile, paths.e2eeFile]) {
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        /* best effort */
+      }
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Forget a single cached custody instance (e.g. when a service is forgotten). */
+export function evictCustody(serviceId: ServiceId): void {
+  custodyCache.delete(serviceId);
+}
+
 /** Reset and forget every cached custody. */
 export function _resetAllCustodyForTesting(): void {
   for (const custody of custodyCache.values()) custody._resetForTesting();

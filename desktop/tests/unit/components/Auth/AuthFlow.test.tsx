@@ -177,10 +177,10 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('login')).toBeInTheDocument();
   });
 
-  it('shows server input when self-hosted mode selected', () => {
+  it('shows server input when self-hosted mode selected', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    expect(screen.getByTestId('server-input')).toBeInTheDocument();
+    expect(await screen.findByTestId('server-input')).toBeInTheDocument();
   });
 
   it('navigates back to connection selector', () => {
@@ -207,19 +207,19 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('register')).toBeInTheDocument();
   });
 
-  it('routes self-hosted connect into the real login screen and sets the runtime API base', () => {
+  it('routes self-hosted connect into the real login screen and sets the runtime API base', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    fireEvent.click(screen.getByText('Connect'));
+    fireEvent.click(await screen.findByText('Connect'));
     expect(screen.getByTestId('login')).toBeInTheDocument();
     expect(getApiBase()).toBe('https://my.server.com');
     expect(runtimeRefreshBases).toEqual(['https://my.server.com']);
   });
 
-  it('resets the runtime API base when backing out of self-hosted login', () => {
+  it('resets the runtime API base when backing out of self-hosted login', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    fireEvent.click(screen.getByText('Connect'));
+    fireEvent.click(await screen.findByText('Connect'));
     fireEvent.click(screen.getByText('Back'));
 
     expect(screen.getByTestId('connection-selector')).toBeInTheDocument();
