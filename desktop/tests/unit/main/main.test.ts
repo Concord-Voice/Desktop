@@ -352,6 +352,7 @@ vi.mock('../../../src/main/tokenManager', () => {
       credentialOwner: 41,
       pendingE2EEUnlock: false,
     })),
+    getCredentialApiBase: vi.fn(() => 'http://localhost:8080'),
     setProactiveRefreshCallback: vi.fn(),
     onSystemResume: vi.fn(),
     getCachedAccessToken: vi.fn(() => null),
@@ -1826,12 +1827,38 @@ describe('main.ts', () => {
       const result = (await handlers.get('auth:restoreSession')!(trustedIpcEvent)) as {
         status: string;
         accessToken?: string;
+        apiBase?: string;
         rememberMe?: boolean;
       };
       expect(result.status).toBe('restored');
       expect(result.accessToken).toBe('mock-access');
+      expect(result.apiBase).toBe('http://localhost:8080');
       expect(result.rememberMe).toBe(true);
       expect(result).toMatchObject({ credentialOwner: 41, pendingE2EEUnlock: false });
+    });
+
+    it('auth:restoreSession fails closed without refreshing when restored apiBase mismatches sender origin', async () => {
+      const { restoreRefreshToken, performRefresh } =
+        await import('../../../src/main/tokenManager');
+      (performRefresh as Mock).mockClear();
+      (restoreRefreshToken as Mock).mockResolvedValueOnce({
+        status: 'ok',
+        token: 'rt',
+        apiBase: 'https://other.example',
+        rememberMe: true,
+      });
+
+      const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
+      expect(result).toEqual({ status: 'no_session' });
+      expect(performRefresh).not.toHaveBeenCalled();
+    });
+
+    it('auth:restoreSession fails closed when active credential apiBase diverges after refresh', async () => {
+      const { getCredentialApiBase } = await import('../../../src/main/tokenManager');
+      (getCredentialApiBase as Mock).mockReturnValueOnce('https://other.example');
+
+      const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
+      expect(result).toEqual({ status: 'refresh_failed' });
     });
 
     it('auth:restoreSession reports owner-bound E2EE custody as pending', async () => {

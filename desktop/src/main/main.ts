@@ -4245,11 +4245,15 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
       // these keys paired with the access token above.
       const e2eeKeys = await custody.restoreE2EEKeys();
       const state = custody.getCredentialCustodyState();
+      const activeApiBase =
+        typeof custody.getCredentialApiBase === 'function'
+          ? custody.getCredentialApiBase()
+          : restored.apiBase;
       if (
         !isSenderCurrent(sender) ||
         state.credentialOwner !== restoreOwner ||
         allowedRestoreOriginFor(sender) !== expectedOrigin ||
-        canonicalHttpOrigin(custody.getCredentialApiBase()) !== expectedOrigin
+        canonicalHttpOrigin(activeApiBase) !== expectedOrigin
       ) {
         return { status: 'refresh_failed' };
       }
