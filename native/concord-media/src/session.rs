@@ -180,6 +180,37 @@ impl MediaSession {
         Ok(())
     }
 
+    /// Install a pre-derived 32-byte encrypt frame key at an explicit `(key_version, key_id)`.
+    /// Rejects `key_version == 0` and version downgrades, retires older decrypt versions after
+    /// [`OVERLAP_RETIRE_MS`], and always zeroizes the caller-supplied staging array.
+    pub fn install_encrypt_key(
+        &mut self,
+        key_version: u32,
+        key_id: u16,
+        mut frame_key: [u8; 32],
+        now_ms: u64,
+    ) -> Result<(), MediaError> {
+        let res = (|| {
+            self.assert_active()?;
+            if key_version == 0 {
+                return Err(MediaError::InvalidArg);
+            }
+            if key_version < self.current_key_version {
+                return Err(MediaError::VersionDowngrade);
+            }
+            let key = Arc::new(FrameKey::from_raw(frame_key));
+            if key_version > self.current_key_version {
+                self.retire_versions_below(key_version, now_ms);
+                self.current_key_version = key_version;
+            }
+            self.encrypt_key = Some(key);
+            self.current_key_id = key_id;
+            Ok(())
+        })();
+        frame_key.zeroize();
+        res
+    }
+
     /// Monotonically advance `current_key_version`, retiring older decrypt keys
     /// after [`OVERLAP_RETIRE_MS`].
     pub fn set_min_key_version(&mut self, key_version: u32, now_ms: u64) -> Result<(), MediaError> {

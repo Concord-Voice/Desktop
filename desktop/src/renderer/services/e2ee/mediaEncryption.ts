@@ -11,8 +11,11 @@
  * never reaches the decoder. Unknown codecs and older frame versions fail closed.
  *
  * Cross-platform parity: `native/concord-media` implements this exact v6 wire
- * contract and frozen C ABI (`native/concord-media-ffi/include/concord_media_v6.h`).
- * Both implementations are verified reciprocally against
+ * contract, frozen C ABI (`native/concord-media-ffi/include/concord_media_v6.h`),
+ * and zero-dependency Worker WASM binding (`native/concord-media-wasm`). Electron's
+ * `RTCRtpScriptTransform` Worker (`e2eeWorker.ts`) now executes `concord-media-wasm`
+ * via `WasmMediaEncryption`; this file remains for the legacy `createEncodedStreams`
+ * fallback and reciprocal golden-vector parity tests against
  * `desktop/tests/fixtures/concord-media-v6-vectors.json`.
  */
 

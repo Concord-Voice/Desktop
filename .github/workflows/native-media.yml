@@ -32,6 +32,17 @@ jobs:
       - name: Run unit, golden-vector, lifecycle, and FFI tests
         working-directory: native
         run: cargo test --workspace --locked
+      - name: Run concord-media tests without os-rng (--no-default-features)
+        working-directory: native
+        run: cargo test -p concord-media --no-default-features --locked
+      - name: Clippy WASM target (-D warnings)
+        working-directory: native
+        run: cargo clippy -p concord-media-wasm --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Build release WASM binding (no test-utils)
+        working-directory: native
+        run: |
+          cargo build -p concord-media-wasm --target wasm32-unknown-unknown --release --locked
+          ls -lh target/wasm32-unknown-unknown/release/concord_media_wasm.wasm
       - name: Run deterministic golden-vector and fast fuzz tests (test-utils)
         working-directory: native
         run: cargo test -p concord-media --features test-utils --locked
@@ -108,6 +119,32 @@ jobs:
       - name: Run deterministic corpus and mutation smoke tests
         working-directory: native
         run: cargo test -p concord-media --features test-utils --release --locked --test fuzz_smoke -- --ignored
+
+  wasm-parity:
+    name: WASM reciprocal golden vectors (Vitest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.20.0
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Supply-chain post-install tripwire
+        run: scripts/security/scan-supply-chain-iocs.sh --include-node-modules --working-tree-only
+      - name: Build concord-media WASM from source
+        working-directory: desktop
+        run: npm run build:wasm
+      - name: Run WASM reciprocal golden-vector and worker tests
+        working-directory: desktop
+        run: npx vitest run tests/unit/services/e2ee/concordMediaWasm.test.ts tests/unit/services/e2ee/mediaEncryptionVectors.test.ts tests/unit/workers/e2eeWorker.test.ts tests/unit/workers/e2eeProtocol.test.ts
 
   staticlib-matrix:
     name: Staticlib — ${{ matrix.label }}

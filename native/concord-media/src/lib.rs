@@ -24,7 +24,9 @@ pub use kdf::{FrameKey, KeyBytes, RATCHET_INFO, SALT, derive_frame_key, ratchet_
 pub use mini_header::{MEDIA_FRAME_MINI_HEADER_SIZE, MEDIA_FRAME_VERSION, MediaFrameMiniHeader};
 #[cfg(any(test, feature = "test-utils"))]
 pub use nonce::FixedNonceSource;
-pub use nonce::{NonceSource, OsNonceSource};
+pub use nonce::NonceSource;
+#[cfg(feature = "os-rng")]
+pub use nonce::OsNonceSource;
 pub use scheme::{Scheme, max_encrypted_len};
 pub use session::{
     MAX_DECRYPT_KEYS, MAX_RATCHET_KEY_ATTEMPTS_TRACKED, MAX_RATCHET_STEPS_GLOBAL,

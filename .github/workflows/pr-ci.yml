@@ -503,9 +503,14 @@ jobs:
               - 'native/**'
               - 'desktop/tests/fixtures/concord-media-v6-vectors.json'
               - 'desktop/src/renderer/services/e2ee/mediaEncryption.ts'
+              - 'desktop/src/renderer/services/e2ee/concordMediaWasm.ts'
+              - 'desktop/src/renderer/services/e2ee/wasmMediaEncryption.ts'
               - 'desktop/src/renderer/services/e2ee/av1ObuParser.ts'
               - 'desktop/src/renderer/services/e2ee/h264NalUnit.ts'
               - 'desktop/src/renderer/services/e2ee/mediaFrameMiniHeader.ts'
+              - 'desktop/src/renderer/workers/e2eeWorker.ts'
+              - 'desktop/scripts/build-native.mjs'
+              - 'desktop/scripts/vite-shared.ts'
               - '.github/workflows/native-media.yml'
       - name: Compose protected scan selection
         id: selection

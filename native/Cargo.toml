@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "concord-media",
     "concord-media-ffi",
+    "concord-media-wasm",
 ]
 exclude = [
     "concord-media/fuzz",

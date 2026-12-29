@@ -95,6 +95,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "concord-media-wasm"
+version = "0.1.0"
+dependencies = [
+ "concord-media",
+ "zeroize",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
