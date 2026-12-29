@@ -30,6 +30,7 @@ import {
   type ApiRequestContext,
 } from '../../services/system/requestContext';
 import { stepUpSeed } from '../../services/system/stepUpSeed';
+import { adaptOwnRuleActionRefusal } from '../../services/system/stepUpRouteAdapters';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useExpirationPinnedPolicyUnsupported } from '../../stores/ui/clientConfigStore';
@@ -888,7 +889,13 @@ export default function MessageExpirationEditor({
     const context = captureApiRequestContext();
     const result = await onApplyPolicy(request, context);
     if (!isCurrent(operation, capturedScope, lifecycle)) return;
-    const refusal = result.kind === 'gated' ? stepUpSeed(result.status, result.body) : null;
+    let refusal: StepUpFactorRefusal | null = null;
+    if (result.kind === 'gated') {
+      refusal =
+        scope.kind === 'dm'
+          ? adaptOwnRuleActionRefusal(result.status, result.body)
+          : stepUpSeed(result.status, result.body);
+    }
     if (refusal !== null && request.mode === 'set') {
       // A challenge that lands after a server change belongs to the old server: no dialog.
       if (!apiRequestContextIsCurrent(context)) throw new Error(FIRST_SEND_SESSION_CHANGED);
@@ -954,9 +961,9 @@ export default function MessageExpirationEditor({
     else if (pinsOnlyOn) openPinsConfirmation();
     else void applyIncludeDirectly();
   };
-  /** The dialog's send: the frozen change again, with the proven code, admitted against `context`. */
-  const resendWithCode = async (
-    mfaCode: string | undefined,
+  /** The dialog's send: the frozen change again, with the proven factor, admitted against `context`. */
+  const resendWithStepUp = async (
+    step: { mfaCode?: string; stepUpToken?: string },
     context: ApiRequestContext
   ): Promise<DangerousActionSendResult> => {
     if (stepUp === null) return { kind: 'aborted' };
@@ -964,10 +971,15 @@ export default function MessageExpirationEditor({
     const capturedScope = `${scope.kind}:${scope.id}`;
     const lifecycle = captureAuthLifecycle();
     const { request } = stepUp;
-    const result = await onApplyPolicy(
-      mfaCode === undefined ? request : { ...request, mfa_code: mfaCode },
-      context
-    );
+    const nextRequest =
+      request.mode === 'set'
+        ? {
+            ...request,
+            ...(step.mfaCode !== undefined && { mfa_code: step.mfaCode }),
+            ...(step.stepUpToken !== undefined && { step_up_token: step.stepUpToken }),
+          }
+        : request;
+    const result = await onApplyPolicy(nextRequest, context);
     // `aborted` is the fence refusing a stale `context`: nothing was sent, so nothing is settled.
     if (result.kind === 'aborted' || !isCurrent(operation, capturedScope, lifecycle))
       return { kind: 'aborted' };
@@ -1332,13 +1344,14 @@ export default function MessageExpirationEditor({
       />
       <DangerousActionStepUpDialog
         isOpen={stepUp !== null}
-        purpose="channels.expiration_shorten"
+        purpose={scope.kind === 'dm' ? 'dm.expiration' : 'channels.expiration_shorten'}
+        allowPasswordMint={scope.kind === 'dm'}
         seed={stepUp?.refusal}
         capture={stepUp?.context}
         intro={stepUpWords.intro}
         primaryLabel={stepUpWords.primaryLabel}
         busyLabel="Applying…"
-        send={resendWithCode}
+        sendStepUp={resendWithStepUp}
         describeFailure={describeShortenFailure}
         onSuccess={endStepUp}
         onClose={endStepUp}
