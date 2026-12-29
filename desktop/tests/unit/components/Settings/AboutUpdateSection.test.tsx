@@ -283,13 +283,25 @@ describe('AboutUpdateSection', () => {
       );
 
       const tables = content.getAllByRole('table');
-      expect(tables.length).toBeGreaterThanOrEqual(2);
-      const trademarkText = tables.map((table) => table.textContent ?? '').join(' ');
+      const hasHeaders = (table: HTMLElement, expected: string[]) => {
+        const headers = within(table)
+          .getAllByRole('columnheader')
+          .map((th) => th.textContent?.trim());
+        return expected.every((label) => headers.includes(label));
+      };
+
+      const trademarksTable = tables.find((table) => hasHeaders(table, ['Name', 'Owner']));
+      expect(trademarksTable).toBeDefined();
+      const trademarksTableText = trademarksTable!.textContent ?? '';
       for (const term of ['Apple', 'Intel', 'NVIDIA', 'AMD', 'Qualcomm', 'Arm', 'AV1', 'VP8']) {
-        expect(trademarkText).toContain(term);
+        expect(trademarksTableText).toContain(term);
       }
+
+      const codecsTable = tables.find((table) => hasHeaders(table, ['Codec / Library', 'Role']));
+      expect(codecsTable).toBeDefined();
+      const codecsTableText = codecsTable!.textContent ?? '';
       for (const codec of ['OpenH264', 'FFmpeg', 'libvpx', 'libaom', 'dav1d']) {
-        expect(trademarkText).toContain(codec);
+        expect(codecsTableText).toContain(codec);
       }
     });
   });
