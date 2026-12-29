@@ -147,17 +147,21 @@ async function extractErrorCode(res: Response): Promise<string> {
   }
 }
 
+const MAX_RETRY_AFTER_SECONDS = 7 * 86_400;
+
 function parseRetryAfterSeconds(header: string | null): number | undefined {
   if (!header) return undefined;
   const trimmed = header.trim();
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+    return Number.isFinite(seconds) && seconds >= 0
+      ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS)
+      : undefined;
   }
   const targetMs = Date.parse(trimmed);
   if (Number.isNaN(targetMs)) return undefined;
   const delta = Math.ceil((targetMs - Date.now()) / 1000);
-  return delta > 0 ? delta : 0;
+  return delta > 0 ? Math.min(delta, MAX_RETRY_AFTER_SECONDS) : 0;
 }
 
 async function parseClaimSuccess(
@@ -314,7 +318,15 @@ async function submitV1Fallback(
   if (res.ok) {
     return parseClaimSuccess(res, validAge, nsfwAuth, input.assurance?.assuredDate);
   }
-  return { ok: false, code: await extractErrorCode(res) };
+  const code = await extractErrorCode(res);
+  if (res.status === 429) {
+    return {
+      ok: false,
+      code,
+      retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('Retry-After')),
+    };
+  }
+  return { ok: false, code };
 }
 
 async function sendSignedV2Claim(

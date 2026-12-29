@@ -42,7 +42,7 @@ function formatStatusLabel(status: AgeStatus): string {
 function formatDisplayDate(raw?: string): string | null {
   if (!raw) return null;
   const ms = Date.parse(raw);
-  if (Number.isNaN(ms)) return raw;
+  if (Number.isNaN(ms)) return null;
   return new Date(ms).toLocaleString(undefined, {
     year: 'numeric',
     month: 'short',
