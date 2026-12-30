@@ -405,6 +405,10 @@ class E2EEService {
   ): Promise<E2EEInitializationReceipt | null> {
     const exportableWrapping = await deriveKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
+    // Only opening the key shows a wrong password: Argon2id accepts any. Without
+    // this, SSOEagerUnlock would admit it with keys that open nothing.
+    await unwrapPrivateKey(base64ToArrayBuffer(wrappedPrivateKeyBase64), exportableWrapping);
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
     const exportablePrefs = await derivePreferencesKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
 

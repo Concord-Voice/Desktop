@@ -49,6 +49,19 @@ describe('e2eeService', () => {
       expect(e2eeService.isInitialized).toBe(true);
     });
 
+    it('rejects a wrong password and leaves the service locked', async () => {
+      await expect(
+        e2eeService.initialize(
+          'not the password',
+          regKeys.wrappedPrivateKey,
+          regKeys.keyDerivationSalt
+        )
+      ).rejects.toThrow();
+      expect(e2eeService.isInitialized).toBe(false);
+      expect(e2eeService.getSessionKeys()).toBeNull();
+      expect(useE2EEStore.getState().ready).toBe(false);
+    });
+
     it('flips useE2EEStore.ready to true on success (#270 Task 21b)', async () => {
       expect(useE2EEStore.getState().ready).toBe(false);
       await e2eeService.initialize(

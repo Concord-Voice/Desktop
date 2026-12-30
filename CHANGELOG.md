@@ -46,6 +46,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
+- **Auth:** Unlocking your messages after a Google or Apple sign-in now rejects a wrong passphrase. Before, the app opened with keys that could not read anything.
 - **Server Settings:** Save Changes no longer stays off after your first save.
 - **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
 - **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
