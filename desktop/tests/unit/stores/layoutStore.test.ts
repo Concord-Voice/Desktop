@@ -561,6 +561,33 @@ describe('layoutStore', () => {
       }
     });
 
+    it('repairs damaged server folders, order and bar heights saved by an earlier version', async () => {
+      const defaults = useLayoutStore.getInitialState();
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({
+          version: 2,
+          state: {
+            serverBarHeight: null,
+            folderBarHeight: 'tall',
+            serverFolders: null,
+            serverOrder: null,
+            interfaceLocked: true,
+          },
+        })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({
+        serverBarHeight: defaults.serverBarHeight,
+        folderBarHeight: defaults.folderBarHeight,
+        serverFolders: [],
+        serverOrder: [],
+        interfaceLocked: true,
+      });
+    });
+
     it('persists interfaceLocked to localStorage (#188)', () => {
       useLayoutStore.getState().setInterfaceLocked(true);
       const stored = JSON.parse(localStorage.getItem('concord-layout') || '{}');

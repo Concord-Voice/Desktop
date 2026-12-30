@@ -236,6 +236,42 @@ export function migrateLegacySidebarState(candidate: unknown): SidebarProfiles {
   return resolveLegacySidebarProfiles(candidate, true);
 }
 
+type ServerLayout = Pick<
+  LayoutState,
+  'serverBarHeight' | 'folderBarHeight' | 'serverFolders' | 'serverOrder'
+>;
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+
+const isServerFolder = (value: unknown): value is ServerFolder =>
+  isRecord(value) &&
+  isString(value.id) &&
+  isString(value.name) &&
+  Array.isArray(value.serverIds) &&
+  value.serverIds.every(isString);
+
+/**
+ * Read the server layout from saved or synced data. A field of the wrong type is left out, so
+ * the caller keeps its own value. Damaged list entries are dropped.
+ */
+export function readServerLayout(candidate: unknown): Partial<ServerLayout> {
+  const source = isRecord(candidate) ? candidate : {};
+  const layout: Partial<ServerLayout> = {};
+  if (Number.isFinite(source.serverBarHeight)) {
+    layout.serverBarHeight = source.serverBarHeight as number;
+  }
+  if (Number.isFinite(source.folderBarHeight)) {
+    layout.folderBarHeight = source.folderBarHeight as number;
+  }
+  if (Array.isArray(source.serverFolders)) {
+    layout.serverFolders = source.serverFolders.filter(isServerFolder);
+  }
+  if (Array.isArray(source.serverOrder)) {
+    layout.serverOrder = source.serverOrder.filter(isString);
+  }
+  return layout;
+}
+
 interface LayoutState {
   sidebarProfiles: SidebarProfiles;
   sidebarLayoutsDecoupled: boolean;
@@ -459,6 +495,11 @@ export const useLayoutStore = wrapStore(
               return {
                 ...currentState,
                 ...omitObsoleteSidebarFields(state),
+                serverBarHeight: currentState.serverBarHeight,
+                folderBarHeight: currentState.folderBarHeight,
+                serverFolders: currentState.serverFolders,
+                serverOrder: currentState.serverOrder,
+                ...readServerLayout(state),
                 sidebarProfiles: normalizeSidebarProfiles(state.sidebarProfiles),
                 sidebarLayoutsDecoupled:
                   typeof state.sidebarLayoutsDecoupled === 'boolean'

@@ -549,6 +549,69 @@ describe('preferencesSyncService', () => {
       expect(useLayoutStore.getState().serverOrder).toEqual(['server-1']);
     });
 
+    it.each([
+      [{ serverFolders: null }],
+      [{ serverFolders: 'x' }],
+      [{ serverOrder: null }],
+      [{ serverBarHeight: 'tall' }],
+      [{ folderBarHeight: null }],
+    ])('ignores a damaged synced layout field and keeps the rest: %j', async (damaged) => {
+      const local = {
+        serverBarHeight: 50,
+        folderBarHeight: 30,
+        serverFolders: [{ id: 'local', name: 'Local', serverIds: ['s1'] }],
+        serverOrder: ['s2'],
+      };
+      const remote = {
+        serverBarHeight: 60,
+        folderBarHeight: 40,
+        serverFolders: [{ id: 'remote', name: 'Remote', serverIds: ['s3'] }],
+        serverOrder: ['s4'],
+      };
+      useLayoutStore.setState(local);
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: { ...remote, ...damaged },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      const key = Object.keys(damaged)[0] as keyof typeof local;
+      expect(useLayoutStore.getState()).toMatchObject({ ...remote, [key]: local[key] });
+    });
+
+    it('drops only the damaged entries of a synced folder list and server order', async () => {
+      const folder = { id: 'a', name: 'Work', serverIds: ['s1'] };
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: {
+          serverBarHeight: 48,
+          folderBarHeight: 32,
+          serverFolders: [null, { id: 'b', name: 'No servers' }, folder],
+          serverOrder: ['s2', 3],
+        },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useLayoutStore.getState()).toMatchObject({
+        serverFolders: [folder],
+        serverOrder: ['s2'],
+      });
+    });
+
     it('does not apply synced font settings on pull, valid or not (#2366)', async () => {
       const before = { ...useSettingsStore.getState().appearance };
       vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
