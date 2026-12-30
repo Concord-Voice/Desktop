@@ -1051,6 +1051,7 @@ const VideoConfigSection: React.FC = () => {
           )}
         </div>
         <CustomSelect
+          ariaLabel="Camera Preset"
           className="settings-select"
           // L2: premium presets (above the CAMERA-axis height/fps ceiling, #1602)
           // carry a trailing \ud83d\udd12 + "Premium" marker; the select stays usable and
@@ -1163,6 +1164,7 @@ const VideoConfigSection: React.FC = () => {
           )}
         </div>
         <CustomSelect
+          ariaLabel="Resolution"
           className="settings-select"
           // L6: device-derived resolution options are clamped to the free video
           // ceiling (nativeGuard.clampedHeight) \u2014 premium resolutions above the
@@ -1198,6 +1200,7 @@ const VideoConfigSection: React.FC = () => {
           )}
         </div>
         <CustomSelect
+          ariaLabel="Frame Rate"
           className="settings-select"
           // #2163: the fps option ceiling is the resolution-tiered stream max
           // (streamFpsCeiling): free 1080p offers ≤30, free 720p offers ≤60. It is
@@ -1227,6 +1230,7 @@ const VideoConfigSection: React.FC = () => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Content Type"
           className="settings-select"
           options={[
             { value: 'auto', label: 'Auto' },
@@ -1274,6 +1278,7 @@ const VideoConfigSection: React.FC = () => {
               </span>
             </div>
             <CustomSelect
+              ariaLabel="Congestion Priority"
               className="settings-select"
               options={[
                 { value: 'balanced', label: 'Balanced' },
@@ -1735,6 +1740,7 @@ const VideoConfigSection: React.FC = () => {
               </span>
             </div>
             <CustomSelect
+              ariaLabel="Quality of Service for Camera"
               className="settings-select"
               options={[
                 { value: 'off', label: 'Off (No Tagging)' },
@@ -1766,6 +1772,7 @@ const VideoConfigSection: React.FC = () => {
               </span>
             </div>
             <CustomSelect
+              ariaLabel="Quality of Service for Screen Share"
               className="settings-select"
               options={[
                 { value: 'off', label: 'Off (No Tagging)' },

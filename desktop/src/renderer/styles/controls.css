@@ -1,0 +1,256 @@
+/* Themed form controls. The elements stay native (<select>, <input>), so keyboard, screen
+   reader and form behaviour is the browser's own; only the operating system's paint is gone.
+   Every selector has zero specificity through :where(), so a component rule still sets the
+   size and position of its own control. Do not restate the look in a component. */
+
+/* A forced-colors (Windows contrast theme) user gets the system's controls untouched. */
+@media not (forced-colors: active) {
+  /* ── Select, time and number boxes ────────────────────────────────────── */
+
+  :where(select, input:is([type='time'], [type='number'])) {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-height: 32px;
+    padding: calc(6px * var(--sp, 1)) 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: calc(13px * var(--font-scale, 1));
+    transition: border-color var(--motion-duration-fast) var(--motion-curve-base);
+  }
+
+  :where(select, input[type='time']) {
+    cursor: pointer;
+  }
+
+  :where(select, input:is([type='time'], [type='number'])):where(:hover:not(:disabled)) {
+    border-color: var(--text-secondary);
+  }
+
+  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
+    :focus-visible
+  ) {
+    outline: 2px solid var(--state-focused);
+    outline-offset: 2px;
+  }
+
+  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
+    :disabled,
+    [aria-disabled='true']
+  ) {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
+    [aria-invalid='true']
+  ) {
+    border-color: var(--danger);
+  }
+
+  /* The clock glyph follows the app theme, not the operating system's. */
+  :where([data-theme='dark'] input[type='time']) {
+    color-scheme: dark;
+  }
+
+  :where([data-theme='light'] input[type='time']) {
+    color-scheme: light;
+  }
+
+  /* Engines without it (the web client's older browsers) keep the closed look above and
+     open the system menu. */
+  @supports (appearance: base-select) {
+    :where(select),
+    :where(select)::picker(select) {
+      appearance: base-select;
+    }
+
+    :where(select) {
+      align-items: center;
+      gap: 8px;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    :where(select)::picker-icon {
+      content: '';
+      flex: none;
+      width: 6px;
+      height: 6px;
+      margin: -3px 2px 0 auto;
+      border: solid var(--text-secondary);
+      border-width: 0 1.5px 1.5px 0;
+      rotate: 45deg;
+    }
+
+    :where(select:open)::picker-icon {
+      margin-top: 3px;
+      rotate: 225deg;
+    }
+
+    :where(select)::picker(select) {
+      min-width: anchor-size(self-inline);
+      max-width: min(460px, 100vw - 16px);
+      max-height: min(320px, 45vh);
+      margin-block: 4px;
+      padding: 6px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    :where(select option) {
+      gap: 8px;
+      min-height: 32px;
+      padding: calc(6px * var(--sp, 1)) 10px;
+      border-radius: 4px;
+      color: var(--text-primary);
+      font-weight: 400;
+      letter-spacing: normal;
+      text-transform: none;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+
+    :where(select option:checked) {
+      font-weight: 600;
+    }
+
+    :where(select option:is(:hover, :focus):not(:disabled)) {
+      background: var(--bg-tertiary);
+    }
+
+    :where(select option:focus-visible) {
+      outline: 2px solid var(--state-focused);
+      outline-offset: -2px;
+    }
+
+    :where(select option:disabled) {
+      color: var(--text-secondary);
+      cursor: not-allowed;
+    }
+
+    :where(select option)::checkmark {
+      content: '';
+      flex: none;
+      order: 1;
+      width: 5px;
+      height: 10px;
+      margin: -2px 4px 0 auto;
+      border: solid var(--text-primary);
+      border-width: 0 2px 2px 0;
+      rotate: 45deg;
+    }
+  }
+
+  /* ── Checkbox and radio ───────────────────────────────────────────────── */
+
+  :where(input:is([type='checkbox'], [type='radio'])) {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    /* --text-secondary holds 3:1 on every surface in every theme; --border-color does not. */
+    border: 1.5px solid var(--text-secondary);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    vertical-align: middle;
+    cursor: pointer;
+  }
+
+  :where(input[type='radio']) {
+    border-radius: 50%;
+  }
+
+  :where(input:is([type='checkbox'], [type='radio']):hover:not(:disabled)) {
+    border-color: var(--text-primary);
+  }
+
+  /* The brand pair, not --accent-fill: --on-brand is the only mark colour that holds 4.5:1
+     on its fill in every theme. */
+  :where(input:is([type='checkbox'], [type='radio']):is(:checked, :indeterminate)) {
+    background: var(--brand-fill) border-box;
+  }
+
+  :where(input[type='checkbox']:checked)::before {
+    content: '';
+    width: 5px;
+    height: 10px;
+    margin-top: -2px;
+    border: solid var(--on-brand);
+    border-width: 0 2px 2px 0;
+    rotate: 45deg;
+  }
+
+  /* After :checked, because a mixed checkbox can be both. */
+  :where(input[type='checkbox']:indeterminate)::before {
+    content: '';
+    width: 8px;
+    height: 2px;
+    margin: 0;
+    border: 0;
+    background: var(--on-brand);
+    rotate: none;
+  }
+
+  :where(input[type='radio']:checked)::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--on-brand);
+  }
+
+  /* ── Progress ─────────────────────────────────────────────────────────── */
+
+  :where(progress) {
+    appearance: none;
+    height: 8px;
+    border: none;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+  }
+
+  :where(progress)::-webkit-progress-bar {
+    background: var(--bg-tertiary);
+  }
+
+  :where(progress)::-webkit-progress-value {
+    border-radius: 999px;
+    background: var(--accent-fill);
+  }
+
+  /* ── Buttons nobody styled ────────────────────────────────────────────── */
+
+  /* The bare "Retry" buttons in error rows. A class or a component rule replaces this. */
+  :where(button:not([class], [style])) {
+    padding: calc(6px * var(--sp, 1)) 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: calc(13px * var(--font-scale, 1));
+    cursor: pointer;
+  }
+
+  :where(button:not([class], [style]):hover:not(:disabled)) {
+    border-color: var(--text-secondary);
+  }
+
+  :where(button:not([class], [style]):disabled) {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

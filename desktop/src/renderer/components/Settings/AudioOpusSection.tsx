@@ -152,6 +152,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           )}
         </div>
         <CustomSelect
+          ariaLabel="Frame Size (ptime)"
           className="settings-select"
           // L2: premium ptime options carry a trailing 🔒 + "Premium" marker in
           // their label. The select stays usable; selecting one snaps back.
@@ -190,6 +191,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Mic Channel Mode"
           className="settings-select"
           options={[
             { value: 'stereo', label: 'Stereo' },
@@ -258,6 +260,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Quality of Service for Audio"
           className="settings-select"
           options={[
             { value: 'off', label: 'Off (No Tagging)' },

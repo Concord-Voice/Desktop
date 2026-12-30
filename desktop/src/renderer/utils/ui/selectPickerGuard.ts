@@ -1,0 +1,47 @@
+/**
+ * Keeps an open <select> list (styles/controls.css) to itself.
+ *
+ * The system menu used to run outside the page, so the page never saw what happened in it.
+ * The themed list is part of the page and focus sits on its <option>, so without this the
+ * Escape that closes the list would also close the dialog behind it, letters typed to find
+ * an option would run shortcuts, and a click that dismisses the list would press whatever
+ * is under the pointer (a dialog backdrop loses the form).
+ *
+ * Only propagation stops for keys; the browser still moves, picks and closes.
+ */
+export function installSelectPickerGuard(target: Window = window): () => void {
+  let dismissing: HTMLSelectElement | null = null;
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!(event.target instanceof HTMLOptionElement)) return;
+    // Tab belongs to focus traps, and modified chords (mute, deafen) work everywhere.
+    if (event.key === 'Tab' || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.stopPropagation();
+  };
+
+  const onPointerDown = (event: PointerEvent) => {
+    const focused = document.activeElement;
+    const select = focused instanceof HTMLOptionElement ? focused.closest('select') : null;
+    dismissing = select?.contains(event.target as Node) ? null : select;
+    if (dismissing) event.stopPropagation();
+  };
+
+  const swallow = (event: Event) => {
+    if (!dismissing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    // The system menu left focus on its select; a dismissed picker drops it on the body.
+    if (event.type === 'click') dismissing.focus();
+  };
+
+  const listeners: [string, EventListener][] = [
+    ['keydown', onKeyDown as EventListener],
+    ['pointerdown', onPointerDown as EventListener],
+    ['mousedown', swallow],
+    ['click', swallow],
+  ];
+  for (const [type, listener] of listeners) target.addEventListener(type, listener, true);
+  return () => {
+    for (const [type, listener] of listeners) target.removeEventListener(type, listener, true);
+  };
+}

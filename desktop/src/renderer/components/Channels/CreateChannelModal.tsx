@@ -520,6 +520,7 @@ const CreateChannelModal: React.FC<CreateChannelModalProps> = ({ isOpen, onClose
               Channel Group
             </label>
             <CustomSelect
+              id="channel-group"
               options={[
                 { value: '', label: 'Uncategorized' },
                 ...channelGroups.map((g) => ({ value: g.id, label: g.name })),
