@@ -184,13 +184,17 @@ const AuthFlow: React.FC = () => {
 
   // Desktop#50: ensure a staged loginNotice (e.g. underage disablement after
   // nuclearReset) routes SaaS users off connection-select onto hosted-login
-  // where Login renders the notice banner.
+  // where Login renders the notice banner. The MFA setup step needs a session, so
+  // it goes there too when a reset ends that session (an email change there can).
   useEffect(() => {
-    if (loginNotice && step === 'connection-select') {
+    if (
+      loginNotice &&
+      (step === 'connection-select' || (step === 'mfa-setup' && accessToken === null))
+    ) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: routes SaaS home step to hosted-login so loginNotice is visible
       setStep('hosted-login');
     }
-  }, [loginNotice, step]);
+  }, [accessToken, loginNotice, step]);
 
   const handleConnectionSelect = (mode: ConnectionMode) => {
     if (mode === 'hosted') {

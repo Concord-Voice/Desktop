@@ -3863,8 +3863,9 @@ is visible; never swallow one into a `console.error`.
 
 ## Continuation-token adoption
 
-`POST /users/me/password` and `PUT /users/me/keys` advance the credential epoch, so the
-credentials that authorized the request are dead as it commits. Both may return a
+`POST /users/me/password`, `PUT /users/me/keys` and `POST /users/me/email/confirm` advance
+the credential epoch, so the credentials that authorized the request are dead as it
+commits. Each may return a
 best-effort continuation pair — `access_token`, `refresh_token`, `session_id` — minted under
 the new epoch; adopting it is the only thing that keeps the session alive. The fields are
 optional by contract and their absence is a **security outcome**, never a transport error.

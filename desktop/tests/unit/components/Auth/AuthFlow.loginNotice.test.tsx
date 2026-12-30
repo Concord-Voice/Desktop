@@ -33,6 +33,10 @@ vi.mock('@/renderer/components/Auth/EmailVerification', () => ({
   default: () => <div data-testid="email-verification">Email Verification</div>,
 }));
 
+vi.mock('@/renderer/components/Auth/SignupMFASetup', () => ({
+  default: () => <div data-testid="signup-mfa-setup">MFA Setup</div>,
+}));
+
 vi.mock('@/renderer/components/Auth/ChangeEmail', () => ({
   ChangeEmail: () => <div data-testid="change-email">Change Email</div>,
 }));
@@ -105,6 +109,20 @@ describe('AuthFlow loginNotice routing (Desktop#50)', () => {
     expect(screen.getByRole('heading', { name: 'Welcome Back' })).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(AGE_REQUIREMENT_DISABLED_NOTICE);
     expect(useAuthStore.getState().loginNotice).toBeNull();
+  });
+
+  it('leaves the MFA setup step for login when a reset ends its session', async () => {
+    useAuthStore.setState({ accessToken: 'at', emailVerified: true, mfaSetupRequired: true });
+    render(<AuthFlow />);
+    expect(await screen.findByTestId('signup-mfa-setup')).toBeInTheDocument();
+
+    act(() => {
+      useAuthStore.setState({ accessToken: null });
+      useAuthStore.getState().setLoginNotice(AGE_REQUIREMENT_DISABLED_NOTICE);
+    });
+
+    expect(screen.queryByTestId('signup-mfa-setup')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(AGE_REQUIREMENT_DISABLED_NOTICE);
   });
 
   it('routes legacy SaaS home step to hosted-login when loginNotice is set', () => {

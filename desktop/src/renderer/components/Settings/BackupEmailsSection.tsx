@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../../services/system/apiClient';
+import { apiFetch, ensureMachineId } from '../../services/system/apiClient';
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
 } from '../../services/system/requestContext';
 import { useUserStore } from '../../stores/auth/userStore';
+import { keepSessionAfterEmailChange } from '../../utils/auth/adoptContinuation';
+import { parseContinuationPair } from '../../utils/crypto/continuationPair';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import ErrorBanner from './ErrorBanner';
@@ -66,6 +68,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   const [primaryPassword, setPrimaryPassword] = useState('');
   const [primaryChangeId, setPrimaryChangeId] = useState<string | null>(null);
   const [primaryCode, setPrimaryCode] = useState('');
+  const [confirmingPrimary, setConfirmingPrimary] = useState(false);
   const primaryBtnRef = useRef<HTMLButtonElement>(null);
 
   const addFactor = useStepUpFactor({
@@ -281,19 +284,40 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   );
 
   const handleConfirmPrimaryChange = async () => {
-    if (!primaryChangeId) return;
+    if (!primaryChangeId || confirmingPrimary) return;
     const context = captureApiRequestContext();
     setError('');
+    setConfirmingPrimary(true);
     try {
+      // The new session is stored under the account id. The sign-up MFA step can
+      // get here before the profile has loaded.
+      if (!useUserStore.getState().user) await useUserStore.getState().fetchUser();
+      if (!apiRequestContextIsCurrent(context)) return;
+      const userId = useUserStore.getState().user?.id;
+      if (!userId) {
+        setError('Failed to confirm primary email change');
+        return;
+      }
+      // apiFetch reads the machine id synchronously. Warm it so that the new
+      // session is bound to this device; a failure only costs that binding.
+      await ensureMachineId(context.serverSelection.apiBase).catch(() => '');
+      if (!apiRequestContextIsCurrent(context)) return;
       const res = await apiFetch('/api/v1/users/me/email/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ change_id: primaryChangeId, code: primaryCode.trim() }),
       });
       if (!apiRequestContextIsCurrent(context)) return;
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const body = ((await res.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       if (!res.ok) {
-        setError(body.error ?? 'Failed to confirm primary email change');
+        setError(
+          typeof body.error === 'string' ? body.error : 'Failed to confirm primary email change'
+        );
+        return;
+      }
+      // The change ended this session on the server. Store the new tokens before
+      // any other request, because the old access token is already refused.
+      if (!(await keepSessionAfterEmailChange(parseContinuationPair(body), context, userId))) {
         return;
       }
       setChangingPrimary(false);
@@ -307,6 +331,8 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       if (apiRequestContextIsCurrent(context)) {
         setError('Failed to confirm primary email change');
       }
+    } finally {
+      setConfirmingPrimary(false);
     }
   };
 
@@ -389,7 +415,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={primaryCode.trim().length !== 6}
+                  disabled={confirmingPrimary || primaryCode.trim().length !== 6}
                   onClick={() => void handleConfirmPrimaryChange()}
                 >
                   Confirm Primary Email
