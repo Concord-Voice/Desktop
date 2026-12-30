@@ -31,8 +31,13 @@ export function installSelectPickerGuard(): () => void {
     if (!dismissing || event.detail === 0) return;
     event.stopPropagation();
     event.preventDefault();
-    // The system menu left focus on its select; a dismissed picker drops it on the body.
-    if (event.type === 'click') dismissing.focus();
+    // A dismissed picker drops focus on the body. Put it in the field that was clicked, or the
+    // typing meant for that field would pick an option in the select.
+    if (event.type !== 'click') return;
+    const field = (event.target as Element).closest<HTMLElement>(
+      'input, textarea, [contenteditable]'
+    );
+    (field ?? dismissing).focus();
   };
 
   const listeners: [string, EventListener][] = [

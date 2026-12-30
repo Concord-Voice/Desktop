@@ -34,6 +34,13 @@ describe('themed form controls', () => {
     }
   });
 
+  // A dialog opened over a list (a concord:// link) makes the select inert. A list still painted
+  // there passes a click on an option to the button beneath it.
+  it('hides an open list when a dialog makes its select inert', () => {
+    const css = cssFiles.find(([file]) => file.endsWith('controls.css'))![1];
+    expect(css).toMatch(/:where\(\[inert\] select\)::picker\(select\) \{\s*display: none;/);
+  });
+
   it('keeps text field padding off the checkboxes in the sign-in form', () => {
     document.body.innerHTML = '<form class="login-form"><input type="checkbox" /></form>';
     const checkbox = document.querySelector('input')!;

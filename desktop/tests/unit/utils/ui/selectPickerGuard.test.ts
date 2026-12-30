@@ -77,6 +77,16 @@ describe('installSelectPickerGuard', () => {
     expect(seen).toHaveBeenCalledTimes(3);
   });
 
+  it('puts focus in the field that dismissed the list, so typing cannot change the select', () => {
+    document.body.insertAdjacentHTML('beforeend', '<input />');
+    const field = document.querySelector('input')!;
+    option.focus();
+
+    clickOn(field);
+
+    expect(document.activeElement).toBe(field);
+  });
+
   it('lets a keyboard or scripted click through after the list was dismissed', () => {
     option.focus();
     clickOn(outside);

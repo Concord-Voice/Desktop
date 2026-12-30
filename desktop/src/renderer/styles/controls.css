@@ -105,6 +105,12 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     }
 
+    /* A dialog that opens over an open list makes its select inert, but the list stays in the
+       top layer, so a click on an option would press the dialog underneath it. */
+    :where([inert] select)::picker(select) {
+      display: none;
+    }
+
     :where(select option) {
       gap: 8px;
       min-height: 32px;
