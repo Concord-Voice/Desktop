@@ -80,7 +80,7 @@ No new Zustand store. All subscriptions are selective.
 | `components/Voice/CallPopout.tsx` / `.css` | Stage, status line and controls for the call. | `id` | `participants`, `activeSpeakerId`, `activeScreenShares`, `tunedInScreenShares`, `dominantScreenShareId`, `connectionState`, `activeChannelName`, `isDMCall`, `isGroupDM`, `isMuted`, `isDeafened`, `isVideoOn`, `isScreenSharing`, `mediaPolicyPaused`, `screenAudio`, `videoSlotError` | shared handlers below |
 | `components/Voice/StreamPopout.tsx` | One sharer's screen, plus the 5 s wait. Styles live in `PopoutFrame.css`. | `id`, `sharerUserId` | `participants[sharerUserId]`, `activeScreenShares`, `tunedInScreenShares`, `connectionState`, `isMuted`, `isDeafened` | `PopoutScreen` |
 | `components/Voice/PopoutScreen.tsx` | The fifth screen-share surface. | `sharerUserId`, `sharerName`, `stream`, **`remotePaused` (required)** | none | `useScreenTileVideo` with `role: 'focus'` |
-| `components/Voice/PopoutParticipantCard.tsx` / `.css` | A passive card. | `participant`, `isLocal`, `isSharing`, `size: 'cell' \| 'strip' \| 'featured'` | `useAudioSettingsStore` `perParticipantVolume[userId]` | `VoiceDisconnectAvatar`, `VoiceDisconnectNameChip`, `VoiceDisconnectBadge.css`, `resolveUserAccentColors` (`utils/ui/schemeColors.ts:124`), `useRenderStateReporter` |
+| `components/Voice/PopoutParticipantCard.tsx` / `.css` | A passive card. | `participant`, `isLocal`, `isSharing`, `size: 'cell' \| 'strip' \| 'featured'` | `useAudioSettingsStore` `perParticipantVolume[userId]` | `VoiceDisconnectAvatar`, `VoiceDisconnectName`, `VoiceDisconnectBadge.css`, `resolveUserAccentColors` (`utils/ui/schemeColors.ts:124`), `useRenderStateReporter` |
 | `utils/ui/popoutLayout.ts` | Pure functions: `tierFor(w, h)`, `gridFor(count, w, h)`, `pickVisible(...)`, `featuredShare(...)`. Needs one unit test file. | n/a | none | none |
 | `components/Voice/voiceControlActions.ts` | Moved out of `VoiceControls.tsx`: `muteTitle`, `deafenTitle`, `checkPermissionOrWarn`, `getVoiceService`, and the mute, deafen, camera, leave handlers. | n/a | none | existing code; `voiceService.leaveChannel()` ends the call locally when leaving fails (section 4) |
 
@@ -256,7 +256,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 | Component | Loading | Empty | Error | Disabled / locked | Reduced motion |
 |---|---|---|---|---|---|
 | Call stage | avatars, or "Loading {name}'s screen" | alone: your own card, no extra text | none; the status line reports it | reconnecting: avatars replace all video | swaps are already instant |
-| Participant card | avatar until the first frame | n/a | avatar if `srcObject` fails to play | disconnected: the existing `WifiOff` avatar and chip | speaking border appears with no fade |
+| Participant card | avatar until the first frame | n/a | avatar if `srcObject` fails to play | disconnected: the existing `WifiOff` avatar | speaking border appears with no fade |
 | `PopoutScreen` | "Loading…" overlay | "Waiting for…" (stream only) | stays on "Loading…"; no timeout in v1 | "Screen share paused" | no motion |
 | Status line | n/a | zero height, still mounted | row 1 | n/a | no motion |
 | Controls | pending state | Stop is not rendered | handler logs, status line shows `videoSlotError` | locked state | no colour transition |

@@ -18,7 +18,7 @@
  *
  * On 3 wrong attempts: surfaces a Social Recovery offer. Once the lock-out
  * branch renders, it stays rendered for this mount — the user can either
- * accept Social Recovery (parent navigates via `onSocialRecovery`) or reload
+ * accept Social Recovery (parent resets the session via `onSocialRecovery`) or reload
  * the app to retry. We do NOT reset the counter mid-session even after Social
  * Recovery is shown; reverting back to the prompt would defeat the rate-limit.
  *
@@ -459,15 +459,14 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
     onUnlock();
   };
 
-  const handleSocialRecovery = async () => {
+  const handleSocialRecovery = () => {
     if (submitting) return;
     setSubmitting(true);
-    const abortedSession = captureAuthSession();
-    const credentialOwner = ssoCredentialOwner;
-    await Promise.allSettled([
-      clearCredentialsIfOwner(credentialOwner),
-      revokeAbortedSession(abortedSession),
-    ]);
+    // Both calls are bound to this session, so they can finish in the background.
+    // The parent's reset is not bound: waiting for the network before it could
+    // let it reach the next session.
+    void clearCredentialsIfOwner(ssoCredentialOwner);
+    void revokeAbortedSession(captureAuthSession());
     onSocialRecovery();
   };
 
@@ -493,7 +492,7 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
           <button
             type="button"
             className="sso-eager-unlock__submit"
-            onClick={() => void handleSocialRecovery()}
+            onClick={handleSocialRecovery}
             disabled={submitting}
           >
             Use Social Recovery

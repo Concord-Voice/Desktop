@@ -2524,11 +2524,12 @@ describe('ConversationList', () => {
           '.voice-disconnect-avatar[data-size="18"][data-disconnected="true"]'
         )
       ).toBeInTheDocument();
-      expect(participantBtn.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+      expect(participantBtn.querySelector('.voice-disconnect-name .sr-only')).toBeInTheDocument();
 
-      // Badge switches to WifiOff disconnected style when all participants are soft-disconnected
+      // The row below shows who dropped, so the call badge does not repeat the icon
       const badge = container.querySelector('.conversation-in-call-badge');
-      expect(badge).toHaveClass('conversation-in-call-badge--disconnected');
+      expect(badge?.querySelector('.lucide-wifi-off')).not.toBeInTheDocument();
+      expect(container.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
       expect(badge?.textContent).not.toContain('🔊');
       expect(badge?.querySelector('svg')).toBeInTheDocument();
     });

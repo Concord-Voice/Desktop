@@ -605,9 +605,9 @@ channel serve `concord://friend/CODE` deep links:
   tokens alone so a remembered session restores next launch (see the
   remembered-session invariant below). **Before treating a handler as a logout
   edge, check its callers rather than its name.**
-  The third caller, and the one that does NOT opt out, is `nuclearReset()` — a
-  refresh failure with `rememberMe === false`, documented in `resetService` as
-  *"ends the authenticated lifecycle"*. It never calls `auth:logout`, so it relies
+  The third caller, and the one that does NOT opt out, is `nuclearReset()`,
+  which runs on every transition that *"ends the authenticated lifecycle"*
+  (`resetService`), such as a refresh failure with `rememberMe === false`. It never calls `auth:logout`, so it relies
   on this handler's forgetting default. **It must issue exactly ONE clear.** A
   second, unflagged clear to do the forgetting is not idempotent: when the profile
   to delete resolves through a fallback chain, the first call can empty the state
@@ -910,7 +910,9 @@ Capability, not demand.
   learns nothing about which fields exist); the `window:` prefix re-parsed HERE rather than
   trusted; and liveness against a thumbnail-free `desktopCapturer` enumeration, because a
   well-formed id for a window that has since closed is stale and "a stale id must never silently
-  widen a capture" (D4a). **No PID appears in that file** (I-PID): main resolves a HANDLE and
+  widen a capture" (D4a). After the fences, macOS and Windows answer `own-window` for one of
+  Concord's own windows, matched by handle against `BaseWindow.getAllWindows()` (the shell is not a
+  `BrowserWindow`). The addon refuses those anyway, so this only names the reason. **No PID appears in that file** (I-PID): main resolves a HANDLE and
   sends that, and the capture child is the only process that ever learns a PID.
 - **`audiocap:stop`** → no payload → `void`. Zero-argument BY CONSTRUCTION, matching
   `spa:reloadLatest`: the renderer triggers, main resolves which child to reap from its own

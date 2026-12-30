@@ -79,6 +79,29 @@ read invalidates older requests for that server without cancelling another
 server's response or a genuinely newer request. Keep this authority independent
 of the bulk seed window, which may complete or be replaced in either order.
 
+Every owning per-server read goes through `hooks/messaging/refreshServerUnreads.ts`
+(the server-switch fetch, repeated after a reconnect, and the DND-off refresh). It
+refuses a malformed response, then replaces that server's rows in `allUnreadCounts`,
+so a channel read on another device cannot keep the dot lit. Combine any unread
+response with later local changes through `mergeLocalUnread`: after a read
+(`channelUnreadRevisions`) the local value wins, and after arrivals alone the
+response wins unless it holds fewer messages than arrived since. Ignore a notify for
+a server missing from a loaded server list.
+`clearUnread` records a read even when no count is known yet. Number each request
+with `nextUnreadRequest` before sending it. An older response never erases rows from
+a newer one, but a channel that only the older bulk response lists is still added:
+hiding a real unread is worse than a dot that the next open of that server clears.
+
+Where complete bulk detail exists, it decides a dot instead of `server_ids`, unless a
+newer server-level decision was made during the request. So a server whose only
+unreads are muted stays dark. `unreadStore` itself subscribes to the mute maps and
+re-derives every server from the same rows, because a mute can change in any view. A mark that names no channel withdraws that server's completeness,
+because no row explains its dot. Bulk rows and `server_ids` for a server joined, or
+left and rejoined, during the request are ignored. A writer that marks a channel
+unread passes the channel's own server to `setUnreadCount`; `activeServerId` can
+already name the next server on unmount. An unmount writer must also check that the
+server and channel still exist, because sign-out and departure clear the stores first.
+
 ### Account-owned Settings saves and visit cleanup
 
 Debounced privacy choices belong to `privacyStore`, so moving between Settings
@@ -469,8 +492,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
 `useTopLayerDialog` (`hooks/ui/useTopLayerDialog.ts`) implements 1 and 3, rule 4's handling of a
 `closedby="none"` dialog, and focus return to the invoker on unmount. It returns a `titleId` and
 a `descriptionId` for the dialog's `aria-labelledby` and `aria-describedby`. `ForceUpdateOverlay`,
-`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal` and
-`VoiceJoinErrorNotice` use it.
+`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal`, `UpdateModal`,
+`VoiceRestartConfirmDialog` and `VoiceJoinErrorNotice` use it.
 `MFAChallengeModal` implements rules 1–7 in its own effect, because it alone applies rules 6 and 7:
 the hook keys on "is open" and never takes the top back.
 The hook marks its dialog with `data-global-overlay`. While such a dialog is open, or an MFA
@@ -545,6 +568,7 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **`text-box` trims only block containers and inline boxes.** Settings › Codec & Hardware trims the GPU badge label and the "In use" chip label to the cap height with `text-box: trim-both cap alphabetic`. On an `inline-flex` element the property is a silent no-op, so both pills put it on a blockified flex child, `span.settings-gpu-badge-text` (`GpuHardwareList.tsx` / `.css`). The pills keep `display: inline-flex` and `align-items: center` | `CSS.supports('text-box', 'trim-both cap alphabetic')` returns `true`, the declaration parses, and nothing warns: the box keeps its full line height. MDN's property data (CSS Inline group, `appliesto: blockContainersAndInlineBoxes`) gives "Applies to" as "Block containers and inline boxes". An `inline-flex` box is a flex container, so it is neither; a flex item is blockified, so it qualifies. jsdom does no layout, so a unit test sees only the class name | **MEASURED 2026-11-28 on Electron 45.4.1 / Chromium 156.0.8078.100** by `desktop/scripts/text-box-trim-probe` (from `desktop`: `timeout 60 npx electron scripts/text-box-trim-probe`, read `PROBE PASS`/`PROBE FAIL`), which renders the production markup with `GpuHardwareList.css`: each label span measured 7.75px against 11px for a `text-box: normal` control, with 4px above and 4px below it in its pill; an inline-flex box carrying `text-box` measured 19px, identical to one without it (reported as information). Run against the CSS before this fix, the probe failed: both labels measured 11px, the same as the control. Re-run on any Electron bump |
 | **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; replace an open pop-out instead of calling `focus()` on it; main owns the bounds, and remembers the bounds it asked for plus what changed since, never the bounds a window reports | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. In main, `getBounds()` returns a valid rectangle, but at fractional display scaling it is not the rectangle main asked for, and a window rebuilt from it grows each time. `child.focus()` returns and moves no OS focus. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. A hands-on check on macOS (2026-12-23, unpackaged dev build, synthetic cameras; spec section 6.4) passed for always on top, unchanged call audio, and 6 minutes of steady video with the main window minimized. Hand rows NOT MEASURED: all of them on Windows and Linux; on macOS the packaged origins (T0-2), drag and resize (T0-9), a screenshot with content protection on (T0-10), the menu keys and DevTools gate (T0-11), real cameras and which decoder ran (T0-12), and another app's full-screen Space (T0-13). **Bounds at fractional scaling, measured 2026-12-24** (Electron 45.7.0, Chromium 156.0.8078.129; spec section 6.5): on Windows 11 at a real 150%, a frameless window asked for at 320x240 reports 322x243, and rebuilding at the reported bounds gives widths 322, 325, 329, 333, 337, 341. Forced 125% and 175% grow too; 200% is exact. On Linux under xvfb with a window manager, 320x240 reports 320x247 at a forced 1.25 and 320x242 at 1.5; scales 1 and 2 are exact. With the product's rule on Windows, six reopens kept 320x240 at 125%, 150% and 175%. Probe header item 18 (spec row P30) cannot fail at a whole-number scale. CI runners run at scale 1, so CI does not prove it; it was run locally at a forced 1.5 (`--force-device-scale-factor=1.5` after the path). NOT MEASURED for bounds: a real mouse drag or edge resize on Windows; 125% and 175% as real OS settings; displays with different scale factors and a move between them; a real Linux desktop at fractional scaling; fractional scaling on macOS, which uses an integer backing scale and was exact in the hands-on check. Rows P28 to P31 passed in CI on Windows x64, Linux x64 and macOS arm64, 2026-12-24. Main also hides every pop-out while a modal holds the modal slot and shows it again with `showInactive()`, which relies on a hidden pinned window coming back at the same bounds, still on top and without the keyboard. Probe header item 20 (P32) reports this and does not judge it, so read the row by hand: on Linux X11, Windows x64 and macOS arm64 it held (2026-12-24); native Wayland is NOT MEASURED. Re-run on any Electron bump, with a forced fractional scale as well |
 | **A `baseURLForDataURL` page may run WebAuthn as its https origin.** `main/webauthnCeremony.ts` loads its static page as a `data:` URL with `baseURLForDataURL` set to the server's https origin, calls `contents.focus()`, then starts the ceremony (electron.md § "Security-key window") | `loadURL` accepts the option and the page loads either way. Electron's docs say only that it is the "Base URL (with trailing path separator) for files to be loaded by the data URL", and promise neither the origin nor a secure context. If either changes, every key fails in the bundled app while the mocked unit tests stay green | **MEASURED 2026-12-24 on Electron 45.7.0 / Chromium 156.0.8078.129 (Linux, virtual authenticator)** by `desktop/scripts/webauthn-window-probe` (from `desktop`: `npm run build:main`, then `timeout 60 npx electron scripts/webauthn-window-probe`, read `PROBE PASS`/`PROBE FAIL`), which runs the built production module: registration and assertion signed for `https://spa.concordvoice.chat` and for a self-hosted origin with a port, Chromium refused a foreign relying party, and the session saw no request. Windows Hello, Touch ID and a hardware key are NOT MEASURED. Re-run on any Electron bump |
+| **On Windows, a non-zero last part of a `desktopCapturer` window id marks this app's own window.** `main/ipc/audiocap.ts` reads it to answer `own-window` for detached developer tools, which are in no `getAllWindows()` list | The id is a plain string either way. Electron's docs say "YY is 1 for the current process, and 0 for all others", but Windows also gives other non-zero values, and macOS gives 0 for this app's own shell window, so the check is Windows-only. If another app's window ever got a non-zero part, its sound would be refused with the wrong message | Measured on Electron 45.8.2, Windows, 2026-12-30: of 13 listed windows, only the probe's own 2 had a non-zero part. macOS shell window: 0. Re-run on an Electron bump: list `desktopCapturer.getSources({ types: ['window'] })` with a second app open and compare the ids with `BaseWindow.getAllWindows()` |
 
 **Adding an entry.** When you find that some behavior you rely on is not guaranteed by a
 signature — a timing rule, an ordering rule, an engine-availability rule — add a row here
@@ -1875,7 +1899,12 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. A `supportSimulcast` flip reproduces screen (via
+unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the stored
+`scalabilityMode` says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
+("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
+no JavaScript error appears, and viewers get a black picture with working sound. Measured in
+Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
+encodes every frame, for profiles 0 and 2. VP9 camera and AV1 screen keep their spatial layers. A `supportSimulcast` flip reproduces screen (via
 `fastReproduceScreen`, `stopTracks:false`) only while the gate is enabled. See
 the media-plane rules § "Screen layer-selection gate".
 
@@ -1942,8 +1971,8 @@ the media-plane rules § "Screen layer-selection gate".
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
   coalesce into one queued reproduce instead of overlapping fire-and-forget `fastReproduceScreen()`
   calls.
-  `scalabilityMode` stays `'auto'` (no depth
-  picker — two switches only). Helper copy (`Settings/castingCopy.ts`) is a pure function of
+  The stored `scalabilityMode` stays `'auto'` (no depth picker — two switches only); a VP9 screen
+  overrides it with `L1T3`. Helper copy (`Settings/castingCopy.ts`) is a pure function of
   `(preferredVideoCodec, supportSvc, supportSimulcast)` that makes the SVC↔simulcast codec
   exclusivity explicit (AV1/VP9 = SVC-only, H264/VP8 = simulcast-only); a codec-inert toggle stays
   **ON + interactive** with "applies if you switch" copy — never disabled.

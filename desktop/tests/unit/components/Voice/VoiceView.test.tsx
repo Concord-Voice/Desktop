@@ -578,10 +578,11 @@ describe('VoiceView', () => {
       const avatars = container.querySelectorAll('.voice-disconnect-avatar[data-size="44"]');
       expect(avatars).toHaveLength(3);
 
-      // Only the soft-disconnected member has the disconnect overlay and name chip
+      // Only the soft-disconnected member has the disconnect overlay and hidden label
       expect(container.querySelectorAll('.voice-disconnect-avatar--disconnected')).toHaveLength(1);
       expect(container.querySelectorAll('.voice-disconnect-avatar__overlay')).toHaveLength(1);
-      expect(container.querySelectorAll('.voice-disconnect-name-chip')).toHaveLength(1);
+      expect(roster?.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
+      expect(container.querySelectorAll('.voice-disconnect-name .sr-only')).toHaveLength(1);
       expect(screen.getByText('Alice')).toBeInTheDocument();
       expect(screen.getByText('Bob')).toBeInTheDocument();
       expect(screen.getByText('Charlie')).toBeInTheDocument();

@@ -40,7 +40,10 @@ export const VoiceRestartConfirmDialog: React.FC = () => {
     setVoiceRestartConfirmOpen(false);
   }, [setVoiceRestartConfirmOpen]);
 
-  const handleRestart = useCallback(() => {
+  const handleRestart = useCallback((e: React.MouseEvent) => {
+    // This centered button can sit over the one that opened the prompt, so the
+    // second click of a double-click there must not confirm it.
+    if (e.detail > 1) return;
     void confirmUpdateInstallWithVoiceRecovery();
   }, []);
 
@@ -81,9 +84,12 @@ export const VoiceRestartConfirmDialog: React.FC = () => {
         </div>
 
         <p className="voice-restart-dialog__body">
-          You are currently connected to <strong>{callName}</strong>. Restarting to install the
-          update will disconnect you from the call. After Concord Voice finishes updating, it will
-          offer to reconnect you (muted by default).
+          You are currently connected to{' '}
+          <strong>
+            <bdi>{callName}</bdi>
+          </strong>
+          . Restarting to install the update will disconnect you from the call. After Concord Voice
+          finishes updating, it will offer to reconnect you (muted by default).
         </p>
 
         <div className="voice-restart-dialog__actions">

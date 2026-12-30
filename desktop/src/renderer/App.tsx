@@ -396,16 +396,22 @@ function AuthenticatedLayout() {
       });
     };
     const handleSocialRecovery = () => {
-      // Drop the access token + reset E2EE state to return the user to the
-      // auth flow, where they can choose "Forgot password?" from Login.
+      // Return the user to the auth flow, where they can choose "Forgot password?" from Login.
       // We don't have a direct route from inside the post-auth gate to
       // AuthFlow's `forgot-password` step (it's an internal AuthStep), and
       // the IR playbook for first-device recovery passes through password
       // recovery anyway, so this redirect is the canonical entry.
-      useE2EEStore.getState().reset();
-      useAuthStore.getState().clearAccessToken();
-      // The next account must not be remembered under the names of this one.
-      useUserStore.getState().clearUser();
+      // This ends the session, so it takes the full reset, not only the token.
+      import('./services/system/resetService')
+        .then((m) => m.nuclearReset())
+        .catch((err: unknown) => {
+          console.error('[App] Failed to return to sign-in:', errorMessage(err));
+          // Never leave a half-reset session signed in.
+          useAuthStore.getState().clearAccessToken();
+          useE2EEStore.getState().reset();
+          // The next account must not be remembered under the names of this one.
+          useUserStore.getState().clearUser();
+        });
     };
     return (
       <ErrorBoundary fallback={<AuthenticatedViewFallback />}>

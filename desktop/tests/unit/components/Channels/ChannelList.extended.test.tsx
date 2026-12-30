@@ -215,6 +215,22 @@ describe('ChannelList — extended coverage', () => {
       // voice-chat should NOT render as its own standalone item
       // It may or may not appear inline depending on voice state
     });
+
+    it('shows the text chat unread count on a voice channel you are not in (#13)', () => {
+      useServerStore.setState({ activeServerId: 'server-1' });
+      useChannelStore.setState({
+        channels: [
+          mockVoiceChannel,
+          { ...mockChannel, id: 'linked-text-1', linked_voice_channel_id: mockVoiceChannel.id },
+        ],
+        channelGroups: [],
+        isLoading: false,
+        error: null,
+      });
+      useUnreadStore.setState({ unreadCounts: new Map([['linked-text-1', 7]]) });
+      const { container } = renderChannelList();
+      expect(container.querySelector('.channel-unread-badge')).toHaveTextContent('7');
+    });
   });
 
   // --- Empty context menu ---

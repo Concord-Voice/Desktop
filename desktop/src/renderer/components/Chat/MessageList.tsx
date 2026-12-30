@@ -34,6 +34,8 @@ export interface MessageListProps {
   onEditMessage?: (messageId: string, newContent: string) => void | Promise<boolean | void>;
   onDeleteMessage?: (messageId: string) => void;
   onUnseenOnLeave?: (count: number) => void;
+  /** Changes when the whole server is marked read, which covers unseen arrivals too. */
+  readVersion?: symbol;
   /**
    * Called when the user has demonstrably seen the latest message: another
    * user's message arrives while already at the bottom with the tab visible,
@@ -344,6 +346,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       onEditMessage,
       onDeleteMessage,
       onUnseenOnLeave,
+      readVersion,
       onLatestSeen,
       onLatestLeft,
       onReply,
@@ -396,6 +399,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
     // the first one's row is where a burst that no longer fits is landed on.
     const unseenAtBottomRef = useRef(0);
     const firstUnseenIdRef = useRef<string | null>(null);
+    useEffect(() => {
+      arrivedWhileAwayRef.current = 0;
+      unseenAtBottomRef.current = 0;
+    }, [readVersion]);
     // A thread whose fetch ended with no rows: its first live message is an
     // arrival, not hydration. Set only when a loading cycle ends on an empty
     // list, so a mount's initial `[]` (loading not yet begun) and the rows a

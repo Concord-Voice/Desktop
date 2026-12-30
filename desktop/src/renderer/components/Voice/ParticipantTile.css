@@ -45,14 +45,9 @@
   filter: saturate(0.7) brightness(0.9);
 }
 
-/* Soft-disconnected peer — inset warning perimeter + banner/<img> desaturation.
-   #3514 invariant: filter applies ONLY to .participant-tile__banner and
-   .participant-tile__avatar-img, NEVER to the tile container, initial-fallback
-   circle, disconnect badge, name chip, or caption text. */
-.participant-tile--disconnected {
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text-warning-strong) 70%, transparent);
-}
-
+/* Soft-disconnected peer — the shared avatar overlay shows the state; the tile only
+   desaturates its banner and <img>. #3514 invariant: never filter the tile
+   container, initial-fallback circle or name text. */
 .participant-tile--disconnected .participant-tile__banner,
 .participant-tile--disconnected .participant-tile__avatar-img {
   filter: grayscale(0.85) brightness(0.75);
@@ -147,13 +142,6 @@
 
 .participant-tile--compact .participant-tile__name {
   font-size: calc(10px * var(--font-scale, 1));
-}
-
-.participant-tile__disconnect-caption {
-  font-size: calc(10px * var(--font-scale, 1));
-  font-weight: 600;
-  color: var(--text-warning-strong);
-  line-height: 1.2;
 }
 
 /* ─── Video Mode ─────────────────────────────────────────────── */

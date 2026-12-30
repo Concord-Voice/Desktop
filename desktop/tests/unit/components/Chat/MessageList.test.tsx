@@ -1137,6 +1137,18 @@ describe('MessageList', () => {
       expect(onUnseenOnLeave).toHaveBeenCalledWith(1);
     });
 
+    it('does not report arrivals on leave once the server is marked read', () => {
+      useUnreadStore.getState().setUnreadCount('k', 4);
+      const onUnseenOnLeave = vi.fn();
+      const props = { currentUserId: 'user-1', persistenceKey: 'k', onUnseenOnLeave };
+      const { rerender, unmount } = render(<MessageList {...props} messages={rows} />);
+      const arrived = [...rows, { ...mockMessage, id: 'msg-10', user_id: 'user-2' }];
+      rerender(<MessageList {...props} messages={arrived} />);
+      rerender(<MessageList {...props} messages={arrived} readVersion={Symbol('read')} />);
+      unmount();
+      expect(onUnseenOnLeave).not.toHaveBeenCalled();
+    });
+
     it('reads DM unread from the conversation when the list is a DM thread', () => {
       useDMStore.setState({
         conversations: [
