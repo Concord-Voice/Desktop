@@ -62,6 +62,7 @@ This release updates Electron with the latest Chromium security fixes, so please
 
 ### Security
 
+- **Build tools:** Updated the archive and file-matching tools used to build Desktop to address new vulnerabilities in tar and minimatch.
 - **Electron:** Updated Electron to 45.8.2, which includes the security fixes in Chromium 156.0.8078.159.
 - **Step-up Verification:** Added `dm.expiration`, `dm.group_delete`, `messages.edit`, and `dm.message_edit` to the step-up purpose catalog (both `STEP_UP_PURPOSES` and `PASSWORD_STEP_UP_PURPOSES`, matching the control-plane mirror), extended `DangerousActionStepUpDialog` with optional own-rule password-token minting, and wired step-up confirmation flows for DM expiration transitions, permanent group DM deletion, and post-grace message edits.
 - **Self-hosting:** Bound cold session restore to its validated, approved service origin across main, preload, and renderer before E2EE restore and hydration, failing closed on missing, invalid, unapproved, or mismatched origins, holding authenticated content effects until E2EE unlock completes, and fencing superseded restores against concurrent sign-in, logout, or server switches ([#17](https://github.com/Concord-Voice/Security/issues/17)).
@@ -203,7 +204,6 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
->>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 
