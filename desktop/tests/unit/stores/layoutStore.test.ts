@@ -599,6 +599,18 @@ describe('layoutStore', () => {
       expect(useLayoutStore.getState()).toMatchObject({ serverBarHeight: 64, folderBarHeight: 24 });
     });
 
+    it('ignores saved keys that are not settings', async () => {
+      const { clearUserContent } = useLayoutStore.getInitialState();
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({ version: 2, state: { interfaceLocked: true, clearUserContent: 1 } })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({ interfaceLocked: true, clearUserContent });
+    });
+
     it('persists interfaceLocked to localStorage (#188)', () => {
       useLayoutStore.getState().setInterfaceLocked(true);
       const stored = JSON.parse(localStorage.getItem('concord-layout') || '{}');

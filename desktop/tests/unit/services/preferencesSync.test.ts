@@ -624,6 +624,25 @@ describe('preferencesSyncService', () => {
       });
     });
 
+    it('keeps a synced folder that holds servers when its name cannot be read', async () => {
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: { serverFolders: [{ id: 'a', name: null, serverIds: ['s1', 's2'] }] },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useLayoutStore.getState().serverFolders).toEqual([
+        { id: 'a', name: 'Folder', serverIds: ['s1', 's2'] },
+      ]);
+    });
+
     it('applies an empty synced folder list and server order', async () => {
       useLayoutStore.setState({
         serverFolders: [{ id: 'a', name: 'Work', serverIds: ['s1'] }],

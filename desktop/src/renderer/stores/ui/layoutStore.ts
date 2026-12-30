@@ -248,10 +248,12 @@ const isString = (value: unknown): value is string => typeof value === 'string';
 
 const isServerFolder = (
   value: unknown
-): value is Omit<ServerFolder, 'serverIds'> & {
-  serverIds: unknown[];
-} =>
-  isRecord(value) && isString(value.id) && isString(value.name) && Array.isArray(value.serverIds);
+): value is { id: string; name: unknown; serverIds: unknown[] } =>
+  isRecord(value) &&
+  isString(value.id) &&
+  Array.isArray(value.serverIds) &&
+  // Without a name, keep the folder only for the servers it groups.
+  (isString(value.name) || value.serverIds.some(isString));
 
 /** Keep the readable entries. A list with entries but none readable counts as damaged. */
 function readList<T>(value: unknown, isItem: (item: unknown) => item is T): T[] | undefined {
@@ -277,6 +279,7 @@ export function readServerLayout(candidate: unknown): Partial<ServerLayout> {
   if (folders) {
     layout.serverFolders = folders.map((folder) => ({
       ...folder,
+      name: isString(folder.name) ? folder.name : 'Folder',
       serverIds: folder.serverIds.filter(isString),
     }));
   }
@@ -507,12 +510,11 @@ export const useLayoutStore = wrapStore(
               const state = isRecord(persistedState) ? persistedState : {};
               return {
                 ...currentState,
-                ...omitObsoleteSidebarFields(state),
-                serverBarHeight: currentState.serverBarHeight,
-                folderBarHeight: currentState.folderBarHeight,
-                serverFolders: currentState.serverFolders,
-                serverOrder: currentState.serverOrder,
                 ...readServerLayout(state),
+                interfaceLocked:
+                  typeof state.interfaceLocked === 'boolean'
+                    ? state.interfaceLocked
+                    : currentState.interfaceLocked,
                 sidebarProfiles: normalizeSidebarProfiles(state.sidebarProfiles),
                 sidebarLayoutsDecoupled:
                   typeof state.sidebarLayoutsDecoupled === 'boolean'
