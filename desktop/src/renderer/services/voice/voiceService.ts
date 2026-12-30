@@ -5047,6 +5047,7 @@ class VoiceService {
     for (const stream of [this.localMicStream, this.localCameraStream, this.localScreenStream]) {
       bestEffort(() => this.stopMediaStream(stream));
     }
+    this.stopPausedVideoTracks();
     bestEffort(() => this.stopScreenAudioHost());
     bestEffort(() => this.teardownLiveSubscriptions());
     // The teardown that threw may have stopped before these. A producer left in the map
@@ -5509,6 +5510,7 @@ class VoiceService {
     for (const stream of [this.localMicStream, this.localCameraStream, this.localScreenStream]) {
       if (stream) for (const t of stream.getTracks()) t.stop();
     }
+    this.stopPausedVideoTracks();
     this.localMicStream = null;
     this.localCameraStream = null;
     this.localScreenStream = null;
@@ -6261,7 +6263,6 @@ class VoiceService {
 
     this.applyDegradationPreference(producer);
     this.producers.set('camera', producer);
-    this.pauseNewVideoWhenSolo('camera');
 
     // Start the session-stats monitor from the video path too, so the WebRTC HW
     // B-signal is learned in no-mic (video/screen-only) sessions (#2187 item 1). Idempotent.
@@ -6285,6 +6286,7 @@ class VoiceService {
     }
 
     producer.on('transportclose', () => this.handleCameraProducerTransportClose(producer));
+    this.pauseNewVideoWhenSolo('camera');
     return true;
   }
 
@@ -6970,7 +6972,6 @@ class VoiceService {
       this.currentScreenOptions = options;
       this.currentScreenAudioCapable = stream.getAudioTracks().length > 0;
       this.producers.set('screen', producer);
-      this.pauseNewVideoWhenSolo('screen');
       committed = true;
       this.applyDegradationPreference(producer);
 
@@ -6984,6 +6985,7 @@ class VoiceService {
         );
 
       updateStoreForScreenShare(producer.id, stream);
+      this.pauseNewVideoWhenSolo('screen');
       void this.publishScreenAudioCapability(token, transport, stream);
 
       await this.produceScreenAudioFromStream(stream);
@@ -8409,6 +8411,12 @@ class VoiceService {
     this.soloNotificationTimer = setTimeout(() => {
       useVoiceStore.getState().setSoloBandwidthNotification(true);
     }, 60_000);
+  }
+
+  /** The copies keep the camera and the capture running, so a teardown stops them with the streams. */
+  private stopPausedVideoTracks(): void {
+    for (const track of this.pausedVideoTracks.values()) track.stop();
+    this.pausedVideoTracks.clear();
   }
 
   /** Video published while alone starts paused, on the client and on the server. */

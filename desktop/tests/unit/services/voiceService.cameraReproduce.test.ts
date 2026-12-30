@@ -520,6 +520,46 @@ describe('voiceService camera/screen re-produce track lifecycle', () => {
       expect(copy.stop).toHaveBeenCalled();
     });
 
+    it('stops the copied tracks when a teardown fails before it closes the producers', async () => {
+      const svc = voiceService as any;
+      resetService(svc);
+      const tracks = await shareCameraAndScreen(svc);
+      svc.enterSoloBandwidthSaving();
+      const copies = (['camera', 'screen'] as const).map((source) =>
+        expectPausedWithLivePreview(svc, source, tracks[source])
+      );
+      vi.spyOn(svc, 'stopScreenAudioHost').mockImplementationOnce(() => {
+        throw new Error('teardown failed');
+      });
+
+      expect(() => svc.cleanupMediaAndTransports()).toThrow('teardown failed');
+
+      for (const copy of copies) expect(copy.stop).toHaveBeenCalled();
+    });
+
+    it.each(['camera', 'screen'] as const)(
+      'makes no copied track when a %s start fails while alone',
+      async (source) => {
+        const svc = voiceService as any;
+        resetService(svc);
+        svc.enterSoloBandwidthSaving();
+        const field = source === 'camera' ? 'isVideoOn' : 'isScreenSharing';
+        const unsubscribe = useVoiceStore.subscribe((state) => {
+          if (state[field]) throw new Error('subscriber failed');
+        });
+        try {
+          await shareCameraAndScreen(svc).catch(() => undefined);
+        } finally {
+          unsubscribe();
+        }
+
+        // Only the other source may have reached its pause.
+        for (const producer of svc.pausedVideoTracks.keys()) {
+          expect(producer.appData.source).not.toBe(source);
+        }
+      }
+    );
+
     it('pauses video that is started, published again or replaced while alone', async () => {
       const svc = voiceService as any;
       resetService(svc);
