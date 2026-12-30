@@ -13,9 +13,8 @@ import { renderHostedHeaders } from './web-headers';
  * 2026-12-26: renderer resource-limit hardening crossed 930,000 bytes (measured 930,080 bytes).
  * 2026-12-28: post-SSO age assurance flow crossed 940,000 bytes on Linux CI (measured 940,692 bytes).
  * 2026-12-28: self-hosted service identity and compatibility negotiation (Self-Hosted#112) crossed 940,000 bytes (measured 944,987 bytes).
- * 2026-12-30: consolidated MFA settings panel (Desktop#607) crossed 950,000 bytes (measured 950,241 bytes).
  */
-export const INITIAL_GZIP_BUDGET_BYTES = 960_000;
+export const INITIAL_GZIP_BUDGET_BYTES = 950_000;
 
 const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
 
