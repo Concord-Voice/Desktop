@@ -130,3 +130,76 @@ describe('serviceDescriptor', () => {
     }
   });
 });
+
+describe('serviceDescriptor policy parsing and SaaS clamping', () => {
+  it('parses self-hosted email/age/invite/recovery policies and honors explicit empty modes', () => {
+    const parsed = parseServiceDescriptor({
+      schemaVersion: 1,
+      protocolVersion: 1,
+      service: {
+        id: '00000000-0000-0000-0000-000000000001',
+        displayName: 'Local Test',
+        version: '1.0.0',
+        instanceType: 'self-hosted',
+      },
+      compatibility: { protocolVersion: 1, supportedProtocolVersions: [1] },
+      registration: {
+        mode: 'invite_only',
+        emailVerificationRequired: false,
+        serviceInviteRequired: true,
+        emailPolicy: 'disabled',
+        agePolicy: 'disabled',
+        localRecoveryModes: [],
+        mfaRequiredAtSignup: false,
+      },
+      auth: { mfaMethods: ['totp'], passkeysSupported: false, oauthProviders: [] },
+      capabilities: {
+        media: true,
+        gifsEnabled: false,
+        e2eeEnforcedEverywhere: true,
+        voiceTiersSupported: false,
+        entitlementMode: 'self-hosted-unlocked',
+        chunkedAttachmentUpload: false,
+        mfaEnforcedDangerousActions: false,
+        purgeKeepsPinned: true,
+        expirationPinnedPolicySupported: true,
+        serverTagsSupported: false,
+        vanityInvitesSupported: false,
+        airspaceSupported: false,
+        linkPreviewPolicySync: false,
+      },
+      media: { turn: {} },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.descriptor.registration.emailPolicy).toBe('disabled');
+      expect(parsed.descriptor.registration.agePolicy).toBe('disabled');
+      expect(parsed.descriptor.registration.serviceInviteRequired).toBe(true);
+      expect(parsed.descriptor.registration.localRecoveryModes).toEqual([]);
+    }
+  });
+
+  it('clamps SaaS policies and strips non-HTTP legal URLs in legacy adapter', () => {
+    const legacy = synthesizeLegacyServiceDescriptor(
+      {},
+      {
+        server: { name: 'CVNet', version: '1.0.0', instanceType: 'saas' },
+        auth: {
+          emailVerificationRequired: false,
+          emailPolicy: 'disabled',
+          agePolicy: 'disabled',
+          localRecoveryModes: ['email', 'admin_token'],
+          termsUrl: 'javascript:alert(1)',
+          privacyPolicyUrl: 'https://concordvoice.com/privacy',
+        },
+        features: { entitlementMode: 'saas' },
+      },
+      true
+    );
+    expect(legacy.registration.emailPolicy).toBe('required');
+    expect(legacy.registration.agePolicy).toBe('enabled');
+    expect(legacy.registration.localRecoveryModes).toEqual(['email']);
+    expect(legacy.registration.termsUrl).toBeNull();
+    expect(legacy.registration.privacyPolicyUrl).toBe('https://concordvoice.com/privacy');
+  });
+});

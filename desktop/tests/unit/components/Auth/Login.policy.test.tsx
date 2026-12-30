@@ -11,14 +11,55 @@ vi.mock('@/renderer/hooks/ui/useSSOFlow', () => ({
   useSSOFlow: () => ({ begin: vi.fn() }),
 }));
 
-function setEmailPolicy(emailPolicy: 'required' | 'optional' | 'disabled') {
-  useClientConfigStore.getState().setServerCapabilities({
-    auth: {
-      oauthProviders: [],
-      emailPolicy,
-      emailVerificationRequired: emailPolicy === 'required',
+function setSelfHostedEmailPolicy(emailPolicy: 'required' | 'optional' | 'disabled') {
+  useClientConfigStore.getState().setServiceDescriptor({
+    source: 'descriptor',
+    schemaVersion: 1,
+    protocolVersion: 1,
+    service: {
+      id: '00000000-0000-0000-0000-000000000001',
+      displayName: 'Local Test',
+      version: '1.0.0',
+      instanceType: 'self-hosted',
     },
-    features: {},
+    compatibility: {
+      protocolVersion: 1,
+      supportedProtocolVersions: [1],
+      minDesktopVersion: null,
+      minIpcContract: null,
+      minSpaVersion: null,
+    },
+    registration: {
+      mode: 'invite_only',
+      emailVerificationRequired: emailPolicy === 'required',
+      serviceInviteRequired: true,
+      emailPolicy,
+      agePolicy: 'disabled',
+      localRecoveryModes:
+        emailPolicy === 'disabled'
+          ? ['recovery_key', 'trusted_device', 'admin_token']
+          : ['email', 'recovery_key', 'trusted_device', 'admin_token'],
+      mfaRequiredAtSignup: false,
+      termsUrl: null,
+      privacyPolicyUrl: null,
+    },
+    auth: { oauthProviders: [] },
+    capabilities: {
+      media: true,
+      gifsEnabled: false,
+      e2eeEnforcedEverywhere: true,
+      voiceTiersSupported: false,
+      entitlementMode: 'self-hosted-unlocked',
+      chunkedAttachmentUpload: false,
+      mfaEnforcedDangerousActions: false,
+      purgeKeepsPinned: true,
+      expirationPinnedPolicySupported: true,
+      serverTagsSupported: false,
+      vanityInvitesSupported: false,
+      airspaceSupported: false,
+      linkPreviewPolicySync: false,
+    },
+    media: { signalingUrl: null, turn: { host: '', realm: '' } },
   });
 }
 
@@ -29,7 +70,7 @@ describe('Login email policy modes', () => {
   });
 
   it('uses username input and rejects @ when emailPolicy is disabled', async () => {
-    setEmailPolicy('disabled');
+    setSelfHostedEmailPolicy('disabled');
     render(
       <Login
         onBack={vi.fn()}
@@ -54,7 +95,7 @@ describe('Login email policy modes', () => {
   });
 
   it('sends only identifier (no email) in disabled mode', async () => {
-    setEmailPolicy('disabled');
+    setSelfHostedEmailPolicy('disabled');
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 401,
@@ -82,8 +123,8 @@ describe('Login email policy modes', () => {
     expect(body).not.toHaveProperty('email');
   });
 
-  it('accepts email or username in optional mode', async () => {
-    setEmailPolicy('optional');
+  it('accepts username or valid email in optional mode', async () => {
+    setSelfHostedEmailPolicy('optional');
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 401,
@@ -112,5 +153,21 @@ describe('Login email policy modes', () => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(body.identifier).toBe('bob_local');
     expect(body).not.toHaveProperty('email');
+
+    // Now submit an email address in optional mode.
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: new Headers(),
+      json: async () => ({ error: 'Invalid credentials' }),
+    });
+    await user.clear(input);
+    await user.type(input, 'bob@example.com');
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    const [, init2] = mockFetch.mock.calls[1] as [string, RequestInit];
+    const body2 = JSON.parse(String(init2.body)) as Record<string, unknown>;
+    expect(body2.identifier).toBe('bob@example.com');
+    expect(body2.email).toBe('bob@example.com');
   });
 });

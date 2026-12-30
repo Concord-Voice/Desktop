@@ -186,4 +186,17 @@ describe('Register self-hosted policies', () => {
     expect(await screen.findByText(/service invite code is required/i)).toBeInTheDocument();
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('shows legal checkboxes on self-hosted when URLs are advertised', () => {
+    setSelfHostedDescriptor({
+      emailPolicy: 'optional',
+      agePolicy: 'disabled',
+      serviceInviteRequired: true,
+      termsUrl: 'https://example.com/terms',
+      privacyPolicyUrl: 'https://example.com/privacy',
+    });
+    render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
+    expect(screen.getByRole('link', { name: /Terms of Service/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Privacy Policy/i })).toBeInTheDocument();
+  });
 });

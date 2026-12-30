@@ -260,7 +260,8 @@ forms without weakening CVNet (SaaS) defaults:
   - `disabled` (self-hosted only): Registration hides the email input and never
     collects or transmits an email address; sign-in accepts only a username (any
     `@` input is rejected before submit). Direct no-email registration admits
-    the session immediately after E2EE key initialization and keychain storage.
+    the session immediately after E2EE key initialization, keychain refresh
+    token storage, and session-key persistence.
 - **Age policy (`AGE_POLICY`):**
   - `enabled` (mandatory on CVNet/SaaS): Registration enforces the 16+ checkbox
     and regional jurisdiction checks; Settings offers DOB verification.
@@ -274,12 +275,15 @@ forms without weakening CVNet (SaaS) defaults:
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
   the corresponding URL. CVNet always displays and requires both.
-- **Operator local recovery tokens (`localRecoveryModes`):** When email recovery
-  is disabled (or when `admin_token` is advertised alongside `optional` email),
-  **Account Recovery** supports redeeming a single-use, credential-epoch-bound
-  token issued by the server operator (`control-plane admin issue-user-recovery`)
-  via `POST /api/v1/auth/recovery/verify-local`. Enrolled MFA challenges,
-  recovery-key unwrapping, and reset-account flows remain enforced identically.
+- **Operator local recovery tokens (`localRecoveryModes`):** When `admin_token`
+  is advertised in `localRecoveryModes` (on self-hosted servers with `disabled`
+  or `optional` email), **Account Recovery** supports redeeming a single-use,
+  credential-epoch-bound token issued by the server operator
+  (`control-plane admin issue-user-recovery`) via
+  `POST /api/v1/auth/recovery/verify-local`. When neither email nor `admin_token`
+  is enabled, Account Recovery displays an unavailable notice. Enrolled MFA
+  challenges, recovery-key unwrapping, and reset-account flows remain enforced
+  identically.
 
 Implemented across `Concord-Voice/Self-Hosted#935` and `Concord-Voice/Desktop`
 for [Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116).

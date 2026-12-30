@@ -78,8 +78,9 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
   const { emailPolicy, localRecoveryModes } = useRegistrationPolicy();
   const supportsEmailRecovery = emailPolicy !== 'disabled' && localRecoveryModes.includes('email');
   const supportsAdminTokenRecovery = localRecoveryModes.includes('admin_token');
-  const initialStep: RecoveryStep = supportsEmailRecovery ? 'email' : 'local-token';
-  const [step, setStep] = useState<RecoveryStep>(initialStep);
+  const hasAnyRecoveryMode = supportsEmailRecovery || supportsAdminTokenRecovery;
+  const resetStep: RecoveryStep = supportsEmailRecovery ? 'email' : 'local-token';
+  const [step, setStep] = useState<RecoveryStep>(resetStep);
   const [email, setEmail] = useState('');
   const [localUsername, setLocalUsername] = useState('');
   const [localRecoveryToken, setLocalRecoveryToken] = useState('');
@@ -157,13 +158,13 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       setAcknowledgeDataLoss(false);
       setCode('');
       setLocalRecoveryToken('');
-      setStep(supportsEmailRecovery ? 'email' : 'local-token');
+      setStep(resetStep);
       loadingAttemptRef.current++;
       setLoading(false);
       setError('Recovery context changed. Start again.');
       return false;
     },
-    [cancelDeviceRecovery, retainRecoveredPkcs8, supportsEmailRecovery]
+    [cancelDeviceRecovery, retainRecoveredPkcs8, resetStep]
   );
   const continueRecovery = (next: RecoveryStep) => {
     if (recoveryIsCurrent()) setStep(next);
@@ -234,7 +235,7 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     if (offered.length === 0 || (offered.includes('webauthn') && !webauthn)) {
       setCode('');
       setLocalRecoveryToken('');
-      setStep(supportsEmailRecovery ? 'email' : 'local-token');
+      setStep(resetStep);
       throw new Error(
         supportsEmailRecovery
           ? 'Recovery verification is unavailable. Request a new email code.'
@@ -265,7 +266,7 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       }
       setCode('');
       setLocalRecoveryToken('');
-      setStep(supportsEmailRecovery ? 'email' : 'local-token');
+      setStep(resetStep);
     }
     setError(err instanceof Error ? err.message : 'Verification failed');
   };
@@ -289,7 +290,7 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
         issuanceRef.current = null;
         setCode('');
         setLocalRecoveryToken('');
-        setStep(supportsEmailRecovery ? 'email' : 'local-token');
+        setStep(resetStep);
         return;
       }
       payload = result.payload;
@@ -298,10 +299,11 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     if (!verified.success) throw new Error('Recovery verification is incomplete. Start again.');
     const data = verified.data;
 
+    setLocalRecoveryToken('');
     setRecoveryToken(data.recovery_token);
-    setHasRecoveryKey(data.has_recovery_key || false);
-    setHasTrustedDevices(data.has_trusted_devices || false);
-    setHasRecoveryCircle(data.has_recovery_circle || false);
+    setHasRecoveryKey(data.has_recovery_key ?? false);
+    setHasTrustedDevices(data.has_trusted_devices ?? false);
+    setHasRecoveryCircle(data.has_recovery_circle ?? false);
     setRecoveryData({
       recovery_wrapped_private_key: data.recovery_wrapped_private_key,
       recovery_key_salt: data.recovery_key_salt,
@@ -543,6 +545,10 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
           <h2 className="login-title">Account Recovery</h2>
           <p className="login-subtitle">
             {step === 'email' && 'Enter your email to receive a recovery code'}
+            {step === 'local-token' &&
+              (supportsAdminTokenRecovery
+                ? 'Enter your username and operator-issued recovery token'
+                : 'Account recovery is unavailable on this server')}
             {step === 'verify' && 'Enter the 6-digit code sent to your email'}
             {step === 'recovery-key' && 'Enter your recovery key to restore your encrypted data'}
             {step === 'device-waiting' && 'Waiting for trusted device approval'}
@@ -605,7 +611,14 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
             </>
           )}
 
-          {step === 'local-token' && (
+          {step === 'local-token' && !hasAnyRecoveryMode && (
+            <p className="settings-section-description" role="status">
+              No recovery method is enabled on this server. Contact your server operator for
+              assistance.
+            </p>
+          )}
+
+          {step === 'local-token' && supportsAdminTokenRecovery && (
             <>
               <p className="settings-section-description">
                 Enter the one-time recovery token issued by your server operator via{' '}
@@ -633,8 +646,11 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
                 </label>
                 <input
                   id="recovery-local-token"
-                  type="text"
+                  type="password"
                   autoComplete="off"
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="none"
                   className="form-input"
                   placeholder="Paste single-use recovery token"
                   value={localRecoveryToken}

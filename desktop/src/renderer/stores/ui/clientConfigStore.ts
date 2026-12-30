@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { createStore } from '../../utils/runtime/createStore';
 import {
+  AgePolicySchema,
   defaultLocalRecoveryModes,
+  EmailPolicySchema,
+  LocalRecoveryModeSchema,
   type AgePolicy,
   type EmailPolicy,
   type LocalRecoveryMode,
@@ -90,8 +93,6 @@ export type PhoneMfaCapability = z.infer<typeof phoneMfaSchema>;
  * than in clientConfigService because the service already imports the store,
  * and the reverse edge would be a cycle.
  */
-const localRecoveryModeSchema = z.enum(['email', 'recovery_key', 'trusted_device', 'admin_token']);
-
 export const ServerCapabilitiesSchema = z.object({
   auth: z.object({
     oauthProviders: z.array(z.string()),
@@ -99,12 +100,13 @@ export const ServerCapabilitiesSchema = z.object({
     phoneMfa: phoneMfaSchema.optional().catch(undefined),
     emailVerificationRequired: z.boolean().optional(),
     serviceInviteRequired: z.boolean().optional(),
-    emailPolicy: z.enum(['required', 'optional', 'disabled']).optional().catch(undefined),
-    agePolicy: z.enum(['enabled', 'disabled']).optional().catch(undefined),
+    emailPolicy: EmailPolicySchema.optional().catch(undefined),
+    agePolicy: AgePolicySchema.optional().catch(undefined),
     localRecoveryModes: z
-      .array(z.string())
+      .array(z.string().max(32))
+      .max(8)
       .transform((modes) =>
-        modes.filter((m): m is LocalRecoveryMode => localRecoveryModeSchema.safeParse(m).success)
+        modes.filter((m): m is LocalRecoveryMode => LocalRecoveryModeSchema.safeParse(m).success)
       )
       .optional()
       .catch(undefined),
@@ -503,18 +505,24 @@ export function selectEffectiveRegistrationPolicy(state: {
     state.serviceDescriptor?.capabilities.entitlementMode === 'self-hosted-unlocked';
   const emailVerificationRequired =
     capAuth?.emailVerificationRequired ?? reg?.emailVerificationRequired ?? true;
-  const emailPolicy: EmailPolicy =
-    capAuth?.emailPolicy ??
-    reg?.emailPolicy ??
-    (emailVerificationRequired ? 'required' : 'optional');
-  const agePolicy: AgePolicy = capAuth?.agePolicy ?? reg?.agePolicy ?? 'enabled';
+  const emailPolicy: EmailPolicy = isSelfHosted
+    ? (capAuth?.emailPolicy ??
+      reg?.emailPolicy ??
+      (emailVerificationRequired ? 'required' : 'optional'))
+    : 'required';
+  const agePolicy: AgePolicy = isSelfHosted
+    ? (capAuth?.agePolicy ?? reg?.agePolicy ?? 'enabled')
+    : 'enabled';
   const serviceInviteRequired =
     capAuth?.serviceInviteRequired ?? reg?.serviceInviteRequired ?? false;
   const rawModes = capAuth?.localRecoveryModes;
-  const localRecoveryModes =
-    rawModes && rawModes.length > 0
+  const resolvedModes =
+    rawModes !== undefined
       ? rawModes
       : (reg?.localRecoveryModes ?? defaultLocalRecoveryModes(emailPolicy, isSelfHosted));
+  const localRecoveryModes = isSelfHosted
+    ? resolvedModes
+    : resolvedModes.filter((m) => m !== 'admin_token');
   const hasServerTermsUrl = Boolean(capAuth?.termsUrl || reg?.termsUrl);
   const hasServerPrivacyPolicyUrl = Boolean(capAuth?.privacyPolicyUrl || reg?.privacyPolicyUrl);
   return {
@@ -538,13 +546,14 @@ export function isEmailVerificationGateSatisfied(
   user: { email_verified?: boolean; has_email?: boolean; email?: string } | null | undefined,
   emailPolicy: EmailPolicy
 ): boolean {
+  if (!user) return false;
   if (emailPolicy === 'disabled') return true;
   const userHasEmail =
-    typeof user?.has_email === 'boolean'
+    typeof user.has_email === 'boolean'
       ? user.has_email
-      : Boolean(typeof user?.email === 'string' && user.email.trim());
+      : Boolean(typeof user.email === 'string' && user.email.trim());
   if (emailPolicy === 'optional' && !userHasEmail) return true;
-  return user?.email_verified !== false;
+  return user.email_verified !== false;
 }
 
 /** The per-file attachment limit a self-hosted operator set for everyone, or

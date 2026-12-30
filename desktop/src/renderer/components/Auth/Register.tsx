@@ -29,9 +29,11 @@ import {
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore, type UserProfile } from '../../stores/auth/userStore';
 import {
+  isEmailVerificationGateSatisfied,
   useClientConfigStore,
   useLegalUrls,
   useRegistrationPolicy,
+  type EmailPolicy,
 } from '../../stores/ui/clientConfigStore';
 import { isServerUserId } from '../../../shared/serverUserId';
 import type { CredentialOwner } from '../../../main/ipcContract';
@@ -73,12 +75,30 @@ const DirectRegistrationResponseSchema = z.object({
   }),
 });
 
+async function abortDirectSession(
+  issuedSession: Parameters<typeof revokeAbortedSession>[0],
+  credentialOwner: CredentialOwner | null,
+  message: string
+): Promise<never> {
+  e2eeService.clearKeys();
+  if (credentialOwner !== null) {
+    try {
+      await globalThis.electron?.clearTokensIfOwner?.(credentialOwner);
+    } catch {
+      // Server revocation below remains the cleanup backstop.
+    }
+  }
+  await revokeAbortedSession(issuedSession);
+  throw new Error(message);
+}
+
 async function admitDirectRegistrationSession(params: {
   data: z.infer<typeof DirectRegistrationResponseSchema>;
+  emailPolicy: EmailPolicy;
   requestSelection: ReturnType<typeof captureRuntimeServerSelection>;
   onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void;
 }): Promise<boolean> {
-  const { data, requestSelection, onDirectSuccess } = params;
+  const { data, emailPolicy, requestSelection, onDirectSuccess } = params;
   const requestApiBase = requestSelection.apiBase;
   const issuedSession = {
     accessToken: data.access_token,
@@ -86,9 +106,20 @@ async function admitDirectRegistrationSession(params: {
     sessionId: data.session_id ?? null,
     apiBase: requestApiBase,
   };
+  const emailGateSatisfied = isEmailVerificationGateSatisfied(data.user, emailPolicy);
+  if (emailPolicy === 'required' && !emailGateSatisfied) {
+    await abortDirectSession(
+      issuedSession,
+      null,
+      'Email verification is required on this server. Please verify your email.'
+    );
+  }
   if (!runtimeServerSelectionIsCurrent(requestSelection)) {
-    await revokeAbortedSession(issuedSession);
-    throw new Error('Registration interrupted because the server changed. Please try again.');
+    await abortDirectSession(
+      issuedSession,
+      null,
+      'Registration interrupted because the server changed. Please try again.'
+    );
   }
   let credentialOwner: CredentialOwner | null = null;
   if (globalThis.electron?.storeRefreshToken) {
@@ -101,33 +132,66 @@ async function admitDirectRegistrationSession(params: {
       ...serverUserId,
     });
     if (typeof storedOwner !== 'number') {
-      await revokeAbortedSession(issuedSession);
-      throw new Error('Registration failed. Please try again.');
+      return await abortDirectSession(
+        issuedSession,
+        null,
+        'Registration failed. Please try again.'
+      );
     }
     credentialOwner = storedOwner;
   }
   if (!runtimeServerSelectionIsCurrent(requestSelection)) {
-    if (credentialOwner !== null) {
-      try {
-        await globalThis.electron?.clearTokensIfOwner?.(credentialOwner);
-      } catch {
-        // Server revocation below remains the cleanup backstop.
-      }
-    }
-    await revokeAbortedSession(issuedSession);
-    throw new Error('Registration interrupted because the server changed. Please try again.');
+    await abortDirectSession(
+      issuedSession,
+      credentialOwner,
+      'Registration interrupted because the server changed. Please try again.'
+    );
   }
-  await persistE2EESessionKeys(e2eeService.getSessionKeys());
+  try {
+    await persistE2EESessionKeys(e2eeService.getSessionKeys());
+  } catch {
+    await abortDirectSession(
+      issuedSession,
+      credentialOwner,
+      'Registration failed while saving encryption keys. Please try again.'
+    );
+  }
+  if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+    await abortDirectSession(
+      issuedSession,
+      credentialOwner,
+      'Registration interrupted because the server changed. Please try again.'
+    );
+  }
   const mfaSetupRequired =
     data.mfa_setup_required === true || data.user.mfa_setup_required === true;
   useAuthStore
     .getState()
     .beginAuthLifecycle(data.access_token, data.session_id ?? null, requestApiBase);
-  useAuthStore.getState().setEmailVerified(true);
+  useAuthStore.getState().setEmailVerified(emailGateSatisfied);
   useAuthStore.getState().setMfaSetupRequired(mfaSetupRequired);
   useUserStore.getState().setUser(data.user as UserProfile);
   onDirectSuccess?.({ mfaSetupRequired });
   return true;
+}
+
+async function handleDirectRegistrationResponse(
+  data: unknown,
+  emailPolicy: EmailPolicy,
+  requestSelection: ReturnType<typeof captureRuntimeServerSelection>,
+  onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void
+): Promise<void> {
+  const directParsed = DirectRegistrationResponseSchema.safeParse(data);
+  if (!directParsed.success) {
+    e2eeService.clearKeys();
+    throw new Error('Server returned an invalid registration response.');
+  }
+  await admitDirectRegistrationSession({
+    data: directParsed.data,
+    emailPolicy,
+    requestSelection,
+    onDirectSuccess,
+  });
 }
 
 type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
@@ -341,15 +405,12 @@ const Register: React.FC<RegisterProps> = ({
       }
 
       if (data.pending_verification === false) {
-        const directParsed = DirectRegistrationResponseSchema.safeParse(data);
-        if (!directParsed.success) {
-          throw new Error('Server returned an invalid registration response.');
-        }
-        await admitDirectRegistrationSession({
-          data: directParsed.data,
+        await handleDirectRegistrationResponse(
+          data,
+          registrationPolicy.emailPolicy,
           requestSelection,
-          onDirectSuccess,
-        });
+          onDirectSuccess
+        );
         return;
       }
 

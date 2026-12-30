@@ -57,50 +57,50 @@ export function getRegistrationFieldVisibility(
   };
 }
 
-export function validateRegistrationFields(
-  formData: RegistrationFormData,
-  policy: EffectiveRegistrationPolicy
-): RegistrationFormErrors {
-  const errors: RegistrationFormErrors = {};
-  const vis = getRegistrationFieldVisibility(policy);
+function validateEmailField(email: string, vis: RegistrationFieldVisibility): string | undefined {
+  if (!vis.showEmail) return undefined;
+  const trimmed = email.trim();
+  if (vis.requireEmail && !trimmed) return 'Email is required';
+  if (trimmed && !EMAIL_RE.test(trimmed)) return 'Invalid email format';
+  return undefined;
+}
 
-  if (vis.showEmail) {
-    const trimmedEmail = formData.email.trim();
-    if (vis.requireEmail && !trimmedEmail) {
-      errors.email = 'Email is required';
-    } else if (trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
-      errors.email = 'Invalid email format';
-    }
+function validateUsernameField(username: string): string | undefined {
+  if (!username) return 'Username is required';
+  if (username.length < 3 || username.length > 32) return 'Username must be 3-32 characters';
+  if (!USERNAME_RE.test(username)) {
+    return 'Letters, numbers, periods, underscores, and hyphens only. Must start and end with a letter or number.';
   }
-
-  if (vis.showServiceInvite && !formData.serviceInviteCode.trim()) {
-    errors.serviceInviteCode = 'Service invite code is required';
+  if (/[._-]{2,}/.test(username)) {
+    return 'Username cannot contain consecutive special characters (periods, underscores, hyphens).';
   }
+  return undefined;
+}
 
-  if (!formData.username) {
-    errors.username = 'Username is required';
-  } else if (formData.username.length < 3 || formData.username.length > 32) {
-    errors.username = 'Username must be 3-32 characters';
-  } else if (!USERNAME_RE.test(formData.username)) {
-    errors.username =
-      'Letters, numbers, periods, underscores, and hyphens only. Must start and end with a letter or number.';
-  } else if (/[._-]{2,}/.test(formData.username)) {
-    errors.username =
-      'Username cannot contain consecutive special characters (periods, underscores, hyphens).';
-  }
-
-  if (!formData.password) {
+function validatePasswordFields(
+  password: string,
+  confirmPassword: string
+): Pick<RegistrationFormErrors, 'password' | 'confirmPassword'> {
+  const errors: Pick<RegistrationFormErrors, 'password' | 'confirmPassword'> = {};
+  if (!password) {
     errors.password = 'Password is required';
-  } else if (formData.password.length < 12) {
+  } else if (password.length < 12) {
     errors.password = 'Password must be at least 12 characters';
   }
-
-  if (!formData.confirmPassword) {
+  if (!confirmPassword) {
     errors.confirmPassword = 'Please confirm your password';
-  } else if (formData.password !== formData.confirmPassword) {
+  } else if (password !== confirmPassword) {
     errors.confirmPassword = 'Passwords do not match';
   }
+  return errors;
+}
 
+function validateConsentFields(
+  formData: RegistrationFormData,
+  vis: RegistrationFieldVisibility
+): Pick<RegistrationFormErrors, 'ageConfirmed' | 'termsAccepted' | 'privacyAccepted'> {
+  const errors: Pick<RegistrationFormErrors, 'ageConfirmed' | 'termsAccepted' | 'privacyAccepted'> =
+    {};
   if (vis.showAgeCheckbox && !formData.ageConfirmed) {
     errors.ageConfirmed = 'You must confirm you are at least 16 years old';
   }
@@ -110,7 +110,25 @@ export function validateRegistrationFields(
   if (vis.showPrivacyCheckbox && !formData.privacyAccepted) {
     errors.privacyAccepted = 'You must accept the Privacy Policy';
   }
+  return errors;
+}
 
+export function validateRegistrationFields(
+  formData: RegistrationFormData,
+  policy: EffectiveRegistrationPolicy
+): RegistrationFormErrors {
+  const vis = getRegistrationFieldVisibility(policy);
+  const errors: RegistrationFormErrors = {
+    ...validatePasswordFields(formData.password, formData.confirmPassword),
+    ...validateConsentFields(formData, vis),
+  };
+  const emailErr = validateEmailField(formData.email, vis);
+  if (emailErr) errors.email = emailErr;
+  if (vis.showServiceInvite && !formData.serviceInviteCode.trim()) {
+    errors.serviceInviteCode = 'Service invite code is required';
+  }
+  const usernameErr = validateUsernameField(formData.username);
+  if (usernameErr) errors.username = usernameErr;
   return errors;
 }
 

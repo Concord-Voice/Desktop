@@ -29,9 +29,14 @@ export type EmailPolicy = 'required' | 'optional' | 'disabled';
 export type AgePolicy = 'enabled' | 'disabled';
 export type LocalRecoveryMode = 'email' | 'recovery_key' | 'trusted_device' | 'admin_token';
 
-const EmailPolicySchema = z.enum(['required', 'optional', 'disabled']);
-const AgePolicySchema = z.enum(['enabled', 'disabled']);
-const LocalRecoveryModeSchema = z.enum(['email', 'recovery_key', 'trusted_device', 'admin_token']);
+export const EmailPolicySchema = z.enum(['required', 'optional', 'disabled']);
+export const AgePolicySchema = z.enum(['enabled', 'disabled']);
+export const LocalRecoveryModeSchema = z.enum([
+  'email',
+  'recovery_key',
+  'trusted_device',
+  'admin_token',
+]);
 
 export function defaultLocalRecoveryModes(
   emailPolicy: EmailPolicy,
@@ -48,13 +53,19 @@ export function defaultLocalRecoveryModes(
   return ['email', 'recovery_key', 'trusted_device'];
 }
 
-function resolveEmailPolicy(raw: unknown, emailVerificationRequired: boolean): EmailPolicy {
+function resolveEmailPolicy(
+  raw: unknown,
+  emailVerificationRequired: boolean,
+  isSelfHosted: boolean
+): EmailPolicy {
+  if (!isSelfHosted) return 'required';
   const parsed = EmailPolicySchema.safeParse(raw);
   if (parsed.success) return parsed.data;
   return emailVerificationRequired ? 'required' : 'optional';
 }
 
-function resolveAgePolicy(raw: unknown): AgePolicy {
+function resolveAgePolicy(raw: unknown, isSelfHosted: boolean): AgePolicy {
+  if (!isSelfHosted) return 'enabled';
   const parsed = AgePolicySchema.safeParse(raw);
   return parsed.success ? parsed.data : 'enabled';
 }
@@ -65,12 +76,19 @@ function resolveLocalRecoveryModes(
   isSelfHosted: boolean
 ): LocalRecoveryMode[] {
   if (Array.isArray(raw)) {
-    const valid = raw.filter(
-      (m): m is LocalRecoveryMode => LocalRecoveryModeSchema.safeParse(m).success
-    );
-    if (valid.length > 0) return valid;
+    const valid = raw
+      .slice(0, 8)
+      .filter((m): m is LocalRecoveryMode => LocalRecoveryModeSchema.safeParse(m).success);
+    if (raw.length === 0 || valid.length > 0) {
+      return isSelfHosted ? valid : valid.filter((m) => m !== 'admin_token');
+    }
   }
   return defaultLocalRecoveryModes(emailPolicy, isSelfHosted);
+}
+
+function parseOptionalHttpUrl(raw: unknown): string | null {
+  const parsed = OptionalHttpUrl.safeParse(raw);
+  return parsed.success && parsed.data ? parsed.data : null;
 }
 
 function sanitizeJsonValue(value: unknown, depth = 0): unknown {
@@ -139,8 +157,8 @@ const ServiceDescriptorPayloadSchema = z.object({
     mode: z.string().min(1).max(32),
     emailVerificationRequired: z.boolean(),
     serviceInviteRequired: z.boolean().optional(),
-    emailPolicy: EmailPolicySchema.optional(),
-    agePolicy: AgePolicySchema.optional(),
+    emailPolicy: EmailPolicySchema.optional().catch(undefined),
+    agePolicy: AgePolicySchema.optional().catch(undefined),
     localRecoveryModes: z.array(z.string().max(32)).max(8).optional(),
     mfaRequiredAtSignup: z.boolean(),
     termsUrl: OptionalHttpUrl.optional(),
@@ -284,7 +302,8 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
         const isSelfHosted = d.service.instanceType === 'self-hosted';
         const emailPolicy = resolveEmailPolicy(
           d.registration.emailPolicy,
-          d.registration.emailVerificationRequired
+          d.registration.emailVerificationRequired,
+          isSelfHosted
         );
         return {
           mode: d.registration.mode,
@@ -292,7 +311,7 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
           serviceInviteRequired:
             d.registration.serviceInviteRequired ?? d.registration.mode === 'invite_only',
           emailPolicy,
-          agePolicy: resolveAgePolicy(d.registration.agePolicy),
+          agePolicy: resolveAgePolicy(d.registration.agePolicy, isSelfHosted),
           localRecoveryModes: resolveLocalRecoveryModes(
             d.registration.localRecoveryModes,
             emailPolicy,
@@ -407,7 +426,11 @@ export function synthesizeLegacyServiceDescriptor(
     registration: (() => {
       const isSelfHosted = instanceType === 'self-hosted';
       const emailVerificationRequired = auth.emailVerificationRequired !== false;
-      const emailPolicy = resolveEmailPolicy(auth.emailPolicy, emailVerificationRequired);
+      const emailPolicy = resolveEmailPolicy(
+        auth.emailPolicy,
+        emailVerificationRequired,
+        isSelfHosted
+      );
       return {
         mode: isSelfHosted ? 'invite_only' : 'open',
         emailVerificationRequired,
@@ -416,18 +439,15 @@ export function synthesizeLegacyServiceDescriptor(
             ? auth.serviceInviteRequired
             : isSelfHosted,
         emailPolicy,
-        agePolicy: resolveAgePolicy(auth.agePolicy),
+        agePolicy: resolveAgePolicy(auth.agePolicy, isSelfHosted),
         localRecoveryModes: resolveLocalRecoveryModes(
           auth.localRecoveryModes,
           emailPolicy,
           isSelfHosted
         ),
         mfaRequiredAtSignup: auth.mfaRequiredAtSignup === true,
-        termsUrl: typeof auth.termsUrl === 'string' && auth.termsUrl ? auth.termsUrl : null,
-        privacyPolicyUrl:
-          typeof auth.privacyPolicyUrl === 'string' && auth.privacyPolicyUrl
-            ? auth.privacyPolicyUrl
-            : null,
+        termsUrl: parseOptionalHttpUrl(auth.termsUrl),
+        privacyPolicyUrl: parseOptionalHttpUrl(auth.privacyPolicyUrl),
       };
     })(),
     auth: {
