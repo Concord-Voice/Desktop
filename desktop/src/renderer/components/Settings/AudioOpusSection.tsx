@@ -114,6 +114,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           onActivateSection="music-mode"
         >
           <ToggleSwitch
+            label="Music Mode"
             checked={musicMode}
             onChange={(v) => setDraftAudioSetting('musicMode', v)}
           />
@@ -131,6 +132,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
             </span>
           </div>
           <ToggleSwitch
+            label="Adaptive Frame Size (AFS)"
             checked={adaptivePtime}
             onChange={(v) => setDraftAudioSetting('adaptivePtime', v)}
           />
@@ -177,6 +179,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <ToggleSwitch
+          label="Silence Detection (DTX)"
           checked={silenceDetection}
           onChange={(v) => setDraftAudioSetting('silenceDetection', v)}
         />
@@ -216,6 +219,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
             </span>
           </div>
           <ToggleSwitch
+            label="In-Line Forward Error Correction (FEC)"
             checked={inlineFec}
             onChange={(v) => setDraftAudioSetting('inlineFec', v)}
           />
@@ -232,6 +236,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
               </span>
             </div>
             <ToggleSwitch
+              label="Grant FEC Headroom"
               checked={fecHeadroom}
               onChange={(v) => setDraftAudioSetting('fecHeadroom', v)}
             />
@@ -248,7 +253,11 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
               : 'Disabled. Lost packets are not retransmitted. Relies on FEC or interpolation to handle gaps.'}
           </span>
         </div>
-        <ToggleSwitch checked={opusNack} onChange={(v) => setDraftAudioSetting('opusNack', v)} />
+        <ToggleSwitch
+          label="NACK (Retransmission)"
+          checked={opusNack}
+          onChange={(v) => setDraftAudioSetting('opusNack', v)}
+        />
       </div>
 
       {/* ── Transport ── */}

@@ -187,6 +187,7 @@ const ContentSafetyControls = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Load GIFs from KLIPY automatically"
           checked={privacySettings.loadGifsAutomatically}
           onChange={(v) => updatePrivacy({ loadGifsAutomatically: v })}
         />
@@ -200,6 +201,7 @@ const ContentSafetyControls = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Share GIF personalization with provider"
           checked={privacySettings.sharePersonalizationWithGifProvider}
           onChange={(v) => {
             invalidateIdUi();

@@ -150,4 +150,14 @@ describe('FriendRequestPrivacyControls: auto-accept from friend codes', () => {
     fireEvent.click(toggle);
     expect(updatePrivacy).toHaveBeenCalledWith({ autoAcceptFriendCodes: false });
   });
+
+  it('shows a stored off value once loaded', () => {
+    usePrivacyStore.setState({
+      settings: { ...initial.settings, autoAcceptFriendCodes: false },
+    });
+    setup();
+    expect(
+      screen.getByRole('checkbox', { name: 'Auto-Accept Friend Requests from Codes' })
+    ).not.toBeChecked();
+  });
 });

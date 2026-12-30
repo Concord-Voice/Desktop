@@ -434,7 +434,14 @@
   border-top: 1px solid var(--border-color);
 }
 
-.settings-group > .settings-row {
+.settings-group > .settings-row,
+.settings-group > .settings-card > .settings-row {
+  border-top: none;
+}
+
+/* A group whose controls are all unavailable leaves no line behind. */
+.settings-group:empty,
+.settings-group:empty + .settings-group {
   border-top: none;
 }
 
@@ -450,6 +457,7 @@
 }
 
 .settings-group > .settings-row-hint:last-child {
+  display: block;
   padding-bottom: 12px;
 }
 

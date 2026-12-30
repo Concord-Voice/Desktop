@@ -141,6 +141,7 @@ const DisplaySection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="High Contrast"
           checked={appearance.highContrast}
           onChange={(v) => setDraftAppearanceSetting('highContrast', v)}
         />
@@ -156,6 +157,7 @@ const DisplaySection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Compact Mode"
           checked={appearance.compactMode}
           onChange={(v) => setDraftAppearanceSetting('compactMode', v)}
         />
@@ -172,6 +174,7 @@ const DisplaySection: React.FC = () => {
             </span>
           </div>
           <ToggleSwitch
+            label="Reduce Animations"
             checked={appearance.reduceAnimations}
             onChange={(v) => setDraftAppearanceSetting('reduceAnimations', v)}
           />
@@ -324,7 +327,11 @@ const TTSSection: React.FC = () => {
               : 'Disabled. Voice text chat messages are displayed as text only.'}
           </span>
         </div>
-        <ToggleSwitch checked={ttsEnabled} onChange={(v) => setDraftTtsSetting('ttsEnabled', v)} />
+        <ToggleSwitch
+          label="Enable TTS Playback"
+          checked={ttsEnabled}
+          onChange={(v) => setDraftTtsSetting('ttsEnabled', v)}
+        />
       </div>
 
       <div className="settings-group">

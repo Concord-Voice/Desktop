@@ -50,6 +50,9 @@ const DMPrivacyControls = ({
   const privacySettings = usePrivacyStore((s) => s.settings);
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
 
+  // As in FriendRequestPrivacyControls: mark nothing as selected until the server answers.
+  const activeLevel = isLoaded ? localDmLevel : -1;
+
   return (
     <div className="settings-group">
       {/* Native <fieldset> (implicit role="group") per S6819 — see
@@ -66,8 +69,9 @@ const DMPrivacyControls = ({
             <button
               type="button"
               key={label}
-              className={`settings-tier-label ${localDmLevel === i ? 'active' : ''}`}
-              aria-pressed={localDmLevel === i}
+              className={`settings-tier-label ${activeLevel === i ? 'active' : ''}`}
+              aria-pressed={activeLevel === i}
+              disabled={!isLoaded}
               onClick={() => setDmPrivacyLevel(i as DMPrivacyLevel)}
             >
               {label}
@@ -79,7 +83,7 @@ const DMPrivacyControls = ({
             {[0, 1, 2, 3].map((level) => (
               <span
                 key={`dm-tick-${level}`}
-                className={`settings-tier-tick ${localDmLevel === level ? 'active' : ''}`}
+                className={`settings-tier-tick ${activeLevel === level ? 'active' : ''}`}
               />
             ))}
           </div>
@@ -90,14 +94,19 @@ const DMPrivacyControls = ({
             max={3}
             step={1}
             value={localDmLevel}
+            disabled={!isLoaded}
             aria-labelledby={DM_LABEL_ID}
-            aria-valuetext={DM_LEVEL_TITLES[localDmLevel]}
+            aria-valuetext={isLoaded ? DM_LEVEL_TITLES[localDmLevel] : 'Loading'}
             onChange={(e) => setDmPrivacyLevel(Number(e.target.value) as DMPrivacyLevel)}
           />
         </div>
         <div className="settings-tier-description">
-          <span>{DM_LEVEL_TITLES[localDmLevel]}</span>
-          <span>{DM_LEVEL_DESCRIPTIONS[localDmLevel]}</span>
+          <span>{isLoaded ? DM_LEVEL_TITLES[localDmLevel] : 'Loading your setting…'}</span>
+          <span>
+            {isLoaded
+              ? DM_LEVEL_DESCRIPTIONS[localDmLevel]
+              : 'Your current setting has not loaded yet.'}
+          </span>
         </div>
         {saveError && (
           <span className="settings-row-hint" role="alert">
@@ -118,6 +127,7 @@ const DMPrivacyControls = ({
           </span>
         </div>
         <ToggleSwitch
+          label="Allow Friends-of-Friends"
           checked={isLoaded && computeFofChecked(localDmLevel, privacySettings.dmFriendsOfFriends)}
           onChange={(v) => {
             if (isLoaded && !isFofDisabled(localDmLevel)) {

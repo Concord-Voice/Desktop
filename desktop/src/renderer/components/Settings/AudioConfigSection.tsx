@@ -226,6 +226,7 @@ const AudioDeviceSettings: React.FC<AudioDeviceSettingsProps> = ({
           </span>
         </div>
         <ToggleSwitch
+          label="Auto Gain Control"
           checked={!musicMode && autoGainControl}
           onChange={(v) => setProcessingToggle('autoGainControl', v, musicMode)}
           disabled={musicMode}
@@ -734,6 +735,7 @@ const AudioConfigSection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Noise Cancellation"
           checked={!musicMode && noiseCancellation}
           onChange={(v) => setProcessingToggle('noiseCancellation', v, musicMode)}
           disabled={musicMode}
@@ -754,6 +756,7 @@ const AudioConfigSection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Echo Cancellation"
           checked={!musicMode && echoCancellation}
           onChange={(v) => setProcessingToggle('echoCancellation', v, musicMode)}
           disabled={musicMode}
@@ -796,6 +799,7 @@ const AudioConfigSection: React.FC = () => {
             </span>
           </div>
           <ToggleSwitch
+            label="Boost Quiet Users"
             checked={quietBoost}
             onChange={(v) => setDraftAudioSetting('quietBoost', v)}
           />

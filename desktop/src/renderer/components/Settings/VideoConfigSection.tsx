@@ -1074,6 +1074,7 @@ const VideoConfigSection: React.FC = () => {
             </span>
           </div>
           <ToggleSwitch
+            label="Automatic Camera Bitrate"
             checked={cameraBitrate === 0}
             onChange={(v) =>
               // Seed the manual camera cap at the camera-axis ceiling when disabling
@@ -1611,6 +1612,7 @@ const VideoConfigSection: React.FC = () => {
               </span>
             </div>
             <ToggleSwitch
+              label="Hardware Acceleration"
               checked={hardwareAcceleration}
               onChange={(enabled) => setDraftVideoSetting('hardwareAcceleration', enabled)}
             />
@@ -1634,6 +1636,7 @@ const VideoConfigSection: React.FC = () => {
                 )}
               </div>
               <ToggleSwitch
+                label="Automatic Bitrate"
                 checked={screenShareBitrate === 0}
                 onChange={(v) =>
                   // L5: when disabling automatic, seed the manual cap within the
@@ -1708,10 +1711,10 @@ const VideoConfigSection: React.FC = () => {
               <span className="settings-row-hint">
                 {(() => {
                   if (degradationPreference === 'balanced')
-                    return 'How Concord adapts your video during network congestion. Currently Balanced \u2014 Concord decides whether to reduce resolution or framerate.';
+                    return 'How Concord adapts your video during network congestion. Currently Balanced \u2014 Concord decides whether to reduce resolution or framerate. A screen share already running uses a change the next time you share.';
                   if (degradationPreference === 'maintain-framerate')
-                    return 'How Concord adapts your video during network congestion. Currently Prefer Smooth Video \u2014 keeps framerate by reducing resolution.';
-                  return 'How Concord adapts your video during network congestion. Currently Prefer Sharp Details \u2014 keeps resolution by reducing framerate.';
+                    return 'How Concord adapts your video during network congestion. Currently Prefer Smooth Video \u2014 keeps framerate by reducing resolution. A screen share already running uses a change the next time you share.';
+                  return 'How Concord adapts your video during network congestion. Currently Prefer Sharp Details \u2014 keeps resolution by reducing framerate. A screen share already running uses a change the next time you share.';
                 })()}
               </span>
             </div>

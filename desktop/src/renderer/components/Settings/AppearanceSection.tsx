@@ -116,7 +116,11 @@ export const LayoutSection: React.FC = () => {
             only.
           </span>
         </div>
-        <ToggleSwitch checked={interfaceLocked} onChange={setInterfaceLocked} />
+        <ToggleSwitch
+          label="Lock Interface"
+          checked={interfaceLocked}
+          onChange={setInterfaceLocked}
+        />
       </div>
       <div className="settings-row">
         <div className="settings-row-info">

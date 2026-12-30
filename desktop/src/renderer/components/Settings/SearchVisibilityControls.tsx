@@ -3,6 +3,7 @@ import { usePrivacyStore } from '../../stores/ui/privacyStore';
 
 const SearchVisibilityControls = () => {
   const privacySettings = usePrivacyStore((s) => s.settings);
+  const isLoaded = usePrivacyStore((s) => s.loaded);
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
 
   return (
@@ -20,8 +21,12 @@ const SearchVisibilityControls = () => {
             </span>
           </div>
           <ToggleSwitch
-            checked={privacySettings.searchableByUsername}
-            onChange={(v) => updatePrivacy({ searchableByUsername: v })}
+            label="Searchable by Username"
+            checked={isLoaded && privacySettings.searchableByUsername}
+            onChange={(v) => {
+              if (isLoaded) updatePrivacy({ searchableByUsername: v });
+            }}
+            disabled={!isLoaded}
           />
         </div>
 
@@ -31,6 +36,7 @@ const SearchVisibilityControls = () => {
             <span className="settings-row-hint">Planned. Email search is not available yet.</span>
           </div>
           <ToggleSwitch
+            label="Searchable by Email"
             checked={privacySettings.searchableByEmail}
             onChange={() => undefined}
             disabled
@@ -45,6 +51,7 @@ const SearchVisibilityControls = () => {
             </span>
           </div>
           <ToggleSwitch
+            label="Searchable by Phone Number"
             checked={privacySettings.searchableByPhone}
             onChange={() => undefined}
             disabled

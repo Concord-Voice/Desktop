@@ -86,6 +86,23 @@ describe('DMPrivacyControls — before the privacy settings load', () => {
     expect(fof).not.toBeChecked();
   });
 
+  it('presents no DM level as selected and ignores the level controls', () => {
+    const setDmPrivacyLevel = vi.fn();
+    render(
+      <DMPrivacyControls localDmLevel={2} setDmPrivacyLevel={setDmPrivacyLevel} isLoaded={false} />
+    );
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+    }
+    const slider = screen.getByRole('slider', { name: 'Who Can DM You' });
+    expect(slider).toBeDisabled();
+    expect(slider).toHaveAttribute('aria-valuetext', 'Loading');
+    expect(screen.getByText(/has not loaded yet/i)).toBeInTheDocument();
+    expect(screen.queryByText(/social butterfly/i)).not.toBeInTheDocument();
+  });
+
   it('calls no updatePrivacy when the switch is clicked', () => {
     render(<DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded={false} />);
 

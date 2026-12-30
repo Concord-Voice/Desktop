@@ -641,7 +641,7 @@ export default function PresenceHistorySection({
   }
 
   return (
-    <section className="presence-history" aria-labelledby="presence-history-heading">
+    <section className="presence-history" aria-label="Activity History">
       <h3
         id="presence-history-heading"
         className="settings-subsection-title presence-history__heading"

@@ -154,6 +154,7 @@ const FriendRequestPrivacyControls = ({
           </span>
         </div>
         <ToggleSwitch
+          label="Auto-Accept Friend Requests from Codes"
           checked={isLoaded && autoAcceptFriendCodes}
           onChange={(v) => {
             if (isLoaded) updatePrivacy({ autoAcceptFriendCodes: v });
