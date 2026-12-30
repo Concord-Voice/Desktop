@@ -1,0 +1,55 @@
+.scrolling-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.scrolling-name__track,
+.scrolling-name__text {
+  display: block;
+}
+
+.scrolling-name__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The second copy follows the first one in, so the loop has no jump. */
+.scrolling-name__copy {
+  display: none;
+}
+
+/* settingsStore sets data-reduce-animations for the app setting and the OS preference. */
+:root:not([data-reduce-animations='true']) .scrolling-name--overflowing .scrolling-name__track {
+  display: flex;
+  width: max-content;
+  animation: scrolling-name linear infinite;
+}
+
+:root:not([data-reduce-animations='true']) .scrolling-name--overflowing .scrolling-name__text {
+  display: block;
+  flex-shrink: 0;
+  margin-right: 32px;
+  overflow: visible;
+}
+
+:root:not([data-reduce-animations='true'])
+  .scrolling-name--overflowing:hover
+  .scrolling-name__track,
+:root:not([data-reduce-animations='true'])
+  :focus-visible
+  > .scrolling-name--overflowing
+  .scrolling-name__track {
+  animation-play-state: paused;
+}
+
+/* Rests at the start of the name, then moves one copy (half the track) to the left. */
+@keyframes scrolling-name {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}

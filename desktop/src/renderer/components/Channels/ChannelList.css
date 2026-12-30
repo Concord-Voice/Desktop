@@ -516,6 +516,10 @@
 
 .voice-channel-sub-container {
   position: relative;
+  /* Stretches the text chat button to the box. A block-level button takes the width of its
+     text, so a long name ran out of the box. */
+  display: flex;
+  flex-direction: column;
   /* Left: starts right after the 3px accent border (margin 8 + border 3 = 11px).
      Right: ends before the 4px border-radius curve (margin 8 + radius 4 = 12px). */
   margin: -33px calc(8px * var(--sp, 1) + 5px) 0 calc(8px * var(--sp, 1) + 4px);
@@ -556,6 +560,7 @@
    Grouped: container left = 30sp+4. Connector target 70px: M + 4 + 30 = 70 → M = 36. */
 .voice-channel-sub-container .channel-item--voice-text {
   margin-left: calc(30px * var(--sp, 1));
+  margin-right: 4px;
 }
 
 .voice-channel-sub-container .channel-item--voice-text-grouped {
