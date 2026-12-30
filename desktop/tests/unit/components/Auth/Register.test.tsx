@@ -1,5 +1,6 @@
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
+import { setRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
 import { vi } from 'vitest';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
@@ -11,6 +12,9 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 import type * as SharedAgeModule from '@/shared/age';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 const mockEstimateJurisdiction = vi.hoisted(() =>
   vi.fn(() => ({
@@ -427,6 +431,50 @@ describe('Register', () => {
     });
     // The persistence failure must leave the in-memory session intact.
     expect(e2eeService.clearKeys).not.toHaveBeenCalled();
+  });
+
+  it('sends no password when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('sends no password after the server selection changed', async () => {
+    requireSupportedVersion.mockImplementationOnce(async () => {
+      setRuntimeServerBase('https://server-b.example');
+    });
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText(/the server changed/)).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('shows error on registration failure', async () => {

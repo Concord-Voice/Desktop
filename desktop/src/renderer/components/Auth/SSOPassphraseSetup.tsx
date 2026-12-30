@@ -41,6 +41,8 @@ import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
+import { VersionCheckError } from '../../utils/runtime/clientVersion';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
 import { e2eeService, type E2EEInitializationReceipt } from '../../services/e2ee/e2eeService';
@@ -113,6 +115,8 @@ function applySSORegistrationError(
     if (err.status === 401 && body.error_code === 'sso_token_invalid') {
       setTokenExpired(true);
     }
+  } else if (err instanceof VersionCheckError) {
+    setError(err.message);
   } else if (keyMaterialPrepared) {
     // Registration failed after key material was successfully prepared.
     setError('Registration failed. Please try again.');
@@ -361,12 +365,13 @@ const SSOPassphraseSetup: React.FC = () => {
 
     try {
       const { keys, publicKeyBase64 } = await prepareSSOKeyMaterial(passphrase);
+      keyMaterialPrepared = true;
+      await requireSupportedVersion(requestSelection);
       let staleCleanup = staleAttemptCleanup();
       if (staleCleanup) {
         await staleCleanup;
         return;
       }
-      keyMaterialPrepared = true;
 
       const result = await completeSSORegistration(
         {

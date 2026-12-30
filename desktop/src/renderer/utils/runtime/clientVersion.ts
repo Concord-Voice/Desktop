@@ -56,3 +56,6 @@ export function formatClientVersion(
   const compactHash = compactSpaHash(spaHash);
   return compactHash ? `v${appVersion}-${compactHash}` : `v${appVersion}`;
 }
+
+/** A refusal before a password was sent. Its message is fixed text that is safe to show. */
+export class VersionCheckError extends Error {}

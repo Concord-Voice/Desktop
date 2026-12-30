@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { VersionCheckError } from '@/renderer/utils/runtime/clientVersion';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import SSOPassphraseSetup from '@/renderer/components/Auth/SSOPassphraseSetup';
 import { useSSOStore } from '@/renderer/stores/auth/ssoStore';
@@ -11,6 +12,9 @@ import {
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SharedAgeModule from '@/shared/age';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 const mockEstimateJurisdiction = vi.hoisted(() =>
   vi.fn(() => ({
@@ -323,6 +327,15 @@ describe('SSOPassphraseSetup', () => {
   };
 
   const okRegistrationResult = () => ({ ...registrationResult });
+
+  it('sends no passphrase when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new VersionCheckError('Update the app'));
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(completeRegistration).not.toHaveBeenCalled();
+  });
 
   it('revokes an old-origin response without auth, disk, or E2EE mutation after a server switch', async () => {
     let resolveResponse: (response: ReturnType<typeof okRegistrationResult>) => void = () => {};
