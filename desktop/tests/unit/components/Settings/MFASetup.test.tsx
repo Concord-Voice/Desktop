@@ -1327,6 +1327,7 @@ describe('MFASetup', () => {
 
   describe('WebAuthn Flow', () => {
     it('renders unified FIDO2 radio cards to choose Passkey or Security Key', () => {
+      setPasskeysSupported();
       renderKey({ credentialType: 'hardware' });
       expect(screen.getByRole('radio', { name: /Allow for login \(Passkey\)/i })).not.toBeChecked();
       expect(

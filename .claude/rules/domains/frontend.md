@@ -3057,6 +3057,8 @@ Two authenticator-app windows differ. `TOTPRevealModal` has its own password and
 its route takes only a code from that app. `TOTPRotateModal` uses the stage when the account has a
 passkey or security key (`mfa_settings.totp_rotate`, `allowedMethods: ['webauthn']`). When it has
 none, the window has its own method picker (app, email, phone, backup code).
+Both windows pass `TOTPInput` `readOnly` while a request runs, never `disabled`: a disabled field drops
+focus to the page, and a refused code remounts the digits with focus on the first one.
 The dangerous-action (D1) hosts and the MFA-enforcement toggle collect theirs through
 `DangerousActionStepUpDialog`, one wrapper over the same stage (see the "Dangerous-action"
 bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete server

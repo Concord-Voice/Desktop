@@ -323,5 +323,15 @@ describe('authenticator app row', () => {
     // Let the failed read reach the component before the check.
     await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
+
+    // The access token is replaced every few minutes, and that reads again too.
+    failed = 0;
+    act(() => {
+      const { authGeneration, rotateAuthCredentials } = useAuthStore.getState();
+      rotateAuthCredentials(authGeneration, 'next-token', 'session-a');
+    });
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
   });
 });

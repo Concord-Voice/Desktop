@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import QRCodeCanvas from './QRCodeCanvas';
-import { copyText } from '../../utils/ui/clipboard';
+import { copyText, readText } from '../../utils/ui/clipboard';
 
 /** How long the key stays on screen before it is covered. */
 const KEY_VISIBLE_MS = 60_000;
@@ -21,14 +21,19 @@ function windowInBackground(): boolean {
 }
 
 /**
- * Empties the clipboard. Outside the desktop app a page may write to the
- * clipboard only while focused, so a refused write is tried once more on return.
+ * Empties the clipboard unless it is known to hold something other than
+ * `secret`. Only the desktop app looks first: a browser would ask the person
+ * for permission. A write is refused while another window or connection is in
+ * front, so a refused one is tried again on return.
  */
-function clearClipboard(): void {
-  void copyText('').then(({ success }) => {
-    if (success) return;
-    globalThis.addEventListener('focus', () => void copyText(''), { once: true });
-  });
+async function clearClipboard(secret: string): Promise<void> {
+  if (globalThis.electron) {
+    const held = await readText();
+    if (held.success && held.text !== secret) return;
+  }
+  const { success } = await copyText('');
+  if (success) return;
+  globalThis.addEventListener('focus', () => void clearClipboard(secret), { once: true });
 }
 
 /**
@@ -46,11 +51,21 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
   const [copyStatus, setCopyStatus] = useState('');
   const copiedRef = useRef(false);
   const mountedRef = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const moveFocusRef = useRef(false);
 
   const cover = useCallback(() => {
+    moveFocusRef.current = rootRef.current?.contains(document.activeElement) ?? false;
     setCovered(true);
     setPlain(false);
   }, []);
+
+  // Covering or showing the key removes the button that had focus.
+  useEffect(() => {
+    if (!moveFocusRef.current) return;
+    moveFocusRef.current = false;
+    rootRef.current?.querySelector('button')?.focus();
+  }, [covered]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -76,10 +91,10 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
       mountedRef.current = false;
       if (copiedRef.current) {
         copiedRef.current = false;
-        clearClipboard();
+        void clearClipboard(secret);
       }
     };
-  }, []);
+  }, [secret]);
 
   useEffect(() => {
     if (!copyStatus) return;
@@ -91,7 +106,7 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
     const { success } = await copyText(secret);
     if (!mountedRef.current) {
       // The key was wiped while the write was running.
-      if (success) clearClipboard();
+      if (success) void clearClipboard(secret);
       return;
     }
     if (success) copiedRef.current = true;
@@ -99,12 +114,15 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
   };
 
   return (
-    <div className="mfa-setup-key">
+    <div ref={rootRef} className="mfa-setup-key">
       {covered ? (
         <button
           type="button"
           className="btn btn-sm btn-secondary"
-          onClick={() => setCovered(false)}
+          onClick={() => {
+            moveFocusRef.current = true;
+            setCovered(false);
+          }}
         >
           Show setup key
         </button>

@@ -2,17 +2,18 @@ import { act, fireEvent, render, screen } from '../../../test-utils';
 import { vi } from 'vitest';
 import QRCode from 'qrcode';
 import { TOTPSetupKey } from '@/renderer/components/Settings/TOTPSetupKey';
-import { copyText } from '@/renderer/utils/ui/clipboard';
+import { copyText, readText } from '@/renderer/utils/ui/clipboard';
 import { deferred } from '../../../helpers/deferred';
 
 vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn() } }));
-vi.mock('@/renderer/utils/ui/clipboard', () => ({ copyText: vi.fn() }));
+vi.mock('@/renderer/utils/ui/clipboard', () => ({ copyText: vi.fn(), readText: vi.fn() }));
 
 const KEY = 'AAAABBBBCCCCDDDD'; // pragma: allowlist secret
 const URL_VALUE = 'otpauth://totp/Concord:alice';
 const HIDDEN = 'The setup key is hidden for your security.';
 
 const mockCopy = vi.mocked(copyText);
+const mockRead = vi.mocked(readText);
 const mockToCanvas = vi.mocked(QRCode.toCanvas) as unknown as ReturnType<typeof vi.fn>;
 const show = () =>
   render(<TOTPSetupKey secret={KEY} otpauthUrl={URL_VALUE} qrLabel="QR code for Work app" />);
@@ -22,6 +23,7 @@ const keyText = () => screen.getByTestId('totp-setup-key').textContent;
 describe('TOTPSetupKey', () => {
   beforeEach(() => {
     mockCopy.mockReset().mockResolvedValue({ success: true });
+    mockRead.mockReset().mockResolvedValue({ success: true, text: KEY });
     mockToCanvas.mockReset();
   });
   afterEach(() => {
@@ -98,7 +100,43 @@ describe('TOTPSetupKey', () => {
     expect(mockCopy.mock.calls).toEqual([[KEY]]);
 
     unmount();
+    await act(async () => {});
     expect(mockCopy.mock.calls).toEqual([[KEY], ['']]);
+  });
+
+  it('leaves something else that was copied since', async () => {
+    const { unmount } = show();
+    click('Copy');
+    await screen.findByText('Setup key copied.');
+    mockRead.mockResolvedValue({ success: true, text: 'a shopping list' });
+    unmount();
+    await act(async () => {});
+    expect(mockCopy.mock.calls).toEqual([[KEY]]);
+  });
+
+  it('clears the clipboard when it cannot be read', async () => {
+    const { unmount } = show();
+    click('Copy');
+    await screen.findByText('Setup key copied.');
+    mockRead.mockResolvedValue({ success: false, text: null });
+    unmount();
+    await act(async () => {});
+    expect(mockCopy.mock.calls).toEqual([[KEY], ['']]);
+  });
+
+  it('keeps focus on the key while it is covered and shown again', () => {
+    show();
+    screen.getByRole('button', { name: 'Copy' }).focus();
+    fireEvent.blur(window);
+    expect(screen.getByRole('button', { name: 'Show setup key' })).toHaveFocus();
+    click('Show setup key');
+    expect(screen.getByRole('button', { name: 'Show' })).toHaveFocus();
+  });
+
+  it('takes no focus from another field when it is covered', () => {
+    show();
+    fireEvent.blur(window);
+    expect(screen.getByRole('button', { name: 'Show setup key' })).not.toHaveFocus();
   });
 
   it('leaves the clipboard alone when nothing was copied', () => {
@@ -133,6 +171,7 @@ describe('TOTPSetupKey', () => {
     unmount();
     await act(async () => {});
     fireEvent.focus(window);
+    await act(async () => {});
     expect(mockCopy.mock.calls).toEqual([[KEY], [''], ['']]);
   });
 });

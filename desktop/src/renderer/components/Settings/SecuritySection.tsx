@@ -756,7 +756,7 @@ const SecuritySection: React.FC = () => {
       // An open authenticator window asks to be kept: hiding the controls would
       // close it, and lose the setup key it shows.
       if (!data) {
-        if (!keepOnFailure) setMfaStatusLoad('error');
+        setMfaStatusLoad((prior) => (keepOnFailure && prior === 'ready' ? prior : 'error'));
         return;
       }
       setMfaStatusLoad('ready');
@@ -798,7 +798,8 @@ const SecuritySection: React.FC = () => {
 
   useEffect(() => {
     fetchSessions();
-    fetchMFAStatus();
+    // This runs again on every token refresh, perhaps behind an open window.
+    fetchMFAStatus({ keepOnFailure: true });
     fetchSSOSecurity();
   }, [fetchSessions, fetchMFAStatus, fetchSSOSecurity]);
 

@@ -83,6 +83,7 @@ describe('TOTPRevealModal', () => {
     expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
     expect(passwordField().value).toBe('fixture-pw');
     expect(screen.getByLabelText('Digit 1')).toHaveValue('');
+    expect(screen.getByLabelText('Digit 1')).toHaveFocus();
     expect(onVerified).not.toHaveBeenCalled();
   });
 
@@ -136,11 +137,12 @@ describe('TOTPRevealModal', () => {
 
   it('removes the key after 60 seconds and asks again', async () => {
     await revealWithTimers();
+    const [liveRegion] = screen.getAllByRole('status');
     act(() => vi.advanceTimersByTime(30_000));
     expect(screen.getByText('Auto-hiding in 30s')).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(30_000));
 
-    expect(screen.getByText('Setup key hidden after 60 seconds.')).toBeInTheDocument();
+    expect(screen.getByText('Setup key hidden after 60 seconds.')).toBe(liveRegion);
     expect(passwordField()).toHaveFocus();
     expect(passwordField().value).toBe('');
   });

@@ -110,7 +110,7 @@ describe('TOTPRotateModal', () => {
       expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus();
 
       fireEvent.change(screen.getByLabelText('Authenticator name'), {
-        target: { value: ' New app ' },
+        target: { value: ' New\t app ' },
       });
       confirm();
       await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
@@ -123,9 +123,13 @@ describe('TOTPRotateModal', () => {
       open();
       click('Verify & Continue');
       expect(screen.getByText('Enter your account password.')).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toBeInvalid();
+      expect(screen.getByLabelText('Account password')).toHaveFocus();
       typePassword();
       click('Verify & Continue');
       expect(screen.getByText('Enter the 6-digit verification code.')).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toBeValid();
+      expect(screen.getByLabelText('Digit 1')).toHaveFocus();
       expect(mockApiFetch).not.toHaveBeenCalled();
     });
 
@@ -173,6 +177,38 @@ describe('TOTPRotateModal', () => {
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
         { password: 'fixture-pw', method: 'backup_code', code: 'ABCD1234' }, // pragma: allowlist secret
       ]);
+      expect(onStatusStale, 'one backup code fewer').toHaveBeenCalledOnce();
+    });
+
+    it('says a backup code may be used up when no answer arrives', async () => {
+      routes[BEGIN] = () => Promise.reject(new TypeError('Failed to fetch'));
+      open({ backupCodesRemaining: 3 });
+      choose('Backup code');
+      typePassword();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
+        target: { value: 'abcd1234' },
+      });
+      click('Verify & Continue');
+      expect(await screen.findByText(/That backup code may be used up/)).toBeInTheDocument();
+      expect(onStatusStale).toHaveBeenCalledOnce();
+    });
+
+    it('keeps focus in the code while a request runs', async () => {
+      const answer = deferred<Response>();
+      routes[BEGIN] = () => answer.promise;
+      open();
+      typePassword();
+      typeCode();
+      screen.getByLabelText('Digit 6').focus();
+      click('Verify & Continue');
+      expect(screen.getByRole('button', { name: 'Starting…' })).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Digit 6'), { target: { value: '9' } });
+      fireEvent.paste(screen.getByLabelText('Digit 1'), {
+        clipboardData: { getData: () => '999999' },
+      });
+      expect(screen.getByLabelText('Digit 6')).toHaveFocus();
+      expect(screen.getByLabelText('Digit 6')).toHaveValue('6');
+      await act(async () => answer.resolve(jsonResponse(200, STARTED)));
     });
 
     it('sends an email code and pairs it with that send', async () => {
@@ -194,6 +230,34 @@ describe('TOTPRotateModal', () => {
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
         { password: 'fixture-pw', method: 'email', code: '123456', challenge_id: 'ch-1' }, // pragma: allowlist secret
       ]);
+    });
+
+    it.each<[string, Reply]>([
+      ['no answer arrives', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ['the server fails', () => jsonResponse(503, { error: 'Not sent.' })],
+    ])('asks for a new email code when a resend fails because %s', async (_why, reply) => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      click('Send verification code');
+      await screen.findByText('A verification code was sent to your email address.');
+      routes[SEND] = reply;
+      click('Send verification code');
+      await screen.findByRole('alert');
+      typePassword();
+      typeCode();
+      click('Verify & Continue');
+      expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([]);
+    });
+
+    it('reads the account again when a code may no longer be sent', async () => {
+      routes[SEND] = () => jsonResponse(409, { error: 'Verify with a passkey.' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      click('Send verification code');
+      expect(await screen.findByText('Verify with a passkey.')).toBeInTheDocument();
+      expect(onStatusStale).toHaveBeenCalledOnce();
     });
 
     it('drops the sent code when another method is chosen', async () => {
@@ -258,6 +322,7 @@ describe('TOTPRotateModal', () => {
       beginWithApp();
       expect(await screen.findByText(error)).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue(digit);
+      if (!digit) expect(screen.getByLabelText('Digit 1')).toHaveFocus();
       expect(screen.getByLabelText('Account password')).toHaveValue('fixture-pw');
       expect(onStatusStale).not.toHaveBeenCalled();
     });
@@ -286,6 +351,8 @@ describe('TOTPRotateModal', () => {
       useAuthStore.getState().setAccessToken('other-account-token');
       await act(async () => answer.resolve(jsonResponse(200, STARTED)));
       expect(screen.getByText(CHANGED)).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveValue('');
+      expect(screen.getByLabelText('Digit 1')).toHaveValue('');
       expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
     });
 
@@ -319,6 +386,7 @@ describe('TOTPRotateModal', () => {
       confirm();
       expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue('');
+      expect(screen.getByLabelText('Digit 1')).toHaveFocus();
       expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
       expect(onStatusStale).not.toHaveBeenCalled();
       expect(onComplete).not.toHaveBeenCalled();
@@ -381,6 +449,25 @@ describe('TOTPRotateModal', () => {
       expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
       act(() => vi.advanceTimersByTime(600_000));
       expect(screen.getByText(UNCERTAIN_ENDED)).toBeInTheDocument();
+    });
+
+    it('does not call a switch expired while its answer is on the way', async () => {
+      routes[FINISH] = () => new Promise<Response>(() => {});
+      await enrollWithTimers();
+      confirm();
+      act(() => vi.advanceTimersByTime(600_000));
+      expect(screen.getByText(UNCERTAIN_ENDED)).toBeInTheDocument();
+    });
+
+    it('calls the setup expired after a plain refusal', async () => {
+      routes[FINISH] = () => jsonResponse(403, { error: 'Wrong code.' });
+      await enrollWithTimers();
+      confirm();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      act(() => vi.advanceTimersByTime(600_000));
+      expect(
+        screen.getByText('This setup key expired. Start again to continue.')
+      ).toBeInTheDocument();
     });
 
     it('removes the new key when the account changes', async () => {

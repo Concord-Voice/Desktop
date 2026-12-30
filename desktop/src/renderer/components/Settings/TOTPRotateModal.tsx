@@ -67,6 +67,10 @@ const SOLE_METHOD_LABELS: Record<SoleRotateMethod, string> = {
   backup_code: 'Backup code',
 };
 
+const BACKUP_LOST_TEXT =
+  "Couldn't reach the server. That backup code may be used up, so if it is refused, try another one.";
+const PASSWORD_MISSING_TEXT = 'Enter your account password.'; // pragma: allowlist secret
+
 interface PendingRotation {
   rotationId: string;
   secret: string;
@@ -141,7 +145,10 @@ const KeyVerifyForm: React.FC<VerifyFormProps> = ({
       { context: runContext }
     );
     onBusy(false);
-    if (!apiRequestContextIsCurrent(runContext)) return { kind: 'aborted' };
+    if (!apiRequestContextIsCurrent(runContext)) {
+      setPassword('');
+      return { kind: 'aborted' };
+    }
     setResult(answer);
     if (stepUpPasswordError(answer) !== undefined) setPassword('');
     if (answer.kind === 'accepted') {
@@ -210,6 +217,7 @@ const KeyVerifyForm: React.FC<VerifyFormProps> = ({
 
 interface SoleVerifyFormProps extends VerifyFormProps {
   methods: readonly SoleRotateMethod[];
+  onStatusStale: () => void;
 }
 
 /** What is wrong with the entered code, or '' when it can be sent. */
@@ -232,9 +240,11 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
   onBusy,
   onStarted,
   onSwitch,
+  onStatusStale,
   onClose,
 }) => {
   const id = useId();
+  const codeRef = useRef<HTMLFieldSetElement>(null);
   const phoneRoutes = usePhoneMfa()?.routes ?? [];
   const [password, setPassword] = useState('');
   const [chosen, setChosen] = useState<SoleRotateMethod>('totp');
@@ -266,7 +276,16 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
     setBusy(null);
     onBusy(false);
     if (result.kind === 'answered') return result;
-    setError(result.kind === 'stale' ? SESSION_CHANGED_TEXT : NETWORK_ERROR_TEXT);
+    if (result.kind === 'stale') {
+      setPassword('');
+      clearCode();
+      setError(SESSION_CHANGED_TEXT);
+    } else if (kind === 'submitting' && method === 'backup_code') {
+      setError(BACKUP_LOST_TEXT);
+      onStatusStale();
+    } else {
+      setError(NETWORK_ERROR_TEXT);
+    }
     return null;
   };
 
@@ -276,8 +295,12 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
       method,
       ...(method === 'phone' && route && { route }),
     });
+    // An unanswered email send may have replaced the code that was sent before.
+    if (method === 'email' && (!answer || answer.status >= 500)) setChallengeId('');
     if (!answer) return;
     if (!answer.ok || typeof answer.data.challenge_id !== 'string') {
+      // The account has a key now, or needs both codes together.
+      if (answer.status === 409) onStatusStale();
       setError(serverText(answer.data, 'Could not send a verification code.'));
       return;
     }
@@ -292,11 +315,11 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
 
   const begin = async () => {
     const cleanCode = code.replace(/[ -]/g, '').toUpperCase();
-    const problem = password
-      ? codeProblem(method, cleanCode, challengeId)
-      : 'Enter your account password.';
+    const problem = password ? codeProblem(method, cleanCode, challengeId) : PASSWORD_MISSING_TEXT;
     if (problem) {
       setError(problem);
+      if (password) codeRef.current?.querySelector('input')?.focus();
+      else passwordRef.current?.focus();
       return;
     }
     const answer = await run('submitting', BEGIN_PATH, {
@@ -307,6 +330,7 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
     });
     if (!answer) return;
     if (answer.ok) {
+      if (method === 'backup_code') onStatusStale();
       const pending = readRotation(answer.data, currentName || DEFAULT_NAME);
       if (pending) onStarted(pending);
       else setError(INCOMPLETE_TEXT);
@@ -347,7 +371,8 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
                   setChosen(option);
                   setChallengeId('');
                   setSentNotice('');
-                  clearCode();
+                  setCode('');
+                  setCodeRound(0);
                 }}
               />
               <span>{SOLE_METHOD_LABELS[option]}</span>
@@ -373,6 +398,7 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
           readOnly={busy !== null}
+          aria-invalid={error === PASSWORD_MISSING_TEXT}
         />
       </div>
       {method === 'phone' && phoneRoutes.length > 1 && (
@@ -411,16 +437,16 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
           />
         </div>
       ) : (
-        <fieldset className="form-group" aria-labelledby={`${id}-code`}>
+        <fieldset ref={codeRef} className="form-group" aria-labelledby={`${id}-code`}>
           <span id={`${id}-code`} className="mfa-field-label">
             {method === 'totp' ? 'Current 6-digit authenticator code' : `6-digit ${method} code`}
           </span>
           <TOTPInput
-            key={codeRound}
+            key={`${method}-${codeRound}`}
             onSubmit={setCode}
             onCodeChange={setCode}
-            disabled={busy !== null}
-            autoFocus={false}
+            readOnly={busy !== null}
+            autoFocus={codeRound > 0}
           />
         </fieldset>
       )}
@@ -473,6 +499,7 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
   const [error, setError] = useState('');
   // An answer was lost: the switch may be done, so nothing may say it is not.
   const uncertainRef = useRef(false);
+  const codeRef = useRef<HTMLFieldSetElement>(null);
 
   useEffect(() => {
     introRef.current?.focus();
@@ -504,18 +531,21 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
   const finish = async () => {
     if (!code) {
       setError('Enter the 6-digit code from your new authenticator app.');
+      codeRef.current?.querySelector('input')?.focus();
       return;
     }
     setSubmitting(true);
     onBusy(true);
     setError('');
+    const wasUncertain = uncertainRef.current;
+    uncertainRef.current = true;
     const result = await totpRequest(
       '/api/v1/mfa/totp/rotate/finish',
       'POST',
       {
         rotation_id: pending.rotationId,
         code,
-        authenticator_name: name.trim() || DEFAULT_NAME,
+        authenticator_name: name.replace(/\p{Cc}/gu, '').trim() || DEFAULT_NAME,
       },
       context
     );
@@ -523,17 +553,17 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
     onBusy(false);
     if (result.kind === 'stale') return onEnded(SESSION_CHANGED_TEXT);
     if (result.kind === 'lost' || result.status >= 500) {
-      uncertainRef.current = true;
       clearCode();
       setError(UNCERTAIN_TEXT);
       return onStatusStale();
     }
     if (result.ok) return onComplete();
+    uncertainRef.current = wasUncertain;
     const message = serverText(result.data, 'Could not confirm the new authenticator app.');
     // 400 and 409 end the setup on the server, so only a new start can work.
     if (result.status === 400 || result.status === 409) {
       onStatusStale();
-      return onEnded(uncertainRef.current ? UNCERTAIN_ENDED_TEXT : message);
+      return onEnded(wasUncertain ? UNCERTAIN_ENDED_TEXT : message);
     }
     if (result.status === 403) clearCode();
     setError(message);
@@ -569,7 +599,7 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
           readOnly={submitting}
         />
       </div>
-      <fieldset className="form-group" aria-labelledby={`${id}-code`}>
+      <fieldset ref={codeRef} className="form-group" aria-labelledby={`${id}-code`}>
         <span id={`${id}-code`} className="mfa-field-label">
           6-digit code from your new authenticator app
         </span>
@@ -577,8 +607,8 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
           key={codeRound}
           onSubmit={setCode}
           onCodeChange={setCode}
-          disabled={submitting}
-          autoFocus={false}
+          readOnly={submitting}
+          autoFocus={codeRound > 0}
         />
       </fieldset>
       <ErrorBanner error={error} />
@@ -654,7 +684,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   const verifyForm = keyRequired ? (
     <KeyVerifyForm {...verifyProps} />
   ) : (
-    <SoleVerifyForm {...verifyProps} methods={methods} />
+    <SoleVerifyForm {...verifyProps} methods={methods} onStatusStale={onStatusStale} />
   );
 
   return (

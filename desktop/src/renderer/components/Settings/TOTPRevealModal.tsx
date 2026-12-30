@@ -24,6 +24,8 @@ interface TOTPRevealModalProps {
   onVerified?: () => void;
 }
 
+const PASSWORD_MISSING_TEXT = 'Enter your account password.'; // pragma: allowlist secret
+
 interface RevealedKey {
   secret: string;
   otpauthUrl: string;
@@ -41,6 +43,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
   const codeLabelId = useId();
   const passwordRef = useRef<HTMLInputElement>(null);
   const introRef = useRef<HTMLParagraphElement>(null);
+  const codeRef = useRef<HTMLFieldSetElement>(null);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   // Remounts the digits, which hold their own state, when a code is refused.
@@ -82,8 +85,14 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
   };
 
   const submit = async () => {
-    if (!password) return setError('Enter your account password.');
-    if (!code) return setError('Enter the 6-digit code from this authenticator app.');
+    if (!password) {
+      passwordRef.current?.focus();
+      return setError(PASSWORD_MISSING_TEXT);
+    }
+    if (!code) {
+      codeRef.current?.querySelector('input')?.focus();
+      return setError('Enter the 6-digit code from this authenticator app.');
+    }
     setSubmitting(true);
     setError('');
     setWipedReason('');
@@ -123,6 +132,8 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
       initialFocusRef={passwordRef}
       describedById={introId}
     >
+      {/* Outside both views: a live region is announced only when it changes in place. */}
+      <output className="mfa-modal-hint">{wipedReason}</output>
       {revealed ? (
         <div className="mfa-modal-content">
           <p id={introId} ref={introRef} tabIndex={-1} className="mfa-modal-description">
@@ -166,7 +177,6 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
             Passkeys, security keys, backup codes, email, and phone cannot be used to reveal this
             token.
           </p>
-          <output className="mfa-modal-hint">{wipedReason}</output>
           <ErrorBanner error={error} />
           <div className="form-group">
             <label htmlFor={passwordId}>Account password</label>
@@ -178,9 +188,10 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               readOnly={submitting}
+              aria-invalid={error === PASSWORD_MISSING_TEXT}
             />
           </div>
-          <fieldset className="form-group" aria-labelledby={codeLabelId}>
+          <fieldset ref={codeRef} className="form-group" aria-labelledby={codeLabelId}>
             <span id={codeLabelId} className="mfa-field-label">
               Current 6-digit code from {authenticatorName}
             </span>
@@ -188,8 +199,8 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
               key={codeRound}
               onSubmit={setCode}
               onCodeChange={setCode}
-              disabled={submitting}
-              autoFocus={false}
+              readOnly={submitting}
+              autoFocus={codeRound > 0}
             />
           </fieldset>
           <div className="mfa-modal-actions">
