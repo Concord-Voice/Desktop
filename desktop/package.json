@@ -93,7 +93,7 @@
     "app-builder-bin": "^4.2.0",
     "app-builder-lib": "26.18.0",
     "concurrently": "^10.1.0",
-    "electron": "^45.6.1",
+    "electron": "^45.8.2",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.2.0",
