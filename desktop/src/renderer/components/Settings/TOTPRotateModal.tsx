@@ -13,25 +13,38 @@ import {
 import { useStepUpFactor, type StepUpSubmitOutcome } from '../../hooks/auth/useStepUpFactor';
 import { mapMfaStepUpResponse, toStepUpSubmitOutcome } from './mfaStepUp';
 
-type SoleRotateMethod = 'totp' | 'email' | 'phone';
+type SoleRotateMethod = 'totp' | 'email' | 'phone' | 'backup_code';
 
 interface TOTPRotateModalProps {
   currentName: string;
   hasWebauthn: boolean;
   emailEnabled: boolean;
   phoneEnabled: boolean;
+  /** `undefined` when the server did not report a count. */
+  backupCodesRemaining?: number;
   onComplete: () => void;
   onClose: () => void;
 }
 
-const ROTATE_SECRET_DURATION_SECONDS = 60;
+/** How long the new key stays on screen before it is covered. */
+const KEY_VISIBLE_MS = 60_000;
+/** The server drops a pending rotation after 10 minutes. */
+const ROTATION_LIFETIME_MS = 10 * 60_000;
+const BACKUP_CODE_LENGTH = 8;
+const DEFAULT_NAME = 'Authenticator App';
 
 interface PendingRotation {
   rotationId: string;
   secret: string;
   qrCodeUrl: string;
-  authenticatorName: string;
 }
+
+const SOLE_METHOD_LABELS: Record<SoleRotateMethod, string> = {
+  totp: 'Current Authenticator App',
+  email: 'Email recovery code',
+  phone: 'Phone recovery code',
+  backup_code: 'Backup code',
+};
 
 function maskSecret(secret: string): string {
   if (secret.length <= 4) return '••••';
@@ -43,6 +56,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   hasWebauthn,
   emailEnabled,
   phoneEnabled,
+  backupCodesRemaining,
   onComplete,
   onClose,
 }) => {
@@ -56,9 +70,13 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   const [sendingCode, setSendingCode] = useState(false);
   const [codeSentNotice, setCodeSentNotice] = useState<string | null>(null);
 
+  /** Pairs an email or phone code with the send that produced it. */
+  const [challengeId, setChallengeId] = useState('');
+
   const [pending, setPending] = useState<PendingRotation | null>(null);
-  const [authenticatorName, setAuthenticatorName] = useState(currentName || 'Authenticator App');
+  const [authenticatorName, setAuthenticatorName] = useState(currentName || DEFAULT_NAME);
   const [confirmCode, setConfirmCode] = useState('');
+  const [keyCovered, setKeyCovered] = useState(false);
   const [showPlainSecret, setShowPlainSecret] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -94,36 +112,44 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
     onClose();
   }, [wipePending, onClose]);
 
+  // Losing focus covers the key but keeps the rotation: the user leaves this
+  // window to paste the key into an authenticator app, and starting again would
+  // cost another backup code or recovery code.
   useEffect(() => {
     if (!pending) return;
-    const onBlur = () =>
-      wipePending(
-        'Pending setup key hidden because the window lost focus. Restart rotation to continue.'
-      );
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        wipePending(
-          'Pending setup key hidden because the window was moved to the background. Restart rotation to continue.'
-        );
-      }
+    const cover = () => {
+      setKeyCovered(true);
+      setShowPlainSecret(false);
     };
-    window.addEventListener('blur', onBlur);
+    const onVisibilityChange = () => {
+      if (document.hidden) cover();
+    };
+    window.addEventListener('blur', cover);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const interval = window.setInterval(() => {
       if (!apiRequestContextIsCurrent(captureRef.current)) {
-        wipePending('Your session changed. Please reopen to rotate your authenticator.');
+        wipePending('Your session changed. Please reopen to replace your authenticator.');
       }
     }, 1000);
-    const timeout = window.setTimeout(() => {
-      wipePending('Pending setup key expired after 60 seconds. Restart rotation to continue.');
-    }, ROTATE_SECRET_DURATION_SECONDS * 1000);
+    const lifetime = window.setTimeout(() => {
+      wipePending('This setup key expired. Start again to continue.');
+    }, ROTATION_LIFETIME_MS);
     return () => {
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('blur', cover);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(interval);
-      window.clearTimeout(timeout);
+      window.clearTimeout(lifetime);
     };
   }, [pending, wipePending]);
+
+  useEffect(() => {
+    if (!pending || keyCovered) return;
+    const timeout = window.setTimeout(() => {
+      setKeyCovered(true);
+      setShowPlainSecret(false);
+    }, KEY_VISIBLE_MS);
+    return () => window.clearTimeout(timeout);
+  }, [pending, keyCovered]);
 
   useEffect(() => {
     return () => {
@@ -138,11 +164,44 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   const webauthnFactor = useStepUpFactor({
     enabled: hasWebauthn && step === 'verify',
     purpose: 'mfa_settings.totp_rotate',
-    passwordLeg: 'always',
+    passwordLeg: 'always', // pragma: allowlist secret
     readFailure: 'block',
     allowBackup: false,
     allowedMethods: ['webauthn'],
   });
+
+  /** Moves to the enroll step, or reports a payload it cannot use. */
+  const acceptPending = (data: Record<string, unknown>): boolean => {
+    if (
+      typeof data.rotation_id !== 'string' ||
+      typeof data.secret !== 'string' || // pragma: allowlist secret
+      typeof data.otpauth_url !== 'string'
+    ) {
+      setError('Server returned an incomplete authenticator rotation payload.');
+      return false;
+    }
+    const name = typeof data.authenticator_name === 'string' ? data.authenticator_name.trim() : '';
+    setPassword('');
+    setVerifyCode('');
+    setChallengeId('');
+    setCodeSentNotice(null);
+    setKeyCovered(false);
+    setPending({
+      rotationId: data.rotation_id,
+      secret: data.secret,
+      qrCodeUrl: data.otpauth_url,
+    });
+    setAuthenticatorName(name || currentName || DEFAULT_NAME);
+    setStep('enroll');
+    return true;
+  };
+
+  const selectMethod = (method: SoleRotateMethod) => {
+    setSoleMethod(method);
+    setVerifyCode('');
+    setChallengeId('');
+    setCodeSentNotice(null);
+  };
 
   const handleBeginWithWebAuthn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,31 +231,9 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
         }
         const mapped = await mapMfaStepUpResponse(res);
         if (mapped.kind === 'accepted') {
-          const data = (mapped.data ?? {}) as Record<string, unknown>;
-          if (
-            typeof data.rotation_id !== 'string' ||
-            typeof data.secret !== 'string' ||
-            typeof data.otpauth_url !== 'string'
-          ) {
-            setError('Server returned an incomplete authenticator rotation payload.');
+          if (!acceptPending((mapped.data ?? {}) as Record<string, unknown>)) {
             return { kind: 'answered' };
           }
-          setPassword('');
-          setPending({
-            rotationId: data.rotation_id,
-            secret: data.secret,
-            qrCodeUrl: data.otpauth_url,
-            authenticatorName:
-              typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-                ? data.authenticator_name
-                : currentName || 'Authenticator App',
-          });
-          setAuthenticatorName(
-            typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-              ? data.authenticator_name
-              : currentName || 'Authenticator App'
-          );
-          setStep('enroll');
           return { kind: 'success' };
         }
         if (
@@ -220,7 +257,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   };
 
   const handleSendRecoveryCode = async () => {
-    if (soleMethod === 'totp') return;
+    if (soleMethod !== 'email' && soleMethod !== 'phone') return;
     if (!apiRequestContextIsCurrent(captureRef.current)) {
       setError('Your session changed. Close this dialog and try again.');
       return;
@@ -244,6 +281,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
         setError(typeof data.error === 'string' ? data.error : 'Could not send verification code.');
         return;
       }
+      setChallengeId(typeof data.challenge_id === 'string' ? data.challenge_id : '');
       setCodeSentNotice(
         soleMethod === 'email'
           ? 'A verification code was sent to your email address.'
@@ -258,13 +296,21 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
 
   const handleBeginSoleFactor = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanCode = verifyCode.replace(/[ -]/g, '');
+    const cleanCode = verifyCode.replace(/[ -]/g, '').toUpperCase();
     if (!password) {
       setError('Enter your account password.');
       return;
     }
-    if (!/^\d{6}$/.test(cleanCode)) {
+    if (soleMethod === 'backup_code') {
+      if (cleanCode.length !== BACKUP_CODE_LENGTH) {
+        setError('Enter one of your 8-character backup codes.');
+        return;
+      }
+    } else if (!/^\d{6}$/.test(cleanCode)) {
       setError('Enter the 6-digit verification code.');
+      return;
+    } else if (soleMethod !== 'totp' && !challengeId) {
+      setError('Send a verification code first.');
       return;
     }
     if (!apiRequestContextIsCurrent(captureRef.current)) {
@@ -283,6 +329,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
             password,
             method: soleMethod,
             code: cleanCode,
+            ...(challengeId && { challenge_id: challengeId }),
           }),
         },
         captureRef.current
@@ -292,31 +339,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
         setError(typeof data.error === 'string' ? data.error : 'Could not start rotation.');
         return;
       }
-      if (
-        typeof data.rotation_id !== 'string' ||
-        typeof data.secret !== 'string' ||
-        typeof data.otpauth_url !== 'string'
-      ) {
-        setError('Server returned an incomplete authenticator rotation payload.');
-        return;
-      }
-      setPassword('');
-      setVerifyCode('');
-      setPending({
-        rotationId: data.rotation_id,
-        secret: data.secret,
-        qrCodeUrl: data.otpauth_url,
-        authenticatorName:
-          typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-            ? data.authenticator_name
-            : currentName || 'Authenticator App',
-      });
-      setAuthenticatorName(
-        typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-          ? data.authenticator_name
-          : currentName || 'Authenticator App'
-      );
-      setStep('enroll');
+      acceptPending(data as Record<string, unknown>);
     } catch (err) {
       if (!isAbortError(err)) setError('Network error. Please try again.');
     } finally {
@@ -347,7 +370,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
           body: JSON.stringify({
             rotation_id: pending?.rotationId,
             code: cleanCode,
-            authenticator_name: authenticatorName.trim() || 'Authenticator App',
+            authenticator_name: authenticatorName.trim() || DEFAULT_NAME,
           }),
         },
         captureRef.current
@@ -381,6 +404,13 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
       setError('Could not copy setup key to clipboard.');
     }
   };
+
+  const soleMethods: SoleRotateMethod[] = [
+    'totp',
+    ...(emailEnabled ? (['email'] as const) : []),
+    ...(phoneEnabled ? (['phone'] as const) : []),
+    ...(backupCodesRemaining === 0 ? [] : (['backup_code'] as const)),
+  ];
 
   return (
     <Modal isOpen={true} onClose={handleClose} title="Rotate Authenticator Token">
@@ -434,56 +464,31 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
               Your current authenticator stays active until the new one is verified, and your backup
               codes are preserved.
             </p>
-            {(emailEnabled || phoneEnabled) && (
+            {soleMethods.length > 1 && (
               <div
                 className="mfa-rotate-method-picker"
                 role="radiogroup"
                 aria-label="Verification method"
               >
-                <label className="mfa-radio-pill">
-                  <input
-                    type="radio"
-                    name="rotate-method"
-                    checked={soleMethod === 'totp'}
-                    onChange={() => {
-                      setSoleMethod('totp');
-                      setVerifyCode('');
-                      setCodeSentNotice(null);
-                    }}
-                  />
-                  <span>Current Authenticator App</span>
-                </label>
-                {emailEnabled && (
-                  <label className="mfa-radio-pill">
+                {soleMethods.map((method) => (
+                  <label key={method} className="mfa-radio-pill">
                     <input
                       type="radio"
                       name="rotate-method"
-                      checked={soleMethod === 'email'}
-                      onChange={() => {
-                        setSoleMethod('email');
-                        setVerifyCode('');
-                        setCodeSentNotice(null);
-                      }}
+                      checked={soleMethod === method}
+                      disabled={submitting || sendingCode}
+                      onChange={() => selectMethod(method)}
                     />
-                    <span>Email recovery code</span>
+                    <span>{SOLE_METHOD_LABELS[method]}</span>
                   </label>
-                )}
-                {phoneEnabled && (
-                  <label className="mfa-radio-pill">
-                    <input
-                      type="radio"
-                      name="rotate-method"
-                      checked={soleMethod === 'phone'}
-                      onChange={() => {
-                        setSoleMethod('phone');
-                        setVerifyCode('');
-                        setCodeSentNotice(null);
-                      }}
-                    />
-                    <span>Phone recovery code</span>
-                  </label>
-                )}
+                ))}
               </div>
+            )}
+            {soleMethod === 'backup_code' && (
+              <p className="mfa-modal-hint">
+                Use this if you lost your authenticator app. It uses up the backup code, even if you
+                do not finish.
+              </p>
             )}
             {codeSentNotice && (
               <div className="mfa-info-banner" role="status">
@@ -503,7 +508,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
                 required
               />
             </div>
-            {soleMethod !== 'totp' && (
+            {(soleMethod === 'email' || soleMethod === 'phone') && (
               <div className="form-group">
                 <button
                   type="button"
@@ -515,19 +520,34 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
                 </button>
               </div>
             )}
-            <div className="form-group">
-              <label htmlFor="totp-rotate-verify-code">
-                {soleMethod === 'totp'
-                  ? 'Current 6-digit authenticator code (backup codes not accepted)'
-                  : `6-digit ${soleMethod} recovery code`}
-              </label>
-              <TOTPInput
-                onSubmit={(c) => setVerifyCode(c)}
-                onCodeChange={setVerifyCode}
-                disabled={submitting}
-                autoFocus={false}
-              />
-            </div>
+            {soleMethod === 'backup_code' ? (
+              <div className="form-group">
+                <label htmlFor="totp-rotate-backup-code">Backup code</label>
+                <input
+                  id="totp-rotate-backup-code"
+                  type="text"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={submitting}
+                />
+              </div>
+            ) : (
+              <div className="form-group" key={soleMethod}>
+                <label htmlFor="totp-rotate-verify-code">
+                  {soleMethod === 'totp'
+                    ? 'Current 6-digit authenticator code'
+                    : `6-digit ${soleMethod} recovery code`}
+                </label>
+                <TOTPInput
+                  onSubmit={(c) => setVerifyCode(c)}
+                  onCodeChange={setVerifyCode}
+                  disabled={submitting}
+                  autoFocus={false}
+                />
+              </div>
+            )}
             <div className="mfa-modal-actions">
               <button
                 type="button"
@@ -550,28 +570,43 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
               Scan the new QR code or enter the setup key in your authenticator app. Your old
               authenticator stays active until you confirm a code below.
             </p>
-            <div className="mfa-qr-container">
-              <QRCodeCanvas value={pending.qrCodeUrl} ariaLabel="New authenticator QR code" />
-            </div>
-            <div className="mfa-secret-row">
-              <code className="mfa-secret-code" data-testid="totp-rotate-secret">
-                {showPlainSecret ? pending.secret : maskSecret(pending.secret)}
-              </code>
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={() => setShowPlainSecret((v) => !v)}
-              >
-                {showPlainSecret ? 'Hide' : 'Show'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={() => void handleCopy()}
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-            </div>
+            {keyCovered ? (
+              <div className="form-group">
+                <p className="mfa-modal-hint">The setup key is hidden for your security.</p>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setKeyCovered(false)}
+                >
+                  Show setup key
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="mfa-qr-container">
+                  <QRCodeCanvas value={pending.qrCodeUrl} ariaLabel="New authenticator QR code" />
+                </div>
+                <div className="mfa-secret-row">
+                  <code className="mfa-secret-code" data-testid="totp-rotate-secret">
+                    {showPlainSecret ? pending.secret : maskSecret(pending.secret)}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => setShowPlainSecret((v) => !v)}
+                  >
+                    {showPlainSecret ? 'Hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => void handleCopy()}
+                  >
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </>
+            )}
             <div className="form-group">
               <label htmlFor="totp-rotate-name">Authenticator name</label>
               <input

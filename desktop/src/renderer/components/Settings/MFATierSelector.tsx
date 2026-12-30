@@ -1124,7 +1124,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 {isSoleRealFactor && hasTotp && !hasWebauthn && (
                   <p id="mfa-sole-factor-hint" className="mfa-action-hint">
                     A minimum of one authenticator app, passkey, or security key is required on your
-                    account for security purposes. Add another method before revoking this one.
+                    account for security purposes. Add another method before revoking this one, or
+                    use Rotate to switch to a new app.
                   </p>
                 )}
               </div>
@@ -1614,6 +1615,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
             hasWebauthn={hasWebauthn}
             emailEnabled={hasEmail}
             phoneEnabled={phoneEnrolled === true}
+            backupCodesRemaining={backupCodesRemaining}
             onComplete={() => {
               setShowRotateModal(false);
               onRefreshMFAStatus?.();
