@@ -56,6 +56,7 @@ import {
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { parseContinuationPair, type ContinuationPair } from '../../utils/crypto/continuationPair';
+import { adoptContinuationPair } from '../../utils/auth/adoptContinuation';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import {
   captureApiRequestContext,
@@ -506,17 +507,17 @@ async function adoptContinuationOrFailClosed(
   // is failing closed on the next line either way.
   lifecycle.watchedAccessToken = pair.accessToken;
   lifecycle.watchedSessionId = pair.sessionId;
-  const adoptedGeneration = useAuthStore
-    .getState()
-    .beginAuthLifecycleIfCurrent(expectedGeneration, pair.accessToken, pair.sessionId);
-  if (adoptedGeneration === null) {
-    // A DECLINED CAS is itself proof that a successor lifecycle became current —
-    // that is the only reason it can decline. So do NOT route this through
-    // `failClosedToReauth`: its `isCurrent()` check is blind to a generation-only
-    // supersession (it inspects the lifecycle, abort flag and user id, none of
-    // which moved), so it would call `nuclearReset()` and destroy the SUCCESSOR's
-    // credentials, its E2EE custody, and — via the owner-blind `clearTokens()` —
-    // its freshly persisted disk token. CWE-672.
+  const adoption = await adoptContinuationPair(pair, {
+    expectedGeneration,
+    selection,
+    userId: lifecycle.userId,
+  });
+  if (adoption.status === 'superseded') {
+    // Do NOT route this through `failClosedToReauth`: its `isCurrent()` check is
+    // blind to a generation-only supersession (it inspects the lifecycle, abort
+    // flag and user id, none of which moved), so it would call `nuclearReset()`
+    // and destroy the SUCCESSOR's credentials, its E2EE custody, and — via the
+    // owner-blind `clearTokens()` — its freshly persisted disk token. CWE-672.
     //
     // Deliberately NOT fixed by adding a generation clause to `isCurrent()`: that
     // is stricter at every `assertPasswordChangeCurrent` site, including inside
@@ -526,56 +527,10 @@ async function adoptContinuationOrFailClosed(
     // signal here; `isCurrent()` never needs to infer it.
     return { failClosed: { success: false, error: REAUTH_REQUIRED_NOTICE }, owner: null };
   }
-
-  // Republish to the main process so the adopted session survives a restart.
-  //
-  // Two SEPARATE conditions, deliberately not collapsed into
-  // `!electron?.storeRefreshToken` — Login.tsx draws the same distinction:
-  //   * no bridge at all (web/dev shell) -> nothing to persist, and there was no
-  //     persistence before #2415 either, so continuing is correct;
-  //   * bridge present but the method missing -> a preload regression. Silently
-  //     continuing would leave the OLD, now-revoked token on the keychain and
-  //     skip the E2EE re-persist, losing restart survival with no signal.
-  const electron = globalThis.electron;
-  if (!electron) return { failClosed: null, owner: null };
-  if (!electron.storeRefreshToken) {
+  if (adoption.status === 'failed') {
     return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
   }
-  // A self-hosted origin switch inside the change window would write this
-  // server's credentials into the successor origin's per-origin profile. Login
-  // fences every continuation the same way.
-  if (!runtimeServerSelectionIsCurrent(selection)) {
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  // `ipcRenderer.invoke` REJECTS when the main handler throws or the bridge is
-  // torn down mid-call. Unguarded, that rejection unwinds past the fail-closed
-  // check below into changePassword's catch, which reports a generic failure for
-  // a change that COMMITTED -- leaving the adopted session installed, the E2EE
-  // reinit unrun, and the `finally` restarting sync watchers under the OLD
-  // preferences key against already-rotated rows (the CWE-212 data-loss class
-  // #2422 fenced off). Mirror Login's abortForCredentialPersistenceFailure.
-  let owner: Awaited<ReturnType<NonNullable<typeof electron.storeRefreshToken>>>;
-  try {
-    owner = await electron.storeRefreshToken({
-      refreshToken: pair.refreshToken,
-      accessToken: pair.accessToken,
-      // The client's OWN consent, never the server's forced `remember_me`:
-      // persisted-token lifetime is a user decision and must not be silently
-      // upgraded by a security operation (spec 2.6 SE-2).
-      rememberMe: useAuthStore.getState().rememberMe,
-      apiBase: selection.apiBase,
-      // #86 T9: main derives this connection's preference account key from it.
-      serverUserId: lifecycle.userId,
-    });
-  } catch {
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  if (typeof owner !== 'number') {
-    // Main rejected the publish; restart-survival is gone and the keychain owner
-    // is unknown, so do not attempt the re-persist under a bad owner.
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  return { failClosed: null, owner };
+  return { failClosed: null, owner: adoption.owner };
 }
 
 /**

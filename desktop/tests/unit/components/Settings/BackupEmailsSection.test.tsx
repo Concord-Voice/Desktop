@@ -8,13 +8,19 @@ import { useUserStore } from '@/renderer/stores/auth/userStore';
 
 const mockApiFetch = vi.hoisted(() => vi.fn());
 const mockSubmitMfaStepUp = vi.hoisted(() => vi.fn());
+const mockKeepSession = vi.hoisted(() => vi.fn());
 
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: mockApiFetch,
+  ensureMachineId: vi.fn().mockRejectedValue(new Error('IPC torn down')),
+}));
+
+vi.mock('@/renderer/utils/auth/adoptContinuation', () => ({
+  keepSessionAfterEmailChange: mockKeepSession,
 }));
 
 vi.mock('@/renderer/services/system/requestContext', () => ({
-  captureApiRequestContext: () => ({ id: 1 }),
+  captureApiRequestContext: () => ({ id: 1, serverSelection: { apiBase: 'https://a.test' } }),
   apiRequestContextIsCurrent: () => true,
 }));
 
@@ -267,12 +273,108 @@ describe('BackupEmailsSection', () => {
     expect(await screen.findByText(/Failed to confirm primary email change/i)).toBeInTheDocument();
 
     mockApiFetch
-      .mockResolvedValueOnce(jsonRes({ message: 'Primary email updated' }, 200))
+      .mockResolvedValueOnce(
+        jsonRes({
+          message: 'Primary email updated',
+          access_token: 'new-at',
+          refresh_token: 'new-rt',
+          session_id: 'new-sid',
+        })
+      )
       .mockResolvedValueOnce(
         jsonRes({ user: { id: 'u1', email: 'new@example.test', username: 'alice' } }, 200)
       );
+    // The new tokens must be stored before the profile refetch goes out.
+    const callsBeforeConfirm = mockApiFetch.mock.calls.length;
+    let callsWhenStored = -1;
+    mockKeepSession.mockImplementationOnce(async () => {
+      callsWhenStored = mockApiFetch.mock.calls.length;
+      return true;
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Primary Email' }));
     expect(await screen.findByText(/Primary email updated\./i)).toBeInTheDocument();
+    expect(mockKeepSession).toHaveBeenCalledWith(
+      { accessToken: 'new-at', refreshToken: 'new-rt', sessionId: 'new-sid' },
+      expect.objectContaining({ id: 1 }),
+      'u1'
+    );
+    expect(callsWhenStored).toBe(callsBeforeConfirm + 1);
+    expect(mockApiFetch.mock.calls.length).toBeGreaterThan(callsWhenStored);
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  async function openConfirmStep(onChanged?: () => void) {
+    mockApiFetch
+      .mockResolvedValueOnce(jsonRes({ backup_emails: [] }))
+      .mockResolvedValueOnce(jsonRes({ email_target_id: '' }));
+    render(<BackupEmailsSection onChanged={onChanged} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Change Primary Email' }));
+    fireEvent.change(screen.getByLabelText(/New primary email/i), {
+      target: { value: 'new@example.test' },
+    });
+    fireEvent.change(screen.getByLabelText('Step-up password'), {
+      target: { value: 'secret123' },
+    });
+    mockSubmitMfaStepUp.mockResolvedValueOnce({ kind: 'accepted', data: { change_id: 'chg-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+    fireEvent.change(await screen.findByLabelText(/6-digit verification code/i), {
+      target: { value: '654321' },
+    });
+    mockApiFetch.mockReset();
+    mockKeepSession.mockReset();
+  }
+
+  it('makes no further request when the session could not be kept', async () => {
+    const onChanged = vi.fn();
+    await openConfirmStep(onChanged);
+    mockApiFetch.mockResolvedValueOnce(jsonRes({ message: 'Primary email updated' }));
+    mockKeepSession.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Primary Email' }));
+    await waitFor(() =>
+      expect(mockKeepSession).toHaveBeenCalledWith(null, expect.anything(), 'u1')
+    );
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('loads the profile first when sign-up reaches the confirm step without one', async () => {
+    await openConfirmStep();
+    useUserStore.setState({ user: null });
+    mockApiFetch
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u2', email: 'a@b.test', username: 'bob' } }))
+      .mockResolvedValueOnce(jsonRes({ message: 'Primary email updated' }));
+    mockKeepSession.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Primary Email' }));
+    await waitFor(() =>
+      expect(mockKeepSession).toHaveBeenCalledWith(null, expect.anything(), 'u2')
+    );
+    expect(mockApiFetch.mock.calls.map(([path]) => path)).toEqual([
+      '/api/v1/users/me',
+      '/api/v1/users/me/email/confirm',
+    ]);
+  });
+
+  it('shows an error and changes nothing when the profile cannot be loaded', async () => {
+    await openConfirmStep();
+    useUserStore.setState({ user: null });
+    mockApiFetch.mockResolvedValueOnce(jsonRes({ error: 'down' }, 500));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Primary Email' }));
+    expect(await screen.findByText(/Failed to confirm primary email change/i)).toBeInTheDocument();
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends one confirm request for a double click', async () => {
+    await openConfirmStep();
+    let respond: (res: Response) => void = () => {};
+    mockApiFetch.mockReturnValueOnce(new Promise<Response>((resolve) => (respond = resolve)));
+    const confirm = screen.getByRole('button', { name: 'Confirm Primary Email' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(1));
+    respond(jsonRes({ error: 'Invalid code' }, 400));
+    expect(await screen.findByText(/Invalid code/i)).toBeInTheDocument();
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+    expect(confirm).toBeEnabled();
   });
 });

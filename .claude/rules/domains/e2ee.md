@@ -26,6 +26,7 @@ paths:
   # Continuation-pair validation and Shamir reconstruction handle credential and
   # recovery key material; exact scopes keep this governance path-specific.
   - "desktop/src/renderer/utils/crypto/continuationPair.ts"
+  - "desktop/src/renderer/utils/auth/adoptContinuation.ts"
   - "desktop/src/renderer/utils/crypto/shamir.ts"
   - "desktop/src/renderer/App.tsx"
   - "desktop/src/renderer/hooks/voice/useConnectionRecovery.ts"
