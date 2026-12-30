@@ -30,7 +30,7 @@ describe('VoiceDisconnectAvatar', () => {
   });
 
   it.each([
-    [16, '10'],
+    [16, '9'],
     [18, '12'],
     [24, '14'],
     [36, '18'],

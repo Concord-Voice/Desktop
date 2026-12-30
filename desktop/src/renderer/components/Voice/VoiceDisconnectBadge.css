@@ -109,8 +109,9 @@
   pointer-events: none;
 }
 
-/* Two classes, so a surface's own `.x span` colour cannot repaint the icon. Below
-   78% the icon drops under 3:1 on a photo in the light high-contrast themes. */
+/* Two classes, so a surface's own `.x span` colour cannot repaint the icon. 78%
+   keeps the icon above 3:1 on any photo; light high contrast is the tightest and
+   fails at about 75%. */
 .voice-disconnect-avatar--disconnected .voice-disconnect-avatar__overlay {
   background: color-mix(in srgb, var(--bg-primary) 78%, transparent);
   color: var(--text-warning-strong);

@@ -25,7 +25,7 @@ export interface VoiceDisconnectAvatarProps {
 }
 
 const ICON_SIZES: Record<VoiceDisconnectAvatarSize, number> = {
-  16: 10,
+  16: 9,
   18: 12,
   24: 14,
   36: 18,

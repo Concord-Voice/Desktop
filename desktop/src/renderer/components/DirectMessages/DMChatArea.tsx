@@ -183,7 +183,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
           <button
             key={p.userId}
             type="button"
-            className={`dm-call-roster-bar__chip${p.isDisconnected ? ' dm-call-roster-bar__chip--disconnected' : ''}`}
+            className="dm-call-roster-bar__chip"
             title={
               p.isDisconnected
                 ? `${p.displayName} — Disconnected — waiting to reconnect…`

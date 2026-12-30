@@ -456,7 +456,7 @@ const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> 
         <button
           key={p.userId}
           type="button"
-          className={`conversation-call-participant${p.isDisconnected ? ' conversation-call-participant--disconnected' : ''}`}
+          className="conversation-call-participant"
           title={tooltip}
           onClick={(event) => onParticipantClick(event, p)}
         >

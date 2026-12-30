@@ -111,7 +111,12 @@ export const PopoutParticipantCard: React.FC<PopoutParticipantCardProps> = ({
         </div>
       )}
       <div className="popout-card__meta">
-        <span className="popout__chip" title={displayName}>
+        <span
+          className="popout__chip"
+          title={
+            disconnected ? `${displayName} — Disconnected — waiting to reconnect…` : displayName
+          }
+        >
           {speaking && <AudioLines size={12} aria-hidden="true" />}
           <VoiceDisconnectName
             displayName={displayName}
