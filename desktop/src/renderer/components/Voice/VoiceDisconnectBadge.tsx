@@ -24,21 +24,14 @@ export interface VoiceDisconnectAvatarProps {
   title?: string;
 }
 
-const SMALL_ICON_SIZES: Record<16 | 18 | 24, number> = {
-  16: 9,
-  18: 10,
-  24: 12,
+const ICON_SIZES: Record<VoiceDisconnectAvatarSize, number> = {
+  16: 10,
+  18: 12,
+  24: 14,
+  36: 18,
+  44: 22,
+  56: 24,
 };
-
-const LARGE_ICON_SIZES: Record<36 | 44 | 56, number> = {
-  36: 11,
-  44: 12,
-  56: 14,
-};
-
-function isLargeAvatarSize(size: VoiceDisconnectAvatarSize): size is 36 | 44 | 56 {
-  return size >= 36;
-}
 
 function resolveAvatarInitialStyle(
   userColors?: VoiceDisconnectAvatarColors | null
@@ -54,6 +47,7 @@ function resolveAvatarInitialStyle(
   };
 }
 
+/** The avatar carries the only disconnect icon a person gets, on every surface. */
 export const VoiceDisconnectAvatar: React.FC<VoiceDisconnectAvatarProps> = ({
   size,
   avatarUrl,
@@ -66,13 +60,11 @@ export const VoiceDisconnectAvatar: React.FC<VoiceDisconnectAvatarProps> = ({
   alt = '',
   title,
 }) => {
-  const isLarge = isLargeAvatarSize(size);
   const resolvedMedia = resolveMediaUrl(avatarUrl ?? undefined);
   const initial = [...displayName][0]?.toUpperCase() ?? '';
   const rootClasses = [
     'voice-disconnect-avatar',
     `voice-disconnect-avatar--${size}`,
-    isLarge ? 'voice-disconnect-avatar--large' : 'voice-disconnect-avatar--small',
     disconnected ? 'voice-disconnect-avatar--disconnected' : '',
     className ?? '',
   ]
@@ -94,64 +86,39 @@ export const VoiceDisconnectAvatar: React.FC<VoiceDisconnectAvatarProps> = ({
         <AuthenticatedMediaImage source={avatarUrl ?? undefined} alt={alt} className={imgClasses} />
       ) : (
         <span className={initialClasses} style={resolveAvatarInitialStyle(userColors)}>
-          {initial}
+          {disconnected ? null : initial}
         </span>
       )}
       {disconnected && (
         <span className="voice-disconnect-avatar__overlay" aria-hidden="true">
-          {isLarge ? (
-            <span className="voice-disconnect-avatar__disc">
-              <WifiOff size={LARGE_ICON_SIZES[size]} strokeWidth={2.25} aria-hidden="true" />
-            </span>
-          ) : (
-            <WifiOff size={SMALL_ICON_SIZES[size]} strokeWidth={2.25} aria-hidden="true" />
-          )}
+          <WifiOff size={ICON_SIZES[size]} strokeWidth={2.25} aria-hidden="true" />
         </span>
       )}
     </span>
   );
 };
 
-export interface VoiceDisconnectNameChipProps {
+export interface VoiceDisconnectNameProps {
   displayName: string;
   disconnected?: boolean;
   isLocal?: boolean;
-  compact?: boolean;
   className?: string;
 }
 
-export const VoiceDisconnectNameChip: React.FC<VoiceDisconnectNameChipProps> = ({
+/** A plain name. Only screen readers hear the state here; the avatar shows it. */
+export const VoiceDisconnectName: React.FC<VoiceDisconnectNameProps> = ({
   displayName,
   disconnected = false,
   isLocal = false,
-  compact = false,
   className,
-}) => {
-  const label = isLocal ? `${displayName} (You)` : displayName;
-
-  if (!disconnected) {
-    const plainClasses = ['voice-disconnect-name-plain', className ?? ''].filter(Boolean).join(' ');
-    return <span className={plainClasses}>{label}</span>;
-  }
-
-  const chipClasses = [
-    'voice-disconnect-name-chip',
-    compact ? 'voice-disconnect-name-chip--compact' : '',
-    className ?? '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  return (
-    <span className={chipClasses}>
-      <WifiOff
-        size={compact ? 10 : 11}
-        strokeWidth={2.25}
-        className="voice-disconnect-name-chip__icon"
-        aria-hidden="true"
-      />
-      <span className="voice-disconnect-name-chip__text">{label}</span>{' '}
-      <span className="sr-only"> (disconnected)</span>
-    </span>
-  );
-};
+}) => (
+  <span className={['voice-disconnect-name', className ?? ''].filter(Boolean).join(' ')}>
+    {isLocal ? `${displayName} (You)` : displayName}
+    {disconnected && (
+      <>
+        {' '}
+        <span className="sr-only">(disconnected)</span>
+      </>
+    )}
+  </span>
+);

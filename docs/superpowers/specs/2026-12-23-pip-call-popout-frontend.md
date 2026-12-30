@@ -256,7 +256,7 @@ One line above the controls. The highest matching row wins. When no row matches,
 | Component | Loading | Empty | Error | Disabled / locked | Reduced motion |
 |---|---|---|---|---|---|
 | Call stage | avatars, or "Loading {name}'s screen" | alone: your own card, no extra text | none; the status line reports it | reconnecting: avatars replace all video | swaps are already instant |
-| Participant card | avatar until the first frame | n/a | avatar if `srcObject` fails to play | disconnected: the existing `WifiOff` avatar and chip | speaking border appears with no fade |
+| Participant card | avatar until the first frame | n/a | avatar if `srcObject` fails to play | disconnected: the existing `WifiOff` avatar | speaking border appears with no fade |
 | `PopoutScreen` | "Loading…" overlay | "Waiting for…" (stream only) | stays on "Loading…"; no timeout in v1 | "Screen share paused" | no motion |
 | Status line | n/a | zero height, still mounted | row 1 | n/a | no motion |
 | Controls | pending state | Stop is not rendered | handler logs, status line shows `videoSlotError` | locked state | no colour transition |

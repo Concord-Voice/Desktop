@@ -1,7 +1,7 @@
 import { render, screen } from '../../../test-utils';
 import {
   VoiceDisconnectAvatar,
-  VoiceDisconnectNameChip,
+  VoiceDisconnectName,
 } from '@/renderer/components/Voice/VoiceDisconnectBadge';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
@@ -22,7 +22,7 @@ describe('VoiceDisconnectAvatar', () => {
 
     const root = container.querySelector('.voice-disconnect-avatar');
     expect(root).toBeInTheDocument();
-    expect(root).toHaveClass('voice-disconnect-avatar--18', 'voice-disconnect-avatar--small');
+    expect(root).toHaveClass('voice-disconnect-avatar--18');
     expect(root).not.toHaveClass('voice-disconnect-avatar--disconnected');
     expect(container.querySelector('.voice-disconnect-avatar__img')).toBeInTheDocument();
     expect(container.querySelector('.voice-disconnect-avatar__overlay')).not.toBeInTheDocument();
@@ -30,11 +30,14 @@ describe('VoiceDisconnectAvatar', () => {
   });
 
   it.each([
-    [16, '9'],
-    [18, '10'],
-    [24, '12'],
+    [16, '10'],
+    [18, '12'],
+    [24, '14'],
+    [36, '18'],
+    [44, '22'],
+    [56, '24'],
   ] as const)(
-    'renders small (%ipx) disconnected overlay with centered WifiOff (%spx) and no opaque disc',
+    'renders one centred WifiOff over the %ipx avatar when disconnected (%spx)',
     (size, expectedIconSize) => {
       const { container } = render(
         <VoiceDisconnectAvatar
@@ -45,51 +48,16 @@ describe('VoiceDisconnectAvatar', () => {
         />
       );
 
-      const root = container.querySelector('.voice-disconnect-avatar');
-      expect(root).toHaveClass(
+      expect(container.querySelector('.voice-disconnect-avatar')).toHaveClass(
         `voice-disconnect-avatar--${size}`,
-        'voice-disconnect-avatar--small',
         'voice-disconnect-avatar--disconnected'
       );
-      expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
-      expect(container.querySelector('.voice-disconnect-avatar__disc')).not.toBeInTheDocument();
-      const icon = container.querySelector('.lucide-wifi-off');
-      expect(icon).toBeInTheDocument();
-      expect(icon).toHaveAttribute('aria-hidden', 'true');
-      expect(icon).toHaveAttribute('width', expectedIconSize);
-      expect(icon).toHaveAttribute('height', expectedIconSize);
-    }
-  );
-
-  it.each([
-    [36, '11'],
-    [44, '12'],
-    [56, '14'],
-  ] as const)(
-    'renders medium/large (%ipx) disconnected overlay with opaque disc housing WifiOff (%spx)',
-    (size, expectedIconSize) => {
-      const { container } = render(
-        <VoiceDisconnectAvatar
-          size={size}
-          avatarUrl="/api/v1/media/avatars/u1.png"
-          displayName="Alice"
-          disconnected
-        />
-      );
-
-      const root = container.querySelector('.voice-disconnect-avatar');
-      expect(root).toHaveClass(
-        `voice-disconnect-avatar--${size}`,
-        'voice-disconnect-avatar--large',
-        'voice-disconnect-avatar--disconnected'
-      );
-      const disc = container.querySelector('.voice-disconnect-avatar__disc');
-      expect(disc).toBeInTheDocument();
-      const icon = disc?.querySelector('.lucide-wifi-off');
-      expect(icon).toBeInTheDocument();
-      expect(icon).toHaveAttribute('aria-hidden', 'true');
-      expect(icon).toHaveAttribute('width', expectedIconSize);
-      expect(icon).toHaveAttribute('height', expectedIconSize);
+      const icons = container.querySelectorAll('.voice-disconnect-avatar__overlay > svg');
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveClass('lucide-wifi-off');
+      expect(icons[0]).toHaveAttribute('aria-hidden', 'true');
+      expect(icons[0]).toHaveAttribute('width', expectedIconSize);
+      expect(icons[0]).toHaveAttribute('height', expectedIconSize);
     }
   );
 
@@ -100,7 +68,6 @@ describe('VoiceDisconnectAvatar', () => {
         avatarUrl={null}
         displayName="🎧Zara"
         userColors={{ background: 'var(--brand-fill)', color: 'var(--on-brand)' }}
-        disconnected
       />
     );
 
@@ -129,52 +96,40 @@ describe('VoiceDisconnectAvatar', () => {
     expect(updatedInitial?.style.background).toBe('var(--brand-fill)');
     expect(updatedInitial?.style.color).toBe('var(--on-brand)');
   });
+
+  it('drops the initial behind the icon but keeps the coloured circle when disconnected', () => {
+    const { container } = render(
+      <VoiceDisconnectAvatar
+        size={44}
+        displayName="Alice"
+        userColors={{ background: 'var(--brand-fill)', color: 'var(--on-brand)' }}
+        disconnected
+      />
+    );
+
+    const initial = container.querySelector<HTMLElement>('.voice-disconnect-avatar__initial');
+    expect(initial).toBeEmptyDOMElement();
+    expect(initial?.style.background).toBe('var(--brand-fill)');
+  });
 });
 
-describe('VoiceDisconnectNameChip', () => {
+describe('VoiceDisconnectName', () => {
   beforeEach(() => {
     resetAllStores();
   });
 
-  it('renders a plain truncated span when connected', () => {
-    const { container } = render(
-      <VoiceDisconnectNameChip displayName="Alice" disconnected={false} />
-    );
+  it('renders only the name when connected', () => {
+    const { container } = render(<VoiceDisconnectName displayName="Alice" className="extra" />);
 
-    expect(screen.getByText('Alice')).toBeInTheDocument();
-    expect(container.querySelector('.voice-disconnect-name-chip')).not.toBeInTheDocument();
-    expect(container.querySelector('.lucide-wifi-off')).not.toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-name.extra')?.textContent).toBe('Alice');
     expect(container.querySelector('.sr-only')).not.toBeInTheDocument();
   });
 
-  it('renders dashed warning chip, leading WifiOff, and sr-only label when disconnected', () => {
-    const { container } = render(
-      <VoiceDisconnectNameChip displayName="Alice" disconnected isLocal />
-    );
+  it('adds screen-reader text and no icon when disconnected', () => {
+    const { container } = render(<VoiceDisconnectName displayName="Alice" disconnected isLocal />);
 
-    const chip = container.querySelector('.voice-disconnect-name-chip');
-    expect(chip).toBeInTheDocument();
     expect(screen.getByText('Alice (You)')).toBeInTheDocument();
-
-    const icon = chip?.querySelector('.lucide-wifi-off');
-    expect(icon).toBeInTheDocument();
-    expect(icon).toHaveAttribute('aria-hidden', 'true');
-    expect(icon).toHaveAttribute('width', '11');
-
-    const srOnly = chip?.querySelector('.sr-only');
-    expect(srOnly).toBeInTheDocument();
-    expect(srOnly?.textContent).toBe(' (disconnected)');
-  });
-
-  it('uses 10px WifiOff and compact modifier when compact is true', () => {
-    const { container } = render(
-      <VoiceDisconnectNameChip displayName="Bob" disconnected compact />
-    );
-
-    const chip = container.querySelector('.voice-disconnect-name-chip--compact');
-    expect(chip).toBeInTheDocument();
-    const icon = chip?.querySelector('.lucide-wifi-off');
-    expect(icon).toHaveAttribute('width', '10');
-    expect(icon).toHaveAttribute('height', '10');
+    expect(container.querySelector('.sr-only')?.textContent).toBe('(disconnected)');
+    expect(container.querySelector('svg')).not.toBeInTheDocument();
   });
 });

@@ -53,7 +53,7 @@ describe('ChannelItem — voice participant interactivity (#487)', () => {
     render(
       <ChannelItem {...baseProps} onParticipantClick={vi.fn()} onParticipantContextMenu={vi.fn()} />
     );
-    const name = screen.getByText('Alice');
+    const name = screen.getByRole('button', { name: 'Alice' });
     expect(name.className).toContain('voice-participant-name--interactive');
   });
 
@@ -79,7 +79,7 @@ describe('ChannelItem — voice participant interactivity (#487)', () => {
     // activation, focusability, and button semantics for free (a11y rules
     // S6819/S6845/S6848) — no role/tabIndex/onKeyDown shim needed.
     render(<ChannelItem {...baseProps} onParticipantClick={vi.fn()} />);
-    const name = screen.getByText('Alice');
+    const name = screen.getByRole('button', { name: 'Alice' });
     expect(name.tagName).toBe('BUTTON');
     expect(name.getAttribute('type')).toBe('button');
   });
@@ -104,14 +104,16 @@ describe('ChannelItem — voice participant interactivity (#487)', () => {
 
   it('makes the participant name draggable when onParticipantDragStart is supplied', () => {
     render(<ChannelItem {...baseProps} onParticipantDragStart={vi.fn()} />);
-    expect(screen.getByText('Alice').getAttribute('draggable')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Alice' }).getAttribute('draggable')).toBe('true');
   });
 
   it('applies the dragging class to the participant currently being dragged', () => {
     render(
       <ChannelItem {...baseProps} onParticipantDragStart={vi.fn()} draggingParticipantUserId="u1" />
     );
-    expect(screen.getByText('Alice').className).toContain('voice-participant-name--dragging');
+    expect(screen.getByRole('button', { name: 'Alice' }).className).toContain(
+      'voice-participant-name--dragging'
+    );
   });
 
   it('applies the participant drop-target highlight class to the channel row', () => {

@@ -307,11 +307,6 @@
   outline-offset: 2px;
 }
 
-.voice-view__join-card--disconnected {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--text-warning-strong) 55%, transparent);
-}
-
 .voice-view__join-card-avatar {
   display: inline-flex;
   align-items: center;

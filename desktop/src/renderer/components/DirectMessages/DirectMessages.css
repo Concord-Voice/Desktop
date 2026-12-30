@@ -258,14 +258,6 @@
   font-weight: 600;
 }
 
-.conversation-in-call-badge--disconnected {
-  color: var(--text-warning-strong);
-}
-
-.conversation-in-call-badge.group.conversation-in-call-badge--disconnected {
-  color: var(--text-warning-strong);
-}
-
 .conversation-row-group {
   display: flex;
   flex-direction: column;
@@ -448,10 +440,6 @@
 .dm-call-roster-bar__icon {
   color: var(--text-secondary);
   flex-shrink: 0;
-}
-
-.dm-call-roster-bar__icon--disconnected {
-  color: var(--text-warning-strong);
 }
 
 .dm-call-roster-bar__chips {
@@ -1063,9 +1051,7 @@
 }
 
 .conversation-compact-call-badge--disconnected {
-  background: var(--bg-secondary);
   color: var(--text-warning-strong);
-  border: 1px dashed var(--text-warning-strong);
 }
 
 /* ─── Add Friend Modal ──────────────────────────────────────────────── */

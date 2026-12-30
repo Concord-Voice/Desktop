@@ -942,7 +942,7 @@ describe('ChannelList', () => {
 
     expect(container.querySelector('.voice-channel-participant--disconnected')).toBeInTheDocument();
     expect(container.querySelector('.voice-disconnect-avatar--disconnected')).toBeInTheDocument();
-    expect(container.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+    expect(container.querySelector('.voice-disconnect-name .sr-only')).toBeInTheDocument();
 
     // Now test live connected voiceParticipants branch with isSpeaking: true suppressed
     act(() => {
