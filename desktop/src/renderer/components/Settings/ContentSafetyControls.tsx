@@ -158,9 +158,7 @@ const ContentSafetyControls = () => {
   if (!privacyLoaded) {
     return (
       <>
-        <h3 className="settings-subsection-title" style={{ marginTop: 20 }}>
-          Content Safety
-        </h3>
+        <h3 className="settings-subsection-title">Content Safety</h3>
         {privacyError ? (
           <div role="alert" className="settings-row-hint">
             Could not load privacy settings.{' '}
@@ -177,9 +175,7 @@ const ContentSafetyControls = () => {
 
   return (
     <>
-      <h3 className="settings-subsection-title" style={{ marginTop: 20 }}>
-        Content Safety
-      </h3>
+      <h3 className="settings-subsection-title">Content Safety</h3>
 
       <EmbeddedLinksPolicyControls />
 

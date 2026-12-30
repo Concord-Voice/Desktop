@@ -82,7 +82,7 @@ const DisplaySection: React.FC = () => {
 
   return (
     <CollapsibleSection id="section-display" title="Display">
-      <div className="form-group">
+      <div className="settings-group form-group">
         <span className="form-label">UI Scale</span>
         <p className="settings-section-description">
           Adjust the size of the entire interface. Compounds with Font Size (Appearance ▸
@@ -161,30 +161,32 @@ const DisplaySection: React.FC = () => {
         />
       </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Reduce Animations</span>
-          <span className="settings-row-hint">
-            {appearance.reduceAnimations
-              ? 'Enabled. Motion and transitions are minimized throughout the interface for a snappier experience.'
-              : 'Disabled. Standard animations and transitions are used for a fluid interface.'}
-          </span>
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Reduce Animations</span>
+            <span className="settings-row-hint">
+              {appearance.reduceAnimations
+                ? 'Enabled. Motion and transitions are minimized throughout the interface for a snappier experience.'
+                : 'Disabled. Standard animations and transitions are used for a fluid interface.'}
+            </span>
+          </div>
+          <ToggleSwitch
+            checked={appearance.reduceAnimations}
+            onChange={(v) => setDraftAppearanceSetting('reduceAnimations', v)}
+          />
         </div>
-        <ToggleSwitch
-          checked={appearance.reduceAnimations}
-          onChange={(v) => setDraftAppearanceSetting('reduceAnimations', v)}
-        />
-      </div>
 
-      {/* Sits directly under Reduce Animations because 'auto' FOLLOWS it: the
+        {/* Sits directly under Reduce Animations because 'auto' FOLLOWS it: the
           two read as one decision, and separating them would hide the follow.
           Display now holds 7 controls — an 8th forces chunking or the deferred
           Media section (spec §5 residual 8). */}
-      <GifPlaybackControl
-        mode={appearance.gifPlayback}
-        reduceAnimations={appearance.reduceAnimations}
-        onChange={(v) => setDraftAppearanceSetting('gifPlayback', v)}
-      />
+        <GifPlaybackControl
+          mode={appearance.gifPlayback}
+          reduceAnimations={appearance.reduceAnimations}
+          onChange={(v) => setDraftAppearanceSetting('gifPlayback', v)}
+        />
+      </div>
 
       <div className="settings-row">
         <div className="settings-row-info">
@@ -325,83 +327,85 @@ const TTSSection: React.FC = () => {
         <ToggleSwitch checked={ttsEnabled} onChange={(v) => setDraftTtsSetting('ttsEnabled', v)} />
       </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Voice</span>
-          <span className="settings-row-hint">
-            {`Select which text-to-speech voice reads messages aloud. Currently using ${ttsVoice ? (voices.find((v) => v.voiceURI === ttsVoice)?.name ?? ttsVoice) : 'System Default'}.`}
-          </span>
-        </div>
-        <CustomSelect
-          className="settings-select"
-          options={[
-            { value: '', label: 'System Default' },
-            ...voices.map((v) => ({
-              value: v.voiceURI,
-              label: `${v.name} (${v.lang})`,
-            })),
-          ]}
-          value={ttsVoice ?? ''}
-          onChange={(v) => setDraftTtsSetting('ttsVoice', v || null)}
-        />
-      </div>
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Speed</span>
-          <span className="settings-row-hint">
-            Playback speed for text-to-speech. Left (0.5x) for slow speech. Right (2.0x) for
-            rapid-fire reading.
-          </span>
-        </div>
-        <div className="settings-slider-wrapper">
-          <span className="settings-slider-value">{ttsRate.toFixed(1)}x</span>
-          <input
-            type="range"
-            className="settings-slider"
-            min={0.5}
-            max={2}
-            step={0.1}
-            value={ttsRate}
-            onChange={(e) => setDraftTtsSetting('ttsRate', Number(e.target.value))}
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Voice</span>
+            <span className="settings-row-hint">
+              {`Select which text-to-speech voice reads messages aloud. Currently using ${ttsVoice ? (voices.find((v) => v.voiceURI === ttsVoice)?.name ?? ttsVoice) : 'System Default'}.`}
+            </span>
+          </div>
+          <CustomSelect
+            className="settings-select"
+            options={[
+              { value: '', label: 'System Default' },
+              ...voices.map((v) => ({
+                value: v.voiceURI,
+                label: `${v.name} (${v.lang})`,
+              })),
+            ]}
+            value={ttsVoice ?? ''}
+            onChange={(v) => setDraftTtsSetting('ttsVoice', v || null)}
           />
         </div>
-      </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Volume</span>
-          <span className="settings-row-hint">
-            Volume level for text-to-speech playback. Left is muted. Right is full volume.
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Speed</span>
+            <span className="settings-row-hint">
+              Playback speed for text-to-speech. Left (0.5x) for slow speech. Right (2.0x) for
+              rapid-fire reading.
+            </span>
+          </div>
+          <div className="settings-slider-wrapper">
+            <span className="settings-slider-value">{ttsRate.toFixed(1)}x</span>
+            <input
+              type="range"
+              className="settings-slider"
+              min={0.5}
+              max={2}
+              step={0.1}
+              value={ttsRate}
+              onChange={(e) => setDraftTtsSetting('ttsRate', Number(e.target.value))}
+            />
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Volume</span>
+            <span className="settings-row-hint">
+              Volume level for text-to-speech playback. Left is muted. Right is full volume.
+            </span>
+          </div>
+          <div className="settings-slider-wrapper">
+            <span className="settings-slider-value">{Math.round(ttsVolume * 100)}%</span>
+            <input
+              type="range"
+              className="settings-slider"
+              min={0}
+              max={1}
+              step={0.05}
+              value={ttsVolume}
+              onChange={(e) => setDraftTtsSetting('ttsVolume', Number(e.target.value))}
+            />
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <button
+            type="button"
+            className="settings-btn-secondary"
+            onClick={handlePreview}
+            disabled={previewDisabled}
+            aria-describedby="tts-preview-hint"
+          >
+            {previewState === 'speaking' ? 'Speaking...' : 'Preview'}
+          </button>
+          <span id="tts-preview-hint" className="settings-row-hint">
+            {previewHint}
           </span>
         </div>
-        <div className="settings-slider-wrapper">
-          <span className="settings-slider-value">{Math.round(ttsVolume * 100)}%</span>
-          <input
-            type="range"
-            className="settings-slider"
-            min={0}
-            max={1}
-            step={0.05}
-            value={ttsVolume}
-            onChange={(e) => setDraftTtsSetting('ttsVolume', Number(e.target.value))}
-          />
-        </div>
-      </div>
-
-      <div className="settings-row">
-        <button
-          type="button"
-          className="settings-btn-secondary"
-          onClick={handlePreview}
-          disabled={previewDisabled}
-          aria-describedby="tts-preview-hint"
-        >
-          {previewState === 'speaking' ? 'Speaking...' : 'Preview'}
-        </button>
-        <span id="tts-preview-hint" className="settings-row-hint">
-          {previewHint}
-        </span>
       </div>
     </CollapsibleSection>
   );

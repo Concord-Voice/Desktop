@@ -644,10 +644,10 @@ export default function PresenceHistorySection({
     <section className="presence-history" aria-labelledby="presence-history-heading">
       <h3
         id="presence-history-heading"
-        className="settings-section-title presence-history__heading"
+        className="settings-subsection-title presence-history__heading"
         tabIndex={-1}
       >
-        Activity History
+        Timeline
       </h3>
       {staleSupported && <CapabilityAvailabilityNotice staleSupported />}
       {capability.status === 'confirmed-unsupported' &&

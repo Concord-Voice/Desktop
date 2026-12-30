@@ -51,7 +51,7 @@ const DMPrivacyControls = ({
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
 
   return (
-    <>
+    <div className="settings-group">
       {/* Native <fieldset> (implicit role="group") per S6819 — see
           FriendRequestPrivacyControls for the shared rationale. */}
       {/* Native <fieldset> rather than <div role="group"> (S6819). No <legend>:
@@ -127,23 +127,7 @@ const DMPrivacyControls = ({
           disabled={!isLoaded || isFofDisabled(localDmLevel)}
         />
       </div>
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Auto-Accept Friend Requests from Codes</span>
-          <span className="settings-row-hint">
-            Automatically accept when someone uses your friend code
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={isLoaded && privacySettings.autoAcceptFriendCodes}
-          onChange={(v) => {
-            if (isLoaded) updatePrivacy({ autoAcceptFriendCodes: v });
-          }}
-          disabled={!isLoaded}
-        />
-      </div>
-    </>
+    </div>
   );
 };
 

@@ -257,7 +257,7 @@ const AppearanceSection: React.FC = () => {
         <p className="settings-section-description">
           Choose how Concord Voice looks to you. Select a theme or match your system settings.
         </p>
-        <div className="theme-selector">
+        <div className="settings-group theme-selector">
           {themes.map((t) => (
             <button
               key={t.value}
