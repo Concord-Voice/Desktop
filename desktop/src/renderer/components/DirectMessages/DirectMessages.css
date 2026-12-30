@@ -118,7 +118,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(14px * var(--font-scale, 1));
+  font-size: calc(var(--rail-avatar, 36px) * 14 / 36 * var(--font-scale, 1));
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -166,7 +166,12 @@
 .conversation-time {
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
-  flex-shrink: 0;
+  /* In a narrow panel the time gives way before the name does. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conversation-bottom-row {
@@ -726,7 +731,7 @@
 
 .friends-list-search-input {
   width: 100%;
-  /* Same reason as .member-list-search-input: at the 135px breakpoint the placeholder no
+  /* Same reason as .member-list-search-input: at the compact breakpoint the placeholder no
      longer fits, so it must ellipsize rather than clip mid-glyph. min-width:0 stops the
      flex min-content floor from re-widening the input past its container. */
   min-width: 0;
@@ -1386,9 +1391,9 @@
 }
 
 .friends-list-empty--compact {
-  flex: 0 0 44px;
-  width: 44px;
-  min-height: 44px;
+  flex: 0 0 var(--rail-cell);
+  width: var(--rail-cell);
+  min-height: var(--rail-cell);
   padding: 0;
 }
 
