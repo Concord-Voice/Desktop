@@ -116,7 +116,11 @@ export const LayoutSection: React.FC = () => {
             only.
           </span>
         </div>
-        <ToggleSwitch checked={interfaceLocked} onChange={setInterfaceLocked} />
+        <ToggleSwitch
+          label="Lock Interface"
+          checked={interfaceLocked}
+          onChange={setInterfaceLocked}
+        />
       </div>
       <div className="settings-row">
         <div className="settings-row-info">
@@ -257,7 +261,7 @@ const AppearanceSection: React.FC = () => {
         <p className="settings-section-description">
           Choose how Concord Voice looks to you. Select a theme or match your system settings.
         </p>
-        <div className="theme-selector">
+        <div className="settings-group theme-selector">
           {themes.map((t) => (
             <button
               key={t.value}

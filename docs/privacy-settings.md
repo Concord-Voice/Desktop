@@ -107,6 +107,9 @@ without a shared server or friend. Choose **No One** and claiming that code is
 refused. A code can travel further than you intended after you share it. The
 setting gives you a way to close that door.
 
+**Auto-Accept Friend Requests from Codes**, directly below this setting,
+accepts a request automatically when someone uses your friend code.
+
 ### Choosing "No One" does not touch requests you already have
 
 This is the part people expect to work the other way. Selecting **No One**

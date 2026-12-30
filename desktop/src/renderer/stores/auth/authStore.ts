@@ -33,6 +33,8 @@ interface AuthState {
   emailVerified: boolean;
   mfaSetupRequired: boolean;
   signupMfaPromptPending: boolean;
+  /** One-shot: this session began as a first-time hosted registration (Desktop#61). */
+  communityEntryPending: boolean;
   hasMfaEnabled: boolean | null;
   /**
    * One-shot login-screen notice staged by a flow that ends after its Login
@@ -104,6 +106,7 @@ interface AuthState {
   setEmailVerified: (verified: boolean) => void;
   setMfaSetupRequired: (required: boolean) => void;
   setSignupMfaPromptPending: (pending: boolean) => void;
+  setCommunityEntryPending: (pending: boolean) => void;
   setHasMfaEnabled: (enabled: boolean | null) => void;
   setLoginNotice: (notice: string | null) => void;
   setPendingE2EEUnlockGeneration: (generation: number | null) => void;
@@ -120,6 +123,7 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   emailVerified: true, // Default true for backward compat (existing sessions)
   mfaSetupRequired: false,
   signupMfaPromptPending: false,
+  communityEntryPending: false,
   hasMfaEnabled: null,
   loginNotice: null,
   pendingE2EEUnlockGeneration: null,
@@ -173,6 +177,7 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
   setEmailVerified: (emailVerified) => set({ emailVerified }),
   setMfaSetupRequired: (mfaSetupRequired) => set({ mfaSetupRequired }),
   setSignupMfaPromptPending: (signupMfaPromptPending) => set({ signupMfaPromptPending }),
+  setCommunityEntryPending: (communityEntryPending) => set({ communityEntryPending }),
   setHasMfaEnabled: (hasMfaEnabled) => set({ hasMfaEnabled }),
   setLoginNotice: (loginNotice) => set({ loginNotice }),
   setPendingE2EEUnlockGeneration: (pendingE2EEUnlockGeneration) =>
@@ -198,6 +203,7 @@ export const useAuthStore = createStore<AuthState>()((set) => ({
       emailVerified: true,
       mfaSetupRequired: false,
       signupMfaPromptPending: false,
+      communityEntryPending: false,
       hasMfaEnabled: null,
     })),
 }));

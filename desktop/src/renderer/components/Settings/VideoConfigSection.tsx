@@ -1051,6 +1051,7 @@ const VideoConfigSection: React.FC = () => {
           )}
         </div>
         <CustomSelect
+          ariaLabel="Camera Preset"
           className="settings-select"
           // L2: premium presets (above the CAMERA-axis height/fps ceiling, #1602)
           // carry a trailing \ud83d\udd12 + "Premium" marker; the select stays usable and
@@ -1063,78 +1064,81 @@ const VideoConfigSection: React.FC = () => {
       </div>
 
       {/* ── Camera Bitrate (split camera axis, #1602) ── */}
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Automatic Camera Bitrate</span>
-          <span className="settings-row-hint">
-            {cameraBitrate === 0
-              ? "Enabled. Uses your camera quality preset, within your plan's bitrate cap."
-              : `Disabled. Limits your camera to ${(cameraBitrate / 1_000_000).toFixed(1)} Mbps or the lower preset and plan cap.`}
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={cameraBitrate === 0}
-          onChange={(v) =>
-            // Seed the manual camera cap at the camera-axis ceiling when disabling
-            // automatic, so a user starts inside the live range.
-            setDraftVideoSetting('cameraBitrate', v ? 0 : initialCameraBitrate)
-          }
-        />
-      </div>
-      {cameraBitrate !== 0 && (
-        <div className="settings-volume-row">
+      <div className="settings-group">
+        <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-volume-label">Camera Cap</span>
+            <span className="settings-row-label">Automatic Camera Bitrate</span>
             <span className="settings-row-hint">
-              Sets the maximum bitrate cap for your camera (the camera axis). Right (
-              {cameraBitrateSlider.maxMbps} Mbps) for high-motion video.
+              {cameraBitrate === 0
+                ? "Enabled. Uses your camera quality preset, within your plan's bitrate cap."
+                : `Disabled. Limits your camera to ${(cameraBitrate / 1_000_000).toFixed(1)} Mbps or the lower preset and plan cap.`}
             </span>
           </div>
-          <div className="settings-slider-wrapper">
-            <span className="settings-slider-value">
-              {(cameraBitrate / 1_000_000).toFixed(1)} Mbps
-            </span>
-            {/* L5: the camera slider stays LIVE up to the camera cap; a capped axis
+          <ToggleSwitch
+            label="Automatic Camera Bitrate"
+            checked={cameraBitrate === 0}
+            onChange={(v) =>
+              // Seed the manual camera cap at the camera-axis ceiling when disabling
+              // automatic, so a user starts inside the live range.
+              setDraftVideoSetting('cameraBitrate', v ? 0 : initialCameraBitrate)
+            }
+          />
+        </div>
+        {cameraBitrate !== 0 && (
+          <div className="settings-volume-row">
+            <div className="settings-row-info">
+              <span className="settings-volume-label">Camera Cap</span>
+              <span className="settings-row-hint">
+                Sets the maximum bitrate cap for your camera (the camera axis). Right (
+                {cameraBitrateSlider.maxMbps} Mbps) for high-motion video.
+              </span>
+            </div>
+            <div className="settings-slider-wrapper">
+              <span className="settings-slider-value">
+                {(cameraBitrate / 1_000_000).toFixed(1)} Mbps
+              </span>
+              {/* L5: the camera slider stays LIVE up to the camera cap; a capped axis
                 shows the premium ghost-zone, and `max` fences the live value. */}
-            <div
-              className={`settings-bitrate-slider-wrap${cameraBitrateSlider.isCapped ? ' capped' : ''}`}
-            >
-              <input
-                type="range"
-                className="settings-volume-slider"
-                min={0.5}
-                max={cameraBitrateSlider.maxMbps}
-                step={0.5}
-                value={Math.min(cameraBitrate / 1_000_000, cameraBitrateSlider.maxMbps)}
-                onChange={(e) =>
-                  setDraftVideoSetting(
-                    'cameraBitrate',
-                    Math.round(
-                      Math.min(Number(e.target.value), cameraBitrateSlider.maxMbps) * 1_000_000
+              <div
+                className={`settings-bitrate-slider-wrap${cameraBitrateSlider.isCapped ? ' capped' : ''}`}
+              >
+                <input
+                  type="range"
+                  className="settings-volume-slider"
+                  min={0.5}
+                  max={cameraBitrateSlider.maxMbps}
+                  step={0.5}
+                  value={Math.min(cameraBitrate / 1_000_000, cameraBitrateSlider.maxMbps)}
+                  onChange={(e) =>
+                    setDraftVideoSetting(
+                      'cameraBitrate',
+                      Math.round(
+                        Math.min(Number(e.target.value), cameraBitrateSlider.maxMbps) * 1_000_000
+                      )
                     )
-                  )
-                }
-              />
-              {cameraBitrateSlider.isCapped && (
-                <button
-                  type="button"
-                  className="settings-bitrate-ghost-zone"
-                  onClick={cameraBitrateGate.onActivate}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') cameraBitrateGate.onActivate(e);
-                  }}
-                >
-                  <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
-                  <PremiumChip
-                    label={`beyond ${cameraBitrateSlider.maxMbps} Mbps`}
-                    id={cameraBitrateGate.describedById}
-                  />
-                </button>
-              )}
+                  }
+                />
+                {cameraBitrateSlider.isCapped && (
+                  <button
+                    type="button"
+                    className="settings-bitrate-ghost-zone"
+                    onClick={cameraBitrateGate.onActivate}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') cameraBitrateGate.onActivate(e);
+                    }}
+                  >
+                    <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
+                    <PremiumChip
+                      label={`beyond ${cameraBitrateSlider.maxMbps} Mbps`}
+                      id={cameraBitrateGate.describedById}
+                    />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* ── Screen Share ── */}
       <h3 className="settings-subsection-title">Screen Share</h3>
@@ -1142,75 +1146,79 @@ const VideoConfigSection: React.FC = () => {
         Default settings for screen sharing. These can be changed per-share in the picker.
       </p>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Resolution</span>
-          <span className="settings-row-hint">
-            {effectiveScreenResolution === 'source'
-              ? "Default capture resolution for screen sharing. Currently Native \u2014 captures at your display's full resolution."
-              : `Default capture resolution for screen sharing. Currently ${effectiveScreenResolution}.`}
-          </span>
-          {nativeGuard.exceeds && detectedDisplay !== null && (
-            <span className="settings-row-premium-note">
-              <PremiumChip
-                onActivate={screenResolutionGate.onActivate}
-                id={screenResolutionGate.describedById}
-              />
-              <span className="settings-native-exceeds-note">
-                Your display supports higher resolution with Supersonic.
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Resolution</span>
+            <span className="settings-row-hint">
+              {effectiveScreenResolution === 'source'
+                ? "Default capture resolution for screen sharing. Currently Native \u2014 captures at your display's full resolution."
+                : `Default capture resolution for screen sharing. Currently ${effectiveScreenResolution}.`}
+            </span>
+            {nativeGuard.exceeds && detectedDisplay !== null && (
+              <span className="settings-row-premium-note">
+                <PremiumChip
+                  onActivate={screenResolutionGate.onActivate}
+                  id={screenResolutionGate.describedById}
+                />
+                <span className="settings-native-exceeds-note">
+                  Your display supports higher resolution with Supersonic.
+                </span>
               </span>
-            </span>
-          )}
+            )}
+          </div>
+          <CustomSelect
+            ariaLabel="Resolution"
+            className="settings-select"
+            // L6: device-derived resolution options are clamped to the free video
+            // ceiling (nativeGuard.clampedHeight) \u2014 premium resolutions above the
+            // free cap are not offered. The "supports more" note explains why. The
+            // device-vs-cap option ladder lives in the pure buildResolutionOptions
+            // helper (keeps the component body's cognitive complexity \u2264 15).
+            options={buildResolutionOptions({
+              bestDisplayHeight: bestDisplay.h,
+              clampedHeight: nativeGuard.clampedHeight,
+              uniqueDisplayResolutions,
+            })}
+            value={effectiveScreenResolution}
+            onChange={handleScreenResolutionChange}
+          />
         </div>
-        <CustomSelect
-          className="settings-select"
-          // L6: device-derived resolution options are clamped to the free video
-          // ceiling (nativeGuard.clampedHeight) \u2014 premium resolutions above the
-          // free cap are not offered. The "supports more" note explains why. The
-          // device-vs-cap option ladder lives in the pure buildResolutionOptions
-          // helper (keeps the component body's cognitive complexity \u2264 15).
-          options={buildResolutionOptions({
-            bestDisplayHeight: bestDisplay.h,
-            clampedHeight: nativeGuard.clampedHeight,
-            uniqueDisplayResolutions,
-          })}
-          value={effectiveScreenResolution}
-          onChange={handleScreenResolutionChange}
-        />
-      </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Frame Rate</span>
-          <span className="settings-row-hint">
-            {effectiveScreenFrameRate === 0
-              ? `Default capture frame rate for screen sharing. Currently Native (${maxRefreshRate} Hz).`
-              : `Default capture frame rate for screen sharing. Currently ${effectiveScreenFrameRate} FPS.`}
-          </span>
-          {screenFpsLockHinted && (
-            <span className="settings-row-premium-note">
-              <PremiumChip
-                label="higher frame rates"
-                onActivate={screenFpsGate.onActivate}
-                id={screenFpsGate.describedById}
-              />
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Frame Rate</span>
+            <span className="settings-row-hint">
+              {effectiveScreenFrameRate === 0
+                ? `Default capture frame rate for screen sharing. Currently Native (${maxRefreshRate} Hz).`
+                : `Default capture frame rate for screen sharing. Currently ${effectiveScreenFrameRate} FPS.`}
             </span>
-          )}
+            {screenFpsLockHinted && (
+              <span className="settings-row-premium-note">
+                <PremiumChip
+                  label="higher frame rates"
+                  onActivate={screenFpsGate.onActivate}
+                  id={screenFpsGate.describedById}
+                />
+              </span>
+            )}
+          </div>
+          <CustomSelect
+            ariaLabel="Frame Rate"
+            className="settings-select"
+            // #2163: the fps option ceiling is the resolution-tiered stream max
+            // (streamFpsCeiling): free 1080p offers ≤30, free 720p offers ≤60. It is
+            // combined with the L6 device/native clamp. The option ladder lives in the
+            // pure buildFrameRateOptions helper.
+            options={buildFrameRateOptions({
+              maxRefreshRate,
+              clampedFps: Math.min(nativeGuard.clampedFps, streamFpsCeiling),
+              selectedFps: effectiveScreenFrameRate,
+            })}
+            value={String(effectiveScreenFrameRate)}
+            onChange={(v) => setDraftVideoSetting('screenFrameRate', Number(v))}
+          />
         </div>
-        <CustomSelect
-          className="settings-select"
-          // #2163: the fps option ceiling is the resolution-tiered stream max
-          // (streamFpsCeiling): free 1080p offers ≤30, free 720p offers ≤60. It is
-          // combined with the L6 device/native clamp. The option ladder lives in the
-          // pure buildFrameRateOptions helper.
-          options={buildFrameRateOptions({
-            maxRefreshRate,
-            clampedFps: Math.min(nativeGuard.clampedFps, streamFpsCeiling),
-            selectedFps: effectiveScreenFrameRate,
-          })}
-          value={String(effectiveScreenFrameRate)}
-          onChange={(v) => setDraftVideoSetting('screenFrameRate', Number(v))}
-        />
       </div>
 
       <div className="settings-row">
@@ -1227,6 +1235,7 @@ const VideoConfigSection: React.FC = () => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Content Type"
           className="settings-select"
           options={[
             { value: 'auto', label: 'Auto' },
@@ -1260,196 +1269,174 @@ const VideoConfigSection: React.FC = () => {
       {/* ── Advanced Video Settings ── */}
       {videoAdvancedMode && (
         <>
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Congestion Priority</span>
-              <span className="settings-row-hint">
-                {(() => {
-                  if (degradationPreference === 'balanced')
-                    return 'How Concord adapts your camera during network congestion. Currently Balanced \u2014 Concord decides whether to reduce resolution or framerate.';
-                  if (degradationPreference === 'maintain-framerate')
-                    return 'How Concord adapts your camera during network congestion. Currently Prefer Smooth Video \u2014 keeps framerate by reducing resolution.';
-                  return 'How Concord adapts your camera during network congestion. Currently Prefer Sharp Details \u2014 keeps resolution by reducing framerate.';
-                })()}
-              </span>
-            </div>
-            <CustomSelect
-              className="settings-select"
-              options={[
-                { value: 'balanced', label: 'Balanced' },
-                { value: 'maintain-framerate', label: 'Prefer Smooth Video' },
-                { value: 'maintain-resolution', label: 'Prefer Sharp Details' },
-              ]}
-              value={degradationPreference}
-              onChange={(v) =>
-                setDraftVideoSetting('degradationPreference', v as DegradationPreference)
-              }
-            />
-          </div>
-
           <h3 className="settings-subsection-title">Codec &amp; Hardware</h3>
 
-          <GpuHardwareList appliedHardwareAcceleration={appliedHardwareAcceleration} />
+          <div className="settings-group">
+            <GpuHardwareList appliedHardwareAcceleration={appliedHardwareAcceleration} />
 
-          {codecCapabilities.length > 0 &&
-            (() => {
-              // These lists are separate backend columns. HDR eligibility decides
-              // the order within each column; priority only orders the columns'
-              // candidates against one another in Auto selection.
-              const sortByPriority = (a: CodecCapability, b: CodecCapability) =>
-                codecPriority(codecKey(a), hdrEncoding) - codecPriority(codecKey(b), hdrEncoding);
-              const chipLabel = (c: CodecCapability) => codecChipLabel(c.mimeType, c.profileId);
-              const isSupported = (c: CodecCapability) =>
-                isRouterSupportedCodecProfile(c.mimeType, c.profileId);
+            {codecCapabilities.length > 0 &&
+              (() => {
+                // These lists are separate backend columns. HDR eligibility decides
+                // the order within each column; priority only orders the columns'
+                // candidates against one another in Auto selection.
+                const sortByPriority = (a: CodecCapability, b: CodecCapability) =>
+                  codecPriority(codecKey(a), hdrEncoding) - codecPriority(codecKey(b), hdrEncoding);
+                const chipLabel = (c: CodecCapability) => codecChipLabel(c.mimeType, c.profileId);
+                const isSupported = (c: CodecCapability) =>
+                  isRouterSupportedCodecProfile(c.mimeType, c.profileId);
 
-              // Dedupe entries that resolve to the same router target, else to the
-              // same chip label. Raw profile-level-id hex strings that collapse to
-              // one label must not appear twice.
-              const dedupe = (list: CodecCapability[]): CodecCapability[] => {
-                const seen = new Set<string>();
-                const out: CodecCapability[] = [];
-                for (const c of list) {
-                  const key = capabilityTargetKey(c) ?? chipLabel(c);
-                  if (seen.has(key)) continue;
-                  seen.add(key);
-                  out.push(c);
-                }
-                return out;
-              };
+                // Dedupe entries that resolve to the same router target, else to the
+                // same chip label. Raw profile-level-id hex strings that collapse to
+                // one label must not appear twice.
+                const dedupe = (list: CodecCapability[]): CodecCapability[] => {
+                  const seen = new Set<string>();
+                  const out: CodecCapability[] = [];
+                  for (const c of list) {
+                    const key = capabilityTargetKey(c) ?? chipLabel(c);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    out.push(c);
+                  }
+                  return out;
+                };
 
-              // Backend columns contain only exact affirmative WebCodecs probes.
-              const hwCodecs = dedupe(
-                codecCapabilities.filter(hasAffirmativeHardwareProbe).sort(sortByPriority)
-              );
-              const swCodecs = dedupe(
-                codecCapabilities.filter(hasAffirmativeSoftwareProbe).sort(sortByPriority)
-              );
-              // We have a definite HW verdict for at least one codec (WebCodecs probe
-              // returned true/false rather than undefined). Drives the "no supported HW
-              // codecs" fallback notice below.
-              const systemProfilesPopulated =
-                codecCapabilities.some((c) => c.hwAvailable !== undefined) ||
-                Object.values(webrtcHwByMime ?? {}).some((value) => value !== undefined);
+                // Backend columns contain only exact affirmative WebCodecs probes.
+                const hwCodecs = dedupe(
+                  codecCapabilities.filter(hasAffirmativeHardwareProbe).sort(sortByPriority)
+                );
+                const swCodecs = dedupe(
+                  codecCapabilities.filter(hasAffirmativeSoftwareProbe).sort(sortByPriority)
+                );
+                // We have a definite HW verdict for at least one codec (WebCodecs probe
+                // returned true/false rather than undefined). Drives the "no supported HW
+                // codecs" fallback notice below.
+                const systemProfilesPopulated =
+                  codecCapabilities.some((c) => c.hwAvailable !== undefined) ||
+                  Object.values(webrtcHwByMime ?? {}).some((value) => value !== undefined);
 
-              const hwHasSupported = hwCodecs.some(isSupported);
-              const preferredColumn = preferredCodecColumn(targetCodec, targetUsesHardware);
-              const hwActive = preferredColumn === 'hw';
-              const swActive = preferredColumn === 'sw';
-              const preferredKey = targetCodecKey?.toLowerCase() ?? null;
-              const cameraProfileUnknown = activeCameraCodec?.toLowerCase() === 'video/h264';
-              const screenProfileUnknown = activeScreenCodec?.toLowerCase() === 'video/h264';
-              const cameraAv1Unknown = activeCameraCodec?.toLowerCase() === 'video/av1';
-              const screenAv1Unknown = activeScreenCodec?.toLowerCase() === 'video/av1';
+                const hwHasSupported = hwCodecs.some(isSupported);
+                const preferredColumn = preferredCodecColumn(targetCodec, targetUsesHardware);
+                const hwActive = preferredColumn === 'hw';
+                const swActive = preferredColumn === 'sw';
+                const preferredKey = targetCodecKey?.toLowerCase() ?? null;
+                const cameraProfileUnknown = activeCameraCodec?.toLowerCase() === 'video/h264';
+                const screenProfileUnknown = activeScreenCodec?.toLowerCase() === 'video/h264';
+                const cameraAv1Unknown = activeCameraCodec?.toLowerCase() === 'video/av1';
+                const screenAv1Unknown = activeScreenCodec?.toLowerCase() === 'video/av1';
 
-              return (
-                <>
-                  <div className="settings-codec-grid">
-                    <div className={`settings-codec-column${hwActive ? ' active' : ''}`}>
-                      <span
-                        className={`settings-codec-column-header${hwActive ? ' active' : ''}`}
-                        title="Codecs your GPU can hardware-encode. Whether a given call uses hardware depends on the negotiated codec."
-                        {...(hwActive ? { 'data-tooltip': 'Preferred' } : {})}
-                      >
-                        Hardware
-                      </span>
-                      <div className="settings-codec-column-items">
-                        {hwCodecs.map((capability) => (
-                          <CodecGridItem
-                            key={'hw-' + codecKey(capability)}
-                            capability={capability}
-                            columnKey="hw"
-                            isActiveColumn={hwActive}
-                            preferredKey={preferredKey}
-                            appliedHardwareAcceleration={appliedHardwareAcceleration}
-                            webrtcHwByMime={webrtcHwByMime ?? {}}
-                            activeCameraCodec={activeCameraCodec}
-                            activeScreenCodec={activeScreenCodec}
-                            label={chipLabel(capability)}
-                          />
-                        ))}
-                        {hwCodecs.length === 0 && (
-                          <span className="settings-codec-empty">None detected</span>
-                        )}
+                return (
+                  <>
+                    <div className="settings-codec-grid">
+                      <div className={`settings-codec-column${hwActive ? ' active' : ''}`}>
+                        <span
+                          className={`settings-codec-column-header${hwActive ? ' active' : ''}`}
+                          title="Codecs your GPU can hardware-encode. Whether a given call uses hardware depends on the negotiated codec."
+                          {...(hwActive ? { 'data-tooltip': 'Preferred' } : {})}
+                        >
+                          Hardware
+                        </span>
+                        <div className="settings-codec-column-items">
+                          {hwCodecs.map((capability) => (
+                            <CodecGridItem
+                              key={'hw-' + codecKey(capability)}
+                              capability={capability}
+                              columnKey="hw"
+                              isActiveColumn={hwActive}
+                              preferredKey={preferredKey}
+                              appliedHardwareAcceleration={appliedHardwareAcceleration}
+                              webrtcHwByMime={webrtcHwByMime ?? {}}
+                              activeCameraCodec={activeCameraCodec}
+                              activeScreenCodec={activeScreenCodec}
+                              label={chipLabel(capability)}
+                            />
+                          ))}
+                          {hwCodecs.length === 0 && (
+                            <span className="settings-codec-empty">None detected</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className={`settings-codec-column${swActive ? ' active' : ''}`}>
+                        <span
+                          className={`settings-codec-column-header${swActive ? ' active' : ''}`}
+                          {...(swActive ? { 'data-tooltip': 'Preferred' } : {})}
+                        >
+                          Software
+                        </span>
+                        <div className="settings-codec-column-items">
+                          {swCodecs.map((capability) => (
+                            <CodecGridItem
+                              key={'sw-' + codecKey(capability)}
+                              capability={capability}
+                              columnKey="sw"
+                              isActiveColumn={swActive}
+                              preferredKey={preferredKey}
+                              appliedHardwareAcceleration={appliedHardwareAcceleration}
+                              webrtcHwByMime={webrtcHwByMime ?? {}}
+                              activeCameraCodec={activeCameraCodec}
+                              activeScreenCodec={activeScreenCodec}
+                              label={chipLabel(capability)}
+                            />
+                          ))}
+                          {swCodecs.length === 0 && (
+                            <span className="settings-codec-empty">None detected</span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                    <div className={`settings-codec-column${swActive ? ' active' : ''}`}>
-                      <span
-                        className={`settings-codec-column-header${swActive ? ' active' : ''}`}
-                        {...(swActive ? { 'data-tooltip': 'Preferred' } : {})}
-                      >
-                        Software
-                      </span>
-                      <div className="settings-codec-column-items">
-                        {swCodecs.map((capability) => (
-                          <CodecGridItem
-                            key={'sw-' + codecKey(capability)}
-                            capability={capability}
-                            columnKey="sw"
-                            isActiveColumn={swActive}
-                            preferredKey={preferredKey}
-                            appliedHardwareAcceleration={appliedHardwareAcceleration}
-                            webrtcHwByMime={webrtcHwByMime ?? {}}
-                            activeCameraCodec={activeCameraCodec}
-                            activeScreenCodec={activeScreenCodec}
-                            label={chipLabel(capability)}
-                          />
-                        ))}
-                        {swCodecs.length === 0 && (
-                          <span className="settings-codec-empty">None detected</span>
-                        )}
+                    {(cameraProfileUnknown || screenProfileUnknown) && (
+                      <output className="settings-codec-active-unknown">
+                        {unknownH264ProfileMessage(cameraProfileUnknown, screenProfileUnknown)}
+                      </output>
+                    )}
+                    {(cameraAv1Unknown || screenAv1Unknown) && (
+                      <output className="settings-codec-active-unknown">
+                        {unknownAv1TargetMessage(cameraAv1Unknown, screenAv1Unknown)}
+                      </output>
+                    )}
+                    {hardwareAcceleration && systemProfilesPopulated && !hwHasSupported && (
+                      <div className="settings-hw-fallback-notice">
+                        Hardware acceleration is enabled, but none of your GPU&apos;s codecs are
+                        currently supported by Concord Voice. Software encoding will be used for
+                        now.
                       </div>
-                    </div>
-                  </div>
-                  {(cameraProfileUnknown || screenProfileUnknown) && (
-                    <output className="settings-codec-active-unknown">
-                      {unknownH264ProfileMessage(cameraProfileUnknown, screenProfileUnknown)}
-                    </output>
-                  )}
-                  {(cameraAv1Unknown || screenAv1Unknown) && (
-                    <output className="settings-codec-active-unknown">
-                      {unknownAv1TargetMessage(cameraAv1Unknown, screenAv1Unknown)}
-                    </output>
-                  )}
-                  {hardwareAcceleration && systemProfilesPopulated && !hwHasSupported && (
-                    <div className="settings-hw-fallback-notice">
-                      Hardware acceleration is enabled, but none of your GPU&apos;s codecs are
-                      currently supported by Concord Voice. Software encoding will be used for now.
-                    </div>
-                  )}
-                </>
-              );
-            })()}
-
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Enable HDR</span>
-              <span className="settings-row-hint">
-                {hdrEncoding
-                  ? 'HDR-capable codec targets can be selected when available. This does not guarantee HDR capture or output.'
-                  : 'HDR-capable codec targets are excluded from selection.'}
-              </span>
-            </div>
-            <ToggleSwitch
-              label="Enable HDR"
-              checked={hdrEncoding}
-              onChange={(v) => setDraftVideoSetting('hdrEncoding', v)}
-            />
+                    )}
+                  </>
+                );
+              })()}
           </div>
 
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Prioritize HDR Codecs</span>
-              <span className="settings-row-hint">
-                In Auto, choose HDR software encoding ahead of SDR hardware encoding when both are
-                available. With this off, hardware encoding keeps priority.
-              </span>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">Enable HDR</span>
+                <span className="settings-row-hint">
+                  {hdrEncoding
+                    ? 'HDR-capable codec targets can be selected when available. This does not guarantee HDR capture or output.'
+                    : 'HDR-capable codec targets are excluded from selection.'}
+                </span>
+              </div>
+              <ToggleSwitch
+                label="Enable HDR"
+                checked={hdrEncoding}
+                onChange={(v) => setDraftVideoSetting('hdrEncoding', v)}
+              />
             </div>
-            <ToggleSwitch
-              label="Prioritize HDR Codecs"
-              checked={prioritizeHdrCodecs}
-              onChange={(v) => setDraftVideoSetting('prioritizeHdrCodecs', v)}
-              disabled={!hdrEncoding}
-            />
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">Prioritize HDR Codecs</span>
+                <span className="settings-row-hint">
+                  In Auto, choose HDR software encoding ahead of SDR hardware encoding when both are
+                  available. With this off, hardware encoding keeps priority.
+                </span>
+              </div>
+              <ToggleSwitch
+                label="Prioritize HDR Codecs"
+                checked={prioritizeHdrCodecs}
+                onChange={(v) => setDraftVideoSetting('prioritizeHdrCodecs', v)}
+                disabled={!hdrEncoding}
+              />
+            </div>
           </div>
 
           {(() => {
@@ -1478,7 +1465,7 @@ const VideoConfigSection: React.FC = () => {
               );
             }
             return (
-              <>
+              <div className="settings-group">
                 <div className="settings-row settings-codec-select-row">
                   <div className="settings-row-info">
                     <label className="settings-row-label" htmlFor="video-codec-select">
@@ -1568,7 +1555,7 @@ const VideoConfigSection: React.FC = () => {
                   isOpen={codecProfilesOpen}
                   onClose={() => setCodecProfilesOpen(false)}
                 />
-              </>
+              </div>
             );
           })()}
 
@@ -1579,7 +1566,7 @@ const VideoConfigSection: React.FC = () => {
           {(() => {
             const copy = castingCopy(targetCodecKey, supportSvc, supportSimulcast);
             return (
-              <>
+              <div className="settings-group">
                 <div className="settings-row">
                   <div className="settings-row-info">
                     <span className="settings-row-label" id="casting-svc-label">
@@ -1615,7 +1602,7 @@ const VideoConfigSection: React.FC = () => {
                   />
                 </div>
                 {copy.notice && <output className="settings-row-hint">{copy.notice}</output>}
-              </>
+              </div>
             );
           })()}
 
@@ -1629,6 +1616,7 @@ const VideoConfigSection: React.FC = () => {
               </span>
             </div>
             <ToggleSwitch
+              label="Hardware Acceleration"
               checked={hardwareAcceleration}
               onChange={(enabled) => setDraftVideoSetting('hardwareAcceleration', enabled)}
             />
@@ -1636,146 +1624,182 @@ const VideoConfigSection: React.FC = () => {
 
           <h3 className="settings-subsection-title">Bandwidth</h3>
 
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Automatic Bitrate</span>
-              <span className="settings-row-hint">
-                {screenShareBitrate === 0
-                  ? 'Enabled. Picks a bitrate from your resolution, frame rate, and codec when the share starts, within your plan cap.'
-                  : `Disabled. Limits your share to ${(screenShareBitrate / 1_000_000).toFixed(1)} Mbps or your lower plan cap. Recommended ~${(clampedRecommended / 1_000_000).toFixed(1)} Mbps for current settings.`}
-              </span>
-              {screenShareBitrate === 0 && (
-                <span className="settings-estimated-bitrate">
-                  Estimated Bitrate: ~{(clampedRecommended / 1_000_000).toFixed(1)} Mbps
-                </span>
-              )}
-            </div>
-            <ToggleSwitch
-              checked={screenShareBitrate === 0}
-              onChange={(v) =>
-                // L5: when disabling automatic, seed the manual cap within the
-                // free ceiling so a free user starts inside the live range.
-                setDraftVideoSetting('screenShareBitrate', v ? 0 : initialManualBitrate)
-              }
-            />
-          </div>
-          {screenShareBitrate !== 0 && (
-            <div className="settings-volume-row">
+          <div className="settings-group">
+            <div className="settings-row">
               <div className="settings-row-info">
-                <span className="settings-volume-label">Screen Share Cap</span>
+                <span className="settings-row-label">Automatic Bitrate</span>
                 <span className="settings-row-hint">
-                  Sets the maximum bitrate cap for screen sharing (the stream axis). Left (1.5 Mbps)
-                  for simple content. Right ({streamBitrate.maxMbps} Mbps) for high-motion content.
+                  {screenShareBitrate === 0
+                    ? 'Enabled. Picks a bitrate from your resolution, frame rate, and codec when the share starts, within your plan cap.'
+                    : `Disabled. Limits your share to ${(screenShareBitrate / 1_000_000).toFixed(1)} Mbps or your lower plan cap. Recommended ~${(clampedRecommended / 1_000_000).toFixed(1)} Mbps for current settings.`}
                 </span>
+                {screenShareBitrate === 0 && (
+                  <span className="settings-estimated-bitrate">
+                    Estimated Bitrate: ~{(clampedRecommended / 1_000_000).toFixed(1)} Mbps
+                  </span>
+                )}
               </div>
-              <div className="settings-slider-wrapper">
-                <span className="settings-slider-value">
-                  {(screenShareBitrate / 1_000_000).toFixed(1)} Mbps
-                </span>
-                {/* L5: the slider stays LIVE up to the stream cap. When capped, a
+              <ToggleSwitch
+                label="Automatic Bitrate"
+                checked={screenShareBitrate === 0}
+                onChange={(v) =>
+                  // L5: when disabling automatic, seed the manual cap within the
+                  // free ceiling so a free user starts inside the live range.
+                  setDraftVideoSetting('screenShareBitrate', v ? 0 : initialManualBitrate)
+                }
+              />
+            </div>
+            {screenShareBitrate !== 0 && (
+              <div className="settings-volume-row">
+                <div className="settings-row-info">
+                  <span className="settings-volume-label">Screen Share Cap</span>
+                  <span className="settings-row-hint">
+                    Sets the maximum bitrate cap for screen sharing (the stream axis). Left (1.5
+                    Mbps) for simple content. Right ({streamBitrate.maxMbps} Mbps) for high-motion
+                    content.
+                  </span>
+                </div>
+                <div className="settings-slider-wrapper">
+                  <span className="settings-slider-value">
+                    {(screenShareBitrate / 1_000_000).toFixed(1)} Mbps
+                  </span>
+                  {/* L5: the slider stays LIVE up to the stream cap. When capped, a
                     decorative ghost-zone past the thumb advertises the premium
                     range; the slider's `max` fences the live value at the cap. */}
-                <div
-                  className={`settings-bitrate-slider-wrap${streamBitrate.isCapped ? ' capped' : ''}`}
-                >
-                  <input
-                    type="range"
-                    className="settings-volume-slider"
-                    min={1.5}
-                    max={streamBitrate.maxMbps}
-                    step={0.5}
-                    value={Math.min(screenShareBitrate / 1_000_000, streamBitrate.maxMbps)}
-                    onChange={(e) =>
-                      setDraftVideoSetting(
-                        'screenShareBitrate',
-                        Math.round(
-                          Math.min(Number(e.target.value), streamBitrate.maxMbps) * 1_000_000
+                  <div
+                    className={`settings-bitrate-slider-wrap${streamBitrate.isCapped ? ' capped' : ''}`}
+                  >
+                    <input
+                      type="range"
+                      className="settings-volume-slider"
+                      min={1.5}
+                      max={streamBitrate.maxMbps}
+                      step={0.5}
+                      value={Math.min(screenShareBitrate / 1_000_000, streamBitrate.maxMbps)}
+                      onChange={(e) =>
+                        setDraftVideoSetting(
+                          'screenShareBitrate',
+                          Math.round(
+                            Math.min(Number(e.target.value), streamBitrate.maxMbps) * 1_000_000
+                          )
                         )
-                      )
-                    }
-                  />
-                  {streamBitrate.isCapped && (
-                    <button
-                      type="button"
-                      className="settings-bitrate-ghost-zone"
-                      onClick={bitrateGate.onActivate}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') bitrateGate.onActivate(e);
-                      }}
-                    >
-                      <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
-                      <PremiumChip
-                        label={`beyond ${streamBitrate.maxMbps} Mbps`}
-                        id={bitrateGate.describedById}
-                      />
-                    </button>
-                  )}
+                      }
+                    />
+                    {streamBitrate.isCapped && (
+                      <button
+                        type="button"
+                        className="settings-bitrate-ghost-zone"
+                        onClick={bitrateGate.onActivate}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') bitrateGate.onActivate(e);
+                        }}
+                      >
+                        <span aria-hidden="true" className="settings-bitrate-ghost-gradient" />
+                        <PremiumChip
+                          label={`beyond ${streamBitrate.maxMbps} Mbps`}
+                          id={bitrateGate.describedById}
+                        />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <h3 className="settings-subsection-title">Transport</h3>
 
           <div className="settings-row">
             <div className="settings-row-info">
-              <span className="settings-row-label">Quality of Service for Camera</span>
+              <span className="settings-row-label">Congestion Priority</span>
               <span className="settings-row-hint">
-                {
-                  'Marks camera traffic with DSCP tags so your network can prioritize it. Not all networks honor DSCP tags; some may ignore or strip them, so this setting may have no effect depending on you or your ISP\u2019s network configurations. '
-                }
                 {(() => {
-                  if (cameraPriority === 'off') return 'Currently off \u2014 no tagging applied.';
-                  if (cameraPriority === 'low')
-                    return 'Currently Low (DF) \u2014 minimal differentiation. (RFC 2474)';
-                  if (cameraPriority === 'medium')
-                    return 'Currently Default (AF43) \u2014 recommended for most networks. (RFC 2597)';
-                  return 'Currently High (EF) \u2014 highest priority. (RFC 5127)';
+                  if (degradationPreference === 'balanced')
+                    return 'How Concord adapts your video during network congestion. Currently Balanced \u2014 Concord decides whether to reduce resolution or framerate. A screen share already running uses a change the next time you share.';
+                  if (degradationPreference === 'maintain-framerate')
+                    return 'How Concord adapts your video during network congestion. Currently Prefer Smooth Video \u2014 keeps framerate by reducing resolution. A screen share already running uses a change the next time you share.';
+                  return 'How Concord adapts your video during network congestion. Currently Prefer Sharp Details \u2014 keeps resolution by reducing framerate. A screen share already running uses a change the next time you share.';
                 })()}
               </span>
             </div>
             <CustomSelect
+              ariaLabel="Congestion Priority"
               className="settings-select"
               options={[
-                { value: 'off', label: 'Off (No Tagging)' },
-                { value: 'low', label: 'Low (DF)' },
-                { value: 'medium', label: 'Default (AF43)' },
-                { value: 'high', label: 'High (EF)' },
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'maintain-framerate', label: 'Prefer Smooth Video' },
+                { value: 'maintain-resolution', label: 'Prefer Sharp Details' },
               ]}
-              value={cameraPriority}
-              onChange={(v) => setDraftVideoSetting('cameraPriority', v as VideoPriority)}
+              value={degradationPreference}
+              onChange={(v) =>
+                setDraftVideoSetting('degradationPreference', v as DegradationPreference)
+              }
             />
           </div>
 
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-label">Quality of Service for Screen Share</span>
-              <span className="settings-row-hint">
-                {
-                  'Marks screen share traffic with DSCP tags so your network can prioritize it. Not all networks honor DSCP tags; some may ignore or strip them, so this setting may have no effect depending on you or your ISP\u2019s network configurations. '
-                }
-                {(() => {
-                  if (screenSharePriority === 'off')
-                    return 'Currently off \u2014 no tagging applied.';
-                  if (screenSharePriority === 'low')
-                    return 'Currently Low (DF) \u2014 minimal differentiation. (RFC 2474)';
-                  if (screenSharePriority === 'medium')
-                    return 'Currently Default (AF42) \u2014 recommended for most networks. (RFC 2597)';
-                  return 'Currently High (EF) \u2014 highest priority. (RFC 5127)';
-                })()}
-              </span>
+          <div className="settings-group">
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">Quality of Service for Camera</span>
+                <span className="settings-row-hint">
+                  {
+                    'Marks camera traffic with DSCP tags so your network can prioritize it. Not all networks honor DSCP tags; some may ignore or strip them, so this setting may have no effect depending on you or your ISP\u2019s network configurations. '
+                  }
+                  {(() => {
+                    if (cameraPriority === 'off') return 'Currently off \u2014 no tagging applied.';
+                    if (cameraPriority === 'low')
+                      return 'Currently Low (DF) \u2014 minimal differentiation. (RFC 2474)';
+                    if (cameraPriority === 'medium')
+                      return 'Currently Default (AF43) \u2014 recommended for most networks. (RFC 2597)';
+                    return 'Currently High (EF) \u2014 highest priority. (RFC 5127)';
+                  })()}
+                </span>
+              </div>
+              <CustomSelect
+                ariaLabel="Quality of Service for Camera"
+                className="settings-select"
+                options={[
+                  { value: 'off', label: 'Off (No Tagging)' },
+                  { value: 'low', label: 'Low (DF)' },
+                  { value: 'medium', label: 'Default (AF43)' },
+                  { value: 'high', label: 'High (EF)' },
+                ]}
+                value={cameraPriority}
+                onChange={(v) => setDraftVideoSetting('cameraPriority', v as VideoPriority)}
+              />
             </div>
-            <CustomSelect
-              className="settings-select"
-              options={[
-                { value: 'off', label: 'Off (No Tagging)' },
-                { value: 'low', label: 'Low (DF)' },
-                { value: 'medium', label: 'Default (AF42)' },
-                { value: 'high', label: 'High (EF)' },
-              ]}
-              value={screenSharePriority}
-              onChange={(v) => setDraftVideoSetting('screenSharePriority', v as VideoPriority)}
-            />
+
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">Quality of Service for Screen Share</span>
+                <span className="settings-row-hint">
+                  {
+                    'Marks screen share traffic with DSCP tags so your network can prioritize it. Not all networks honor DSCP tags; some may ignore or strip them, so this setting may have no effect depending on you or your ISP\u2019s network configurations. '
+                  }
+                  {(() => {
+                    if (screenSharePriority === 'off')
+                      return 'Currently off \u2014 no tagging applied.';
+                    if (screenSharePriority === 'low')
+                      return 'Currently Low (DF) \u2014 minimal differentiation. (RFC 2474)';
+                    if (screenSharePriority === 'medium')
+                      return 'Currently Default (AF42) \u2014 recommended for most networks. (RFC 2597)';
+                    return 'Currently High (EF) \u2014 highest priority. (RFC 5127)';
+                  })()}
+                </span>
+              </div>
+              <CustomSelect
+                ariaLabel="Quality of Service for Screen Share"
+                className="settings-select"
+                options={[
+                  { value: 'off', label: 'Off (No Tagging)' },
+                  { value: 'low', label: 'Low (DF)' },
+                  { value: 'medium', label: 'Default (AF42)' },
+                  { value: 'high', label: 'High (EF)' },
+                ]}
+                value={screenSharePriority}
+                onChange={(v) => setDraftVideoSetting('screenSharePriority', v as VideoPriority)}
+              />
+            </div>
           </div>
         </>
       )}

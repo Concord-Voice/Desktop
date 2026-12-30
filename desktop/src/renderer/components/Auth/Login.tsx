@@ -18,7 +18,12 @@ import { bufferToBase64url } from '../../utils/crypto/base64url';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
 import { beginPostLoginHydrationGuard } from '../../services/system/postLoginHydrationLifecycle';
 import { useAuthStore } from '../../stores/auth/authStore';
-import { useClientConfigStore, usePasskeysSupported } from '../../stores/ui/clientConfigStore';
+import {
+  useClientConfigStore,
+  usePasskeysSupported,
+  useRegistrationPolicy,
+  type EmailPolicy,
+} from '../../stores/ui/clientConfigStore';
 import {
   apiFetch,
   ensureMachineId,
@@ -30,6 +35,7 @@ import {
   runtimeServerSelectionIsCurrent,
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import type { UserProfile } from '../../stores/auth/userStore';
@@ -44,11 +50,77 @@ import MFAMethodPicker, {
 } from './MFAMethodPicker';
 import { EmailPhoneContinuationSchema, useSignInEmailCode } from './signInEmailCode';
 
+function loginIdentifierMeta(emailPolicy: EmailPolicy): {
+  label: string;
+  inputType: 'email' | 'text';
+  placeholder: string;
+  autoComplete: string;
+  dividerLabel: string;
+} {
+  if (emailPolicy === 'disabled') {
+    return {
+      label: 'Username',
+      inputType: 'text',
+      placeholder: 'your_username',
+      autoComplete: 'username',
+      dividerLabel: 'or sign in with username',
+    };
+  }
+  if (emailPolicy === 'optional') {
+    return {
+      label: 'Email or Username',
+      inputType: 'text',
+      placeholder: 'you@example.com or username',
+      autoComplete: 'username',
+      dividerLabel: 'or sign in with email or username',
+    };
+  }
+  return {
+    label: 'Email',
+    inputType: 'email',
+    placeholder: 'you@example.com',
+    autoComplete: 'email',
+    dividerLabel: 'or sign in with email',
+  };
+}
+
+function validateLoginIdentifier(value: string, emailPolicy: EmailPolicy): string | undefined {
+  const trimmed = value.trim();
+  const emailRegex = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+  if (emailPolicy === 'disabled') {
+    if (!trimmed) return 'Username is required';
+    if (trimmed.includes('@')) {
+      return 'Email sign-in is disabled on this server; use your username.';
+    }
+    return undefined;
+  }
+  if (emailPolicy === 'optional') {
+    if (!trimmed) return 'Email or username is required';
+    if (trimmed.includes('@') && !emailRegex.test(trimmed)) return 'Invalid email format';
+    return undefined;
+  }
+  if (!value) return 'Email is required';
+  if (!emailRegex.test(value)) return 'Invalid email format';
+  return undefined;
+}
+
 function buildLoginRequestInit(
   formData: { email: string; password: string; rememberMe: boolean },
   machineId: string | null,
-  passkeyToken: string | null
+  passkeyToken: string | null,
+  emailPolicy: EmailPolicy = 'required'
 ): RequestInit {
+  const trimmed = formData.email.trim();
+  const isEmail = trimmed.includes('@');
+  let identityFields: Record<string, string>;
+  if (emailPolicy === 'disabled') {
+    identityFields = { identifier: trimmed };
+  } else if (emailPolicy === 'optional') {
+    identityFields = { identifier: trimmed, ...(isEmail ? { email: trimmed } : {}) };
+  } else {
+    identityFields = { email: formData.email };
+  }
+
   return {
     method: 'POST',
     headers: {
@@ -57,7 +129,7 @@ function buildLoginRequestInit(
     },
     credentials: 'include', // Include cookies for refresh token
     body: JSON.stringify({
-      email: formData.email,
+      ...identityFields,
       password: formData.password,
       remember_me: formData.rememberMe,
       ...(passkeyToken ? { passkey_token: passkeyToken } : {}),
@@ -89,6 +161,7 @@ const UserProfileSchema = z
     id: z.string().min(1),
     username: z.string(),
     email: z.string().optional(),
+    has_email: z.boolean().optional(),
     email_verified: z.boolean().optional(),
     mfa_setup_required: z.boolean().optional(),
     display_name: z.string().optional(),
@@ -380,6 +453,8 @@ const Login: React.FC<LoginProps> = ({
   const { begin: beginSSO } = useSSOFlow();
   const ssoAuthenticating = useSSOStore((state) => state.state.phase === 'authenticating');
   const passkeysSupported = usePasskeysSupported();
+  const { emailPolicy } = useRegistrationPolicy();
+  const identifierMeta = loginIdentifierMeta(emailPolicy);
   const [passkeyToken, setPasskeyToken] = useState<string | null>(null);
   const [passkeyEmail, setPasskeyEmail] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
@@ -456,12 +531,9 @@ const Login: React.FC<LoginProps> = ({
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
 
-    // Email validation
-    const emailRegex = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
-    if (!formData.email) {
-      newErrors.email = 'Email is required';
-    } else if (!emailRegex.test(formData.email)) {
-      newErrors.email = 'Invalid email format';
+    const identifierError = validateLoginIdentifier(formData.email, emailPolicy);
+    if (identifierError) {
+      newErrors.email = identifierError;
     }
 
     // Password validation
@@ -574,6 +646,7 @@ const Login: React.FC<LoginProps> = ({
     setIsSubmitting(true);
 
     try {
+      await requireSupportedVersion(requestSelection);
       console.debug('Logging in...');
 
       const machineId = await ensureMachineId(requestApiBase);
@@ -584,7 +657,7 @@ const Login: React.FC<LoginProps> = ({
       // Login with backend
       const response = await fetch(
         `${requestApiBase}/api/v1/auth/login`,
-        buildLoginRequestInit(formData, machineId, passkeyToken)
+        buildLoginRequestInit(formData, machineId, passkeyToken, emailPolicy)
       );
 
       const data = await parseLoginResponseJson(response, requestApiBase);
@@ -1172,7 +1245,6 @@ const Login: React.FC<LoginProps> = ({
           kdAlg
         );
         await fenceOriginAndOwnership();
-        // e2eeService.initialize handles PBKDF2→Argon2id migration automatically.
         // #2423: initialize() returns THIS invocation's commit receipt (null if
         // its guard declined the commit), captured BEFORE the origin/ownership
         // re-checks below. Otherwise, if ownership is lost in the microtask window
@@ -1780,7 +1852,7 @@ const Login: React.FC<LoginProps> = ({
           </div>
         )}
         {hasDefaultSSO && (
-          <div className="login-divider" role="separator" aria-label="or sign in with email">
+          <div className="login-divider" role="separator" aria-label={identifierMeta.dividerLabel}>
             <span className="login-divider__text">or</span>
           </div>
         )}
@@ -1792,16 +1864,17 @@ const Login: React.FC<LoginProps> = ({
               unlock your encrypted messages.
             </output>
           )}
-          {/* Email */}
+          {/* Email / Username */}
           <div className="form-group">
             <label htmlFor="login-email" className="form-label">
-              Email
+              {identifierMeta.label}
             </label>
             <input
               id="login-email"
-              type="email"
+              type={identifierMeta.inputType}
+              autoComplete={identifierMeta.autoComplete}
               className={`form-input ${errors.email ? 'error' : ''}`}
-              placeholder="you@example.com"
+              placeholder={identifierMeta.placeholder}
               value={formData.email}
               onChange={handleChange('email')}
               disabled={authBusy}

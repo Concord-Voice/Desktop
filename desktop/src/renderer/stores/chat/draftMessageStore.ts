@@ -98,6 +98,18 @@ export async function flushDraftPersistence(): Promise<void> {
   }
 }
 
+/**
+ * Encrypt the stored drafts again after the preferences key changed. The next
+ * launch deletes a draft blob that it cannot decrypt.
+ */
+export async function repersistDraftsUnderLiveKey(): Promise<void> {
+  const { drafts } = useDraftMessageStore.getState();
+  // An empty map would delete the stored blob.
+  if (Object.keys(drafts).length === 0) return;
+  scheduleEncryptedPersist(drafts);
+  await flushDraftPersistence();
+}
+
 function parseEncryptedEnvelope(raw: string): EncryptedDraftEnvelope | null {
   try {
     const parsed = JSON.parse(raw) as unknown;

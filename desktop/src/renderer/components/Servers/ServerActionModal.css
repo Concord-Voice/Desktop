@@ -87,3 +87,27 @@
   transform: translateX(2px);
   color: var(--accent-primary);
 }
+
+.server-action-not-now {
+  display: block;
+  min-height: 44px;
+  margin: 12px auto 0;
+  padding: 10px 20px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: calc(14px * var(--font-scale, 1));
+  cursor: pointer;
+}
+
+.server-action-not-now:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.server-action-not-now:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}

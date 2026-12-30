@@ -81,9 +81,13 @@
   flex: 1;
 }
 
+/* Sits between the banner and the body, not inside the body: the body scrolls,
+   and a scroll container clips anything pulled above its top edge. */
 .dm-profile-modal-header {
   margin-top: -40px;
+  padding: 0 24px;
   display: flex;
+  flex-shrink: 0;
 }
 
 .dm-profile-modal-avatar {
@@ -93,23 +97,30 @@
 }
 
 .dm-profile-modal-avatar-img {
+  /* Keeps a failed image at 80px. Inline, its alt text could spread over the
+     buttons that scroll under this fixed header. */
+  display: block;
   width: 100%;
   height: 100%;
   border-radius: 50%;
+  background: var(--bg-tertiary);
   object-fit: cover;
   border: 4px solid var(--bg-primary);
 }
 
+/* Fallback fill and label for a peer without a colour scheme; the inline
+   identity style overrides both. */
 .dm-profile-modal-avatar-initial {
   width: 100%;
   height: 100%;
   border-radius: 50%;
+  background: var(--bg-tertiary);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 32px;
   font-weight: 600;
-  color: #fff;
+  color: var(--text-primary);
   border: 4px solid var(--bg-primary);
   box-sizing: border-box;
 }

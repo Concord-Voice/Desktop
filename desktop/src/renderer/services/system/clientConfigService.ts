@@ -214,6 +214,18 @@ export class ClientConfigService {
         auth: {
           oauthProviders: [...descriptor.auth.oauthProviders],
           ...(descriptor.auth.phoneMfa !== undefined ? { phoneMfa: descriptor.auth.phoneMfa } : {}),
+          emailVerificationRequired: descriptor.registration.emailVerificationRequired,
+          serviceInviteRequired: descriptor.registration.serviceInviteRequired,
+          emailPolicy: descriptor.registration.emailPolicy,
+          agePolicy: descriptor.registration.agePolicy,
+          localRecoveryModes: [...descriptor.registration.localRecoveryModes],
+          mfaRequiredAtSignup: descriptor.registration.mfaRequiredAtSignup,
+          ...(descriptor.registration.termsUrl
+            ? { termsUrl: descriptor.registration.termsUrl }
+            : {}),
+          ...(descriptor.registration.privacyPolicyUrl
+            ? { privacyPolicyUrl: descriptor.registration.privacyPolicyUrl }
+            : {}),
         },
         features: {
           ...(descriptor.capabilities.activityHistorySupported !== undefined
