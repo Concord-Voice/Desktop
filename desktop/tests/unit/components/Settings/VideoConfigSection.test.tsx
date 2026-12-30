@@ -1686,8 +1686,8 @@ describe('VideoConfigSection', () => {
     it('calls setDraftVideoSetting for degradationPreference', () => {
       renderComponent();
       const selects = screen.getAllByTestId('custom-select');
-      // Fifth select (index 4) is degradation preference
-      fireEvent.change(selects[4], { target: { value: 'maintain-framerate' } });
+      // Congestion Priority is the first select in Transport, before the two QoS selects.
+      fireEvent.change(selects[selects.length - 3], { target: { value: 'maintain-framerate' } });
       expect(mockSetDraftVideoSetting).toHaveBeenCalledWith(
         'degradationPreference',
         'maintain-framerate'

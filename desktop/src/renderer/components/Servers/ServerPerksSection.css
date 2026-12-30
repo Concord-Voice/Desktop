@@ -1,0 +1,76 @@
+/* The Perks card on the Server Boost page. Each perk is one .server-perk block. */
+
+.server-perk {
+  padding: 16px 0;
+}
+
+.settings-section-title + .server-perk {
+  padding-top: 0;
+}
+
+.server-perk:last-child {
+  padding-bottom: 0;
+}
+
+/* Perks are unrelated settings, so a line divides them. */
+.server-perk + .server-perk {
+  border-top: 1px solid var(--border-color);
+}
+
+.server-perk:focus {
+  outline: none;
+}
+
+.server-perk:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 4px;
+}
+
+.server-perk__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.server-perk__row > .settings-row-info {
+  flex: 1 1 220px;
+}
+
+.server-perk__title {
+  margin: 0;
+  font-size: calc(15px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Muted by colour, not by opacity: the text must still pass contrast. */
+.server-perk__title--locked,
+.server-perk__lock {
+  color: var(--text-secondary);
+}
+
+.server-perk__lock {
+  flex-shrink: 0;
+}
+
+.server-perk__chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.server-perk__saved {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 10px 0 0 28px;
+  font-size: calc(13px * var(--font-scale, 1));
+  color: var(--text-secondary);
+}

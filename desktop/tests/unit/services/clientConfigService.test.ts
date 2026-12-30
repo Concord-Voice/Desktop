@@ -577,7 +577,7 @@ describe('clientConfigService', () => {
         status: 'supported',
       });
       expect(useClientConfigStore.getState().serverCapabilities).toEqual({
-        auth: { oauthProviders: ['google'] },
+        auth: { oauthProviders: ['google'], emailVerificationRequired: true },
         features: { activityHistorySupported: true },
       });
     });

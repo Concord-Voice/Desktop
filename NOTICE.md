@@ -195,7 +195,7 @@ bundle (desktop):
 | @lukeed/csprng | 1.1.0 | MIT | https://github.com/lukeed/csprng |
 | @lukeed/uuid | 2.0.1 | MIT | https://github.com/lukeed/uuid |
 | @msgpack/msgpack | 3.1.3 | ISC | https://github.com/msgpack/msgpack-javascript |
-| @noble/hashes | 2.5.0 | MIT | https://github.com/paulmillr/noble-hashes |
+| @noble/hashes | 2.5.1 | MIT | https://github.com/paulmillr/noble-hashes |
 | @remix-run/route-pattern | 0.22.1 | MIT | https://github.com/remix-run/remix |
 | @socket.io/component-emitter | 3.1.2 | MIT | https://github.com/socketio/emitter |
 | @types/debug | 4.1.13 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
@@ -273,7 +273,7 @@ bundle (desktop):
 | lodash.isequal | 4.5.0 | MIT | https://github.com/lodash/lodash |
 | longest-streak | 3.1.0 | MIT | https://github.com/wooorm/longest-streak |
 | lowlight | 3.3.0 | MIT | https://github.com/wooorm/lowlight |
-| lucide-react | 1.92.0 | ISC | https://github.com/lucide-icons/lucide |
+| lucide-react | 1.96.0 | ISC | https://github.com/lucide-icons/lucide |
 | markdown-table | 3.1.0 | MIT | https://github.com/wooorm/markdown-table |
 | mdast-util-find-and-replace | 3.0.5 | MIT | https://github.com/syntax-tree/mdast-util-find-and-replace |
 | mdast-util-from-markdown | 2.1.0 | MIT | https://github.com/syntax-tree/mdast-util-from-markdown |
@@ -290,7 +290,7 @@ bundle (desktop):
 | mdast-util-to-hast | 13.2.2 | MIT | https://github.com/syntax-tree/mdast-util-to-hast |
 | mdast-util-to-markdown | 2.2.6 | MIT | https://github.com/syntax-tree/mdast-util-to-markdown |
 | mdast-util-to-string | 4.0.0 | MIT | https://github.com/syntax-tree/mdast-util-to-string |
-| mediasoup-client | 3.27.1 | ISC | https://github.com/versatica/mediasoup-client |
+| mediasoup-client | 3.29.0 | ISC | https://github.com/versatica/mediasoup-client |
 | micromark-core-commonmark | 2.0.4 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark |
 | micromark-extension-gfm-autolink-literal | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-autolink-literal |
 | micromark-extension-gfm-footnote | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-footnote |
@@ -320,7 +320,7 @@ bundle (desktop):
 | micromark-util-symbol | 2.0.1 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-util-symbol |
 | micromark-util-types | 2.0.3 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-util-types |
 | micromark | 4.0.3 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark |
-| minisearch | 7.2.0 | MIT | https://github.com/lucaong/minisearch |
+| minisearch | 7.3.0 | MIT | https://github.com/lucaong/minisearch |
 | ms | 2.0.0 | MIT | https://github.com/zeit/ms |
 | ms | 2.1.3 | MIT | https://github.com/vercel/ms |
 | p-limit | 2.3.0 | MIT | https://github.com/sindresorhus/p-limit |
@@ -377,7 +377,7 @@ bundle (desktop):
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |
 | yargs | 15.4.1 | MIT | https://github.com/yargs/yargs |
 | zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| zustand | 5.1.0 | MIT | https://github.com/pmndrs/zustand |
+| zustand | 5.1.1 | MIT | https://github.com/pmndrs/zustand |
 | zwitch | 2.0.4 | MIT | https://github.com/wooorm/zwitch |
 
 ---
@@ -389,7 +389,7 @@ bundle (desktop):
 | Package | Version | License | Repository |
 |---|---|---|---|
 | @hono/node-server | 2.1.8 | MIT | https://github.com/honojs/node-server |
-| @modelcontextprotocol/sdk | 1.32.2 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/sdk | 1.32.3 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts |
 | ajv-formats | 3.0.1 | MIT | https://github.com/ajv-validator/ajv-formats |
 | ajv | 8.20.0 | MIT | https://github.com/ajv-validator/ajv |

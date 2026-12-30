@@ -9,6 +9,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { ServerWithRole } from '../../types/server';
+import { ServerRoleSchema } from '../../types/ws-events';
 import {
   MAX_ICON_SIZE,
   MAX_BANNER_SIZE,
@@ -101,7 +102,7 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
 
       const serverWithRole: ServerWithRole = {
         ...data.server,
-        role: data.role as ServerWithRole['role'],
+        role: ServerRoleSchema.parse(data.role),
       };
       useServerStore.getState().addServer(serverWithRole);
 

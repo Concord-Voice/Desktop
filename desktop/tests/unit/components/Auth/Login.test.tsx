@@ -12,6 +12,9 @@ import {
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
 // Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -354,6 +357,19 @@ describe('Login', () => {
   });
 
   // ── Successful Login ───────────────────────────────────────────────────
+
+  it('sends no password when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    const user = userEvent.setup();
+    render(<Login {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('Enter your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText('Sign In'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('submits login and calls onSuccess', async () => {
     mockFetch.mockResolvedValueOnce({

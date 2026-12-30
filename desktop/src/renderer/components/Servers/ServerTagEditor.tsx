@@ -1,7 +1,7 @@
 import React from 'react';
-import { Lock } from 'lucide-react';
 import type { ServerTag } from '../../types/server';
 import ServerTagBadge from '../common/ServerTagBadge';
+import LockedPerk from './LockedPerk';
 import {
   DEFAULT_SERVER_TAG_COLOR,
   DEFAULT_SERVER_TAG_ICON,
@@ -29,6 +29,8 @@ export interface ServerTagEditorProps {
   disabled?: boolean;
   /** Validation or server error for the server tag section. */
   error?: string;
+  /** Given only when the viewer can buy a boost for this server. */
+  onSeePlans?: () => void;
   onChangeDraft: (next: ServerTag) => void;
   onRemoveTag: () => void;
 }
@@ -41,10 +43,11 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
   canManageServer,
   disabled = false,
   error,
+  onSeePlans,
   onChangeDraft,
   onRemoveTag,
 }) => {
-  const editDisabled = disabled || !canManageServer || !allowServerTag;
+  const editDisabled = disabled || !canManageServer;
   const textValue = draft?.text ?? '';
   const iconValue = draft?.icon ?? DEFAULT_SERVER_TAG_ICON;
   const colorValue = draft?.color ?? DEFAULT_SERVER_TAG_COLOR;
@@ -61,11 +64,47 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
     color: colorValue,
   };
 
+  const clearedNote = dirty && draft === null && (
+    <output className="server-tag-editor__cleared-note">
+      Server tag will be removed when you save changes.
+    </output>
+  );
+  const errorNote = error && (
+    <div className="form-error" role="alert">
+      {error}
+    </div>
+  );
+
+  if (!allowServerTag) {
+    return (
+      <div id="section-server-tag">
+        <LockedPerk
+          name="Server Tag"
+          benefit="A short badge on your server header and invites that members can wear."
+          flag="allowServerTag"
+          onSeePlans={onSeePlans}
+        />
+        {/* The server hides a tag it keeps after a downgrade, so this cannot depend on one. */}
+        {canRemove && (
+          <div className="server-perk__saved">
+            {savedTag && <ServerTagBadge tag={savedTag} size="sm" />}
+            <span>Any tag you set before is kept for your next boost.</span>
+            <button type="button" className="server-settings-link-btn" onClick={onRemoveTag}>
+              Remove saved tag
+            </button>
+          </div>
+        )}
+        {clearedNote}
+        {errorNote}
+      </div>
+    );
+  }
+
   return (
-    <div className="settings-section server-tag-editor" id="section-server-tag">
+    <div className="server-tag-editor" id="section-server-tag">
       <div className="server-tag-editor__header">
         <div>
-          <h2 className="settings-section-title">Server Tag</h2>
+          <h3 className="server-perk__title">Server Tag</h3>
           <p className="form-hint">
             A short badge shown on your server header and invites. Members can also opt in to wear
             it next to their name across Concord.
@@ -77,21 +116,7 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
         </div>
       </div>
 
-      {!allowServerTag && (
-        <div className="server-tag-editor__lock-banner" role="note">
-          <Lock size={14} aria-hidden="true" />
-          <span>
-            Server tags require <strong>Mach 2</strong> or higher. Saving other server settings will
-            not clear a previously saved tag.
-          </span>
-        </div>
-      )}
-
-      {dirty && draft === null && (
-        <output className="server-tag-editor__cleared-note">
-          Server tag will be removed when you save changes.
-        </output>
-      )}
+      {clearedNote}
 
       <div className="form-group">
         <label htmlFor="server-tag-text-input" className="form-label">
@@ -184,11 +209,7 @@ const ServerTagEditor: React.FC<ServerTagEditorProps> = ({
         </fieldset>
       </div>
 
-      {error && (
-        <div className="form-error" role="alert">
-          {error}
-        </div>
-      )}
+      {errorNote}
 
       {canRemove && (
         <div className="server-tag-editor__footer">

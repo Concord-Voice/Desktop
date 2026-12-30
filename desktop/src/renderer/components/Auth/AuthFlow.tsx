@@ -8,6 +8,11 @@ import { useSSOStore } from '../../stores/auth/ssoStore';
 import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { clientConfigService } from '../../services/system/clientConfigService';
+import {
+  isEmailVerificationGateSatisfied,
+  selectEffectiveRegistrationPolicy,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
 import { bootConnection } from '../../services/system/bootConnection';
 import {
   getApiBase,
@@ -18,11 +23,11 @@ import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
 import ConnectionSelector from './ConnectionSelector';
 import Register from './Register';
 import Login from './Login';
-import AccountRecovery from './AccountRecovery';
 import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
+const AccountRecovery = lazy(() => import('./AccountRecovery'));
 const ConnectionsManager = lazy(() => import('../Connections/ConnectionsManager'));
 const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
 const SignupAgeVerification = lazy(() => import('./SignupAgeVerification'));
@@ -265,6 +270,14 @@ const AuthFlow: React.FC = () => {
     setStep('email-verification');
   };
 
+  const handleDirectRegistrationSuccess = (data: { mfaSetupRequired: boolean }) => {
+    if (data.mfaSetupRequired) {
+      setStep('mfa-setup');
+      return;
+    }
+    navigate('/app/dms');
+  };
+
   const handleVerificationSuccess = () => {
     const gate = useJurisdictionGateStore.getState();
     const age = useAgeStatusStore.getState().status;
@@ -300,9 +313,11 @@ const AuthFlow: React.FC = () => {
     useAuthStore.getState().setRememberMe(data.rememberMe);
     if (data.user) {
       useUserStore.getState().setUser(data.user);
+      const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
 
       // Gate unverified users behind email verification (same as registration)
-      if (data.user.email_verified === false) {
+      // unless email policy is disabled or optional with no email configured.
+      if (!isEmailVerificationGateSatisfied(data.user, emailPolicy)) {
         useAuthStore.getState().setEmailVerified(false);
         setStep('email-verification');
         return;
@@ -392,6 +407,7 @@ const AuthFlow: React.FC = () => {
           <Register
             onBack={handleBack}
             onSuccess={handleRegistrationSuccess}
+            onDirectSuccess={handleDirectRegistrationSuccess}
             onSwitchToLogin={handleSwitchToLogin}
           />
         </div>
@@ -446,10 +462,12 @@ const AuthFlow: React.FC = () => {
 
       {step === 'forgot-password' && (
         <div key="forgot-password" className="auth-screen">
-          <AccountRecovery
-            onBack={() => setStep('hosted-login')}
-            onComplete={() => setStep('hosted-login')}
-          />
+          <Suspense fallback={null}>
+            <AccountRecovery
+              onBack={() => setStep('hosted-login')}
+              onComplete={() => setStep('hosted-login')}
+            />
+          </Suspense>
         </div>
       )}
     </main>
