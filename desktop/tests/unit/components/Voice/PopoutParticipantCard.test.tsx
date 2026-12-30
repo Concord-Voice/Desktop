@@ -334,7 +334,9 @@ describe('PopoutParticipantCard', () => {
       expect(srText(container)).toBeNull();
       expect(container.querySelector('.lucide-audio-lines')).toBeNull();
       expect(container.querySelector('[data-disconnected="true"]')).not.toBeNull();
+      expect(container.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
       expect(screen.getByText('(disconnected)')).toBeInTheDocument();
+      expect(screen.getByTitle(/ — Disconnected — waiting to reconnect…$/)).toBeInTheDocument();
     });
   });
 

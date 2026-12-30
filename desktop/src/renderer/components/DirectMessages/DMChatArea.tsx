@@ -7,16 +7,7 @@ import React, {
   useEffect,
   useSyncExternalStore,
 } from 'react';
-import {
-  Ellipsis,
-  MessageSquare,
-  Users,
-  Phone,
-  Timer,
-  Eraser,
-  Volume2,
-  WifiOff,
-} from 'lucide-react';
+import { Ellipsis, MessageSquare, Users, Phone, Timer, Eraser, Volume2 } from 'lucide-react';
 import MessageList, { type MessageListHandle } from '../Chat/MessageList';
 import DMPinnedMessagesPanel from './DMPinnedMessagesPanel';
 import { getPins } from '../../services/messaging/pinService';
@@ -60,7 +51,7 @@ import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { expirationClause, expirationControlLabel } from '../Chat/MessageExpirationIndicator';
 import { useHoverIntent } from '../../hooks/ui/useHoverIntent';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from '../Voice/VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import {
   resolveDMCallParticipants,
@@ -172,7 +163,6 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const disconnectedCount = participants.filter((p) => p.isDisconnected).length;
-  const allDisconnected = participants.length > 0 && disconnectedCount === participants.length;
   const hasOverflow = participants.length > DM_CALL_ROSTER_BAR_MAX_VISIBLE;
   const visibleParticipants =
     expanded || !hasOverflow ? participants : participants.slice(0, DM_CALL_ROSTER_BAR_MAX_VISIBLE);
@@ -185,15 +175,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
   return (
     <div className="dm-call-roster-bar">
       <div className="dm-call-roster-bar__summary">
-        {allDisconnected ? (
-          <WifiOff
-            size={14}
-            aria-hidden="true"
-            className="dm-call-roster-bar__icon dm-call-roster-bar__icon--disconnected"
-          />
-        ) : (
-          <Volume2 size={14} aria-hidden="true" className="dm-call-roster-bar__icon" />
-        )}
+        <Volume2 size={14} aria-hidden="true" className="dm-call-roster-bar__icon" />
         <span>{countText}</span>
       </div>
       <div className="dm-call-roster-bar__chips">
@@ -201,7 +183,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
           <button
             key={p.userId}
             type="button"
-            className={`dm-call-roster-bar__chip${p.isDisconnected ? ' dm-call-roster-bar__chip--disconnected' : ''}`}
+            className="dm-call-roster-bar__chip"
             title={
               p.isDisconnected
                 ? `${p.displayName} — Disconnected — waiting to reconnect…`
@@ -218,11 +200,10 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
                 disconnected={p.isDisconnected}
               />
             </span>
-            <VoiceDisconnectNameChip
+            <VoiceDisconnectName
               displayName={p.displayName}
               disconnected={p.isDisconnected}
               isLocal={p.userId === currentUserId}
-              compact
             />
           </button>
         ))}

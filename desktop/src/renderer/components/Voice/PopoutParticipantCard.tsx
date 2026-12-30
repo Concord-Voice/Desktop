@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AudioLines, HeadphoneOff, Lock, MicOff, Monitor, VolumeX } from 'lucide-react';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from './VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from './VoiceDisconnectBadge';
 import { useRenderStateReporter } from '../../hooks/voice/useRenderStateReporter';
 import { useAudioSettingsStore } from '../../stores/audio/audioSettingsStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
@@ -111,13 +111,17 @@ export const PopoutParticipantCard: React.FC<PopoutParticipantCardProps> = ({
         </div>
       )}
       <div className="popout-card__meta">
-        <span className="popout__chip" title={displayName}>
+        <span
+          className="popout__chip"
+          title={
+            disconnected ? `${displayName} — Disconnected — waiting to reconnect…` : displayName
+          }
+        >
           {speaking && <AudioLines size={12} aria-hidden="true" />}
-          <VoiceDisconnectNameChip
+          <VoiceDisconnectName
             displayName={displayName}
             disconnected={disconnected}
             isLocal={isLocal}
-            compact
           />
           {states.length > 0 && <span className="popout__sr-only">{`, ${states.join(', ')}`}</span>}
         </span>

@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-10-realtime-voice-participant-tracking-design.md`
 
+**Superseded in part (2026-12-30):** the disconnect visuals below (name chip, dashed ring, disc, tile border, caption, all-disconnected call badge) were replaced by one icon on the avatar and `<VoiceDisconnectName />`. See UI-1 and section 5.3 of the spec.
+
 ## Global Constraints
 
 - **Zero new Zustand stores**: Stay strictly at **45 stores** (extend `voiceStore.ts` and add non-persisted `dialogElement` to `settingsOverlayStore.ts`; update `tests/helpers/store-helpers.ts` for all new preserved fields).
