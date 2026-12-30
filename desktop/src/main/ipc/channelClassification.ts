@@ -178,6 +178,14 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'pip:setAlwaysOnTop': 'connection-bound',
   'pip:return': 'app-global-mutate',
 
+  // Contract v51. The claim and the reset can open a native question over the shared window.
+  // The other two answer from the sender's own address, also for a restored session in the
+  // background.
+  'credential:claimRealm': 'app-global-mutate',
+  'credential:resetAccountMemory': 'app-global-mutate',
+  'credential:recallAccount': 'connection-bound',
+  'credential:rememberAccount': 'connection-bound',
+
   // saas only: deep links, the remote-SPA cache and billing.
   'deeplink:forget': 'saas-only',
   'deeplink:renderer-ready': 'saas-only',

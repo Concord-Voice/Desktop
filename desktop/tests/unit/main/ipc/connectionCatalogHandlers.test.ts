@@ -102,6 +102,7 @@ function makeDeps(overrides: Partial<ConnectionCatalogDeps> = {}): ConnectionCat
     removePersistedConnection: vi.fn().mockResolvedValue(undefined),
     clearActiveProfileIfOrigin: vi.fn(),
     removeProfileDir: vi.fn(),
+    forgetAccounts: vi.fn(),
     disposeConnectionView: vi.fn(),
     activateConnection: vi.fn(() => true),
     openApproved: vi.fn().mockResolvedValue({ status: 'opened', serviceId: SELF_ID }),
@@ -204,6 +205,7 @@ describe('connectionCatalogHandlers (Desktop#88)', () => {
         order.push('revoke');
         return true;
       }),
+      forgetAccounts: vi.fn(() => order.push('forget-accounts')),
       removePersistedConnection: vi.fn(async () => {
         order.push('remove-persisted');
       }),
@@ -221,6 +223,7 @@ describe('connectionCatalogHandlers (Desktop#88)', () => {
       'evict-custody',
       'clear-files',
       'revoke',
+      'forget-accounts',
       'remove-persisted',
       'clear-reachability',
       'clear-active',

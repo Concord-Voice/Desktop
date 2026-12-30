@@ -39,6 +39,8 @@ export interface ConnectionCatalogDeps {
   removePersistedConnection(serviceId: ServiceId): Promise<void>;
   clearActiveProfileIfOrigin(origin: string): void;
   removeProfileDir(origin: string): void;
+  /** What this device remembers about the accounts of `origin` (accountMemory.ts). */
+  forgetAccounts(origin: string): void;
   disposeConnectionView(connectionId: ConnectionRecord['connectionId']): void;
   activateConnection(serviceId: ServiceId): boolean;
   openApproved(opener: ConnectionSender, origin: string): Promise<ConnectionCreateResult>;
@@ -223,7 +225,7 @@ async function forgetConnection(
   if (deps.isCreateInFlight(target.origin)) return { status: 'rejected', reason: 'busy' };
 
   // Strict teardown order: dispose view -> clear custody -> revoke approval ->
-  // remove connections.json -> clear reachability & active-profile -> remove dir.
+  // forget accounts -> remove connections.json -> clear reachability & active-profile -> remove dir.
   const live = liveConnections().find(
     (record) => record.serviceId === target.serviceId && record.state !== 'disposed'
   );
@@ -244,6 +246,7 @@ async function forgetConnection(
   deps.clearProfileCustodyFiles(target.origin);
   const revoked = deps.revokeApproval(target.origin);
   if (!revoked) return { status: 'rejected', reason: 'revoke-failed' };
+  deps.forgetAccounts(target.origin);
 
   try {
     await deps.removePersistedConnection(target.serviceId);

@@ -1,0 +1,154 @@
+// What this device knows about each account: that it uses the split credential (by realm),
+// and its public key (by address). See ADR-0051 and the Desktop design, section 4.
+//
+// What breaks it: answering "not split" when the file cannot be read. The app would then
+// send a legacy proof, which a hostile server can use to guess the password offline.
+import { createHash } from 'node:crypto';
+import { isRealm, realmAt } from './credentialRealms';
+import { isObject, isWebOrigin, readStrictJson, writeStrictJson } from './strictJsonFile';
+import type { AccountRecall, AccountMemoryRefusal } from '../shared/credentialMemory';
+
+const FILE = 'account-memory.json';
+const MAX_GROUPS = 256;
+const MAX_NAMES_PER_GROUP = 1024;
+const MAX_NAMES = 4;
+const MAX_NAME_LENGTH = 320;
+const SHA256 = /^[0-9a-f]{64}$/;
+/** A public key as the server sends it: base64 of an RSA-4096 SPKI is about 740 characters. */
+const PUBLIC_KEY = /^[A-Za-z0-9+/]{64,2048}={0,2}$/;
+
+type Names = Readonly<Record<string, string>>;
+
+interface MemoryFile {
+  readonly version: 1;
+  /** realm -> names of the accounts that use the split credential. */
+  readonly split: Readonly<Record<string, readonly string[]>>;
+  /** address -> name -> public key. */
+  readonly keys: Readonly<Record<string, Names>>;
+}
+
+const EMPTY: MemoryFile = { version: 1, split: {}, keys: {} };
+
+const isHash = (v: unknown): v is string => typeof v === 'string' && SHA256.test(v);
+export const isPublicKeyText = (v: unknown): v is string =>
+  typeof v === 'string' && PUBLIC_KEY.test(v);
+
+function isMemoryFile(v: unknown): v is MemoryFile {
+  if (!isObject(v) || v.version !== 1 || !isObject(v.split) || !isObject(v.keys)) return false;
+  const split = Object.entries(v.split);
+  const keys = Object.entries(v.keys);
+  return (
+    split.length <= MAX_GROUPS &&
+    keys.length <= MAX_GROUPS &&
+    split.every(
+      ([realm, names]) =>
+        isRealm(realm) &&
+        Array.isArray(names) &&
+        names.length <= MAX_NAMES_PER_GROUP &&
+        names.every(isHash)
+    ) &&
+    keys.every(([origin, names]) => {
+      if (!isWebOrigin(origin) || !isObject(names)) return false;
+      const entries = Object.entries(names);
+      return (
+        entries.length <= MAX_NAMES_PER_GROUP &&
+        entries.every(([name, key]) => isHash(name) && isPublicKeyText(key))
+      );
+    })
+  );
+}
+
+/** The same form for writing and looking up: trimmed and in lower case, as the server does it. */
+function hashName(scope: string, name: string): string {
+  return createHash('sha256').update(`${scope}\0${name.trim().toLowerCase()}`).digest('hex');
+}
+
+export function isNameList(v: unknown): v is readonly string[] {
+  return (
+    Array.isArray(v) &&
+    v.length > 0 &&
+    v.length <= MAX_NAMES &&
+    v.every((n) => typeof n === 'string' && n.length <= MAX_NAME_LENGTH && n.trim() !== '')
+  );
+}
+
+function load(): MemoryFile | 'unreadable' | 'damaged' {
+  const file = readStrictJson(FILE, isMemoryFile);
+  if (file.status === 'ok') return file.value;
+  return file.status === 'missing' ? EMPTY : file.status;
+}
+
+/**
+ * What is known about the account with one of `names` at `origin`: whether it is split, and
+ * every remembered public key, here and at the other addresses of the same realm.
+ */
+export function recallAccount(origin: string, names: readonly string[]): AccountRecall {
+  const memory = load();
+  if (typeof memory === 'string') return { status: 'rejected', reason: memory };
+  const at = realmAt(origin);
+  if (at === null) return { status: 'rejected', reason: 'no-realm' };
+  const marks = Object.hasOwn(memory.split, at.realm) ? memory.split[at.realm] : [];
+  const publicKeys = new Set<string>();
+  for (const address of at.origins) {
+    if (!Object.hasOwn(memory.keys, address)) continue;
+    for (const name of names) {
+      const key = memory.keys[address][hashName(address, name)];
+      if (key !== undefined) publicKeys.add(key);
+    }
+  }
+  return {
+    status: 'ok',
+    split: names.some((name) => marks.includes(hashName(at.realm, name))),
+    publicKeys: [...publicKeys],
+  };
+}
+
+/**
+ * Stores the public key of an account key that just opened. `split`: it opened under a split
+ * descriptor, which also stores the mark and replaces an older key. A key that opened under
+ * a legacy wrap only fills an empty entry: a hostile server may have chosen it.
+ */
+export function rememberAccount(
+  origin: string,
+  names: readonly string[],
+  publicKey: string,
+  split: boolean
+): AccountMemoryRefusal | null {
+  const memory = load();
+  if (typeof memory === 'string') return memory;
+  const known = Object.hasOwn(memory.keys, origin) ? memory.keys[origin] : {};
+  const offered = Object.fromEntries(names.map((name) => [hashName(origin, name), publicKey]));
+  let next: MemoryFile = {
+    ...memory,
+    keys: { ...memory.keys, [origin]: split ? { ...known, ...offered } : { ...offered, ...known } },
+  };
+  if (split) {
+    const at = realmAt(origin);
+    if (at === null) return 'no-realm';
+    const old = Object.hasOwn(memory.split, at.realm) ? memory.split[at.realm] : [];
+    const marks = new Set([...old, ...names.map((name) => hashName(at.realm, name))]);
+    next = { ...next, split: { ...memory.split, [at.realm]: [...marks] } };
+  }
+  return isMemoryFile(next) && writeStrictJson(FILE, next) ? null : 'failed';
+}
+
+/**
+ * "Forget connection": drops the keys of `origin`, and the marks of its realm unless another
+ * saved address has the same realm. The realm entry itself stays (credentialRealms.ts).
+ */
+export function forgetAccounts(origin: string, saved: readonly string[]): boolean {
+  const memory = load();
+  if (typeof memory === 'string') return false;
+  const { [origin]: _keys, ...keys } = memory.keys;
+  const at = realmAt(origin);
+  let split = memory.split;
+  if (at !== null && !at.origins.some((other) => other !== origin && saved.includes(other))) {
+    const { [at.realm]: _marks, ...rest } = split;
+    split = rest;
+  }
+  return writeStrictJson(FILE, { version: 1, split, keys });
+}
+
+export const isMemoryDamaged = (): boolean => load() === 'damaged';
+
+export const resetAccountMemory = (): boolean => writeStrictJson(FILE, EMPTY);

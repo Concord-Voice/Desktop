@@ -28,6 +28,12 @@ import type {
   SSOCompletionResult,
   SSOSignInResult,
 } from '../shared/sso';
+import type {
+  AccountRecall,
+  AccountRememberRequest,
+  AccountRememberResult,
+  RealmClaimResult,
+} from '../shared/credentialMemory';
 import type { SpaFallbackDiagnostic } from '../shared/spaIpcTypes';
 import type { GpuInfoResult } from '../shared/gpuInfo';
 import type { WebAuthnCeremonyRequest, WebAuthnCeremonyResult } from '../shared/webauthnCeremony';
@@ -261,6 +267,23 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('connection:clearSignIn', serviceId) as Promise<ConnectionMutationResult>,
     forget: (serviceId: string) =>
       ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
+  },
+
+  // Split login credential (contract v51). A missing namespace means a shell that cannot
+  // check a server's identity: the renderer then stops before it uses the password.
+  credential: {
+    claimRealm: (realm: string, apiBase: string) =>
+      ipcRenderer.invoke('credential:claimRealm', realm, apiBase) as Promise<RealmClaimResult>,
+    recallAccount: (names: readonly string[], apiBase: string) =>
+      ipcRenderer.invoke('credential:recallAccount', names, apiBase) as Promise<AccountRecall>,
+    rememberAccount: (request: AccountRememberRequest, apiBase: string) =>
+      ipcRenderer.invoke(
+        'credential:rememberAccount',
+        request,
+        apiBase
+      ) as Promise<AccountRememberResult>,
+    resetAccountMemory: () =>
+      ipcRenderer.invoke('credential:resetAccountMemory') as Promise<boolean>,
   },
 
   // SPA self-heal (#753, ADR-0001): renderer signals chunk-load failure or
@@ -1088,6 +1111,17 @@ export interface ElectronAPI {
     setLabel?: (serviceId: string, label: string | null) => Promise<ConnectionMutationResult>;
     clearSignIn?: (serviceId: string) => Promise<ConnectionMutationResult>;
     forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
+  };
+
+  /** Split login credential (contract v51): absent on an older shell. */
+  credential?: {
+    claimRealm: (realm: string, apiBase: string) => Promise<RealmClaimResult>;
+    recallAccount: (names: readonly string[], apiBase: string) => Promise<AccountRecall>;
+    rememberAccount: (
+      request: AccountRememberRequest,
+      apiBase: string
+    ) => Promise<AccountRememberResult>;
+    resetAccountMemory: () => Promise<boolean>;
   };
 
   /**

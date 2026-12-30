@@ -190,7 +190,9 @@ function showExisting(deps: ViewDeps, origin: string): ConnectionCreateResult | 
 }
 
 /** Null while the opener is still a live primary at its admitted generation AND foreground. */
-function openerRefusal(opener: ConnectionSender): CreateRefusal | null {
+export function openerRefusal(
+  opener: ConnectionSender
+): 'untrusted-sender' | 'not-foreground' | null {
   const record = recordFor(opener.ref.connectionId);
   if (!record || record.state === 'disposed' || record.generation !== opener.ref.generation) {
     return 'untrusted-sender';

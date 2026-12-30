@@ -4,6 +4,8 @@ import './pinUserDataPath';
 import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
+import { registerCredentialIpc } from './ipc/credential';
+import { forgetAccounts } from './accountMemory';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
 import { registerSSOIPC } from './ipc/sso';
 import { cancelActiveAppleFlow } from './oauth/apple/appleFlow';
@@ -2192,6 +2194,14 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
   };
 }
 
+/** Every address the app keeps a connection for: Hosted and signed-out servers count. */
+function savedServerOrigins(): string[] {
+  const approved = readApprovalsFile()
+    .map((record) => record.origin)
+    .filter(isValidatedSelfHostedApiBase);
+  return [...new Set([firstPartyApiOrigin(), ...approved])];
+}
+
 function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
   if (!app.isPackaged) return;
   const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
@@ -2304,6 +2314,12 @@ app.whenReady().then(async () => {
           // Best effort: Windows may hold Chromium session lockfiles transiently.
         }
       },
+      forgetAccounts: (origin) => {
+        // Runs after the approval is revoked, so `origin` is no longer a saved one.
+        if (!forgetAccounts(origin, savedServerOrigins())) {
+          console.warn('[main] the remembered accounts of a forgotten server were kept');
+        }
+      },
       disposeConnectionView,
       activateConnection,
       confirmForget: async (origin, displayLabel) => {
@@ -2342,6 +2358,7 @@ app.whenReady().then(async () => {
       clearReachability,
     },
   });
+  registerCredentialIpc({ window: shellWindow, savedOrigins: savedServerOrigins });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.
   // `audiocapHost`'s `retire()` is the only caller, and it never calls this for a stop, a
