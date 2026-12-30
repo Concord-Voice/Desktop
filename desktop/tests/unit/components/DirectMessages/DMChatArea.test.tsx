@@ -1235,7 +1235,8 @@ describe('DMChatArea', () => {
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/dm/conversations/conv-1/messages/msg-1',
-        expect.objectContaining({ method: 'PATCH' })
+        expect.objectContaining({ method: 'PATCH' }),
+        { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
       );
     });
   });

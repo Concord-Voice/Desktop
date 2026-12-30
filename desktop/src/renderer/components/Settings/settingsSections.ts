@@ -38,6 +38,15 @@ export const NAV_SUBSECTIONS: Record<SettingsSection, readonly SettingsSubsectio
     { id: 'active-sessions', label: 'Active Sessions', targetId: 'section-active-sessions' },
     { id: 'past-sessions', label: 'Past Sessions', targetId: 'section-past-sessions' },
   ],
+  connections: [
+    { id: 'concord-voice', label: 'Concord Voice', targetId: 'section-concord-voice' },
+    {
+      id: 'self-hosted-connections',
+      label: 'Self-Hosted Connections',
+      targetId: 'section-self-hosted-connections',
+    },
+    { id: 'add-connection', label: 'Add Connection', targetId: 'section-add-connection' },
+  ],
   notifications: [
     {
       id: 'desktop-notifications',

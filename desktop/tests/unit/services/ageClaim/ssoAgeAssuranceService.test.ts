@@ -170,10 +170,10 @@ describe('submitPendingSSOAgeAssurance', () => {
       ...originalElectron,
       sso: {},
     };
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('no_signal');
 
     (globalThis as unknown as { electron?: unknown }).electron = undefined;
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('no_signal');
 
     expect(mockSubmitSignedAgeClaim).not.toHaveBeenCalled();
     expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
@@ -182,10 +182,10 @@ describe('submitPendingSSOAgeAssurance', () => {
 
   it('degrades silently when consumePendingAgeAssurance returns null or throws', async () => {
     mockConsume.mockResolvedValueOnce(null);
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('no_signal');
 
     mockConsume.mockRejectedValueOnce(new Error('ipc refused'));
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('failed');
 
     expect(mockSubmitSignedAgeClaim).not.toHaveBeenCalled();
     expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
@@ -236,7 +236,7 @@ describe('submitPendingSSOAgeAssurance', () => {
       .mockResolvedValueOnce({ ok: false, code: 'unavailable' })
       .mockResolvedValueOnce({ ok: false, code: 'stale_key_version' });
 
-    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+    await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('failed');
 
     expect(mockSubmitSignedAgeClaim).toHaveBeenCalledTimes(2);
     expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });
@@ -251,7 +251,7 @@ describe('submitPendingSSOAgeAssurance', () => {
       mockConsume.mockResolvedValueOnce(makePending());
       mockSubmitSignedAgeClaim.mockResolvedValueOnce({ ok: false, code });
 
-      await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBeUndefined();
+      await expect(submitPendingSSOAgeAssurance({ retryDelayMs: 0 })).resolves.toBe('failed');
 
       expect(mockSubmitSignedAgeClaim).toHaveBeenCalledTimes(1);
       expect(useAgeStatusStore.getState().status).toEqual({ state: 'loading' });

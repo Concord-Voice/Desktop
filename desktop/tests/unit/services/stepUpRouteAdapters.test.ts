@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   adaptBackupCodeRegenerateRefusal,
   adaptDangerousActionRefusal,
+  adaptOwnRuleActionRefusal,
   adaptSessionsRefusal,
 } from '@/renderer/services/system/stepUpRouteAdapters';
 import type { StepUpFactorRefusal } from '@/renderer/hooks/auth/useStepUpFactor';
@@ -400,5 +401,46 @@ describe('adaptDangerousActionRefusal (#3456), one case per arm', () => {
         expect(() => adaptDangerousActionRefusal(status, body)).not.toThrow();
       }
     }
+  });
+});
+
+describe('adaptOwnRuleActionRefusal', () => {
+  it('maps password, mfa, enrollment, rate-limit, unavailable, and session refusals', () => {
+    expect(adaptOwnRuleActionRefusal(403, { password_required: true })).toEqual({
+      kind: 'passwordRequired',
+    });
+    expect(
+      adaptOwnRuleActionRefusal(403, { password_required: true, step_up_token_invalid: true })
+    ).toEqual({ kind: 'passwordRequired', tokenExpired: true });
+    expect(adaptOwnRuleActionRefusal(403, err('Invalid password'))).toEqual({
+      kind: 'invalidPassword',
+    });
+    expect(adaptOwnRuleActionRefusal(403, { mfa_required: true, methods: ['totp'] })).toEqual({
+      kind: 'mfaRequired',
+      methods: ['totp'],
+    });
+    expect(adaptOwnRuleActionRefusal(403, { mfa_enrollment_required: true })).toEqual({
+      kind: 'enrollmentRequired',
+    });
+    expect(adaptOwnRuleActionRefusal(429, { step_up_budget_exhausted: true })).toEqual({
+      kind: 'rateLimited',
+    });
+    expect(adaptOwnRuleActionRefusal(503, { step_up_budget_unavailable: true })).toEqual({
+      kind: 'unavailable',
+    });
+    expect(adaptOwnRuleActionRefusal(401, null)).toEqual({ kind: 'sessionExpired' });
+  });
+
+  it('returns null for unowned refusals', () => {
+    expect(
+      adaptOwnRuleActionRefusal(403, {
+        delete_rate_limited: true,
+        mfa_required: true,
+        methods: ['totp'],
+      })
+    ).toBeNull();
+    expect(adaptOwnRuleActionRefusal(403, err('Only admins can delete groups'))).toBeNull();
+    expect(adaptOwnRuleActionRefusal(429, { error: 'Too many requests' })).toBeNull();
+    expect(adaptOwnRuleActionRefusal(503, { error: 'Down' })).toBeNull();
   });
 });

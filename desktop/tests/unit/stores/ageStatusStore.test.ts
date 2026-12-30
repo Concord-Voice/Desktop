@@ -113,4 +113,35 @@ describe('useAgeStatusStore', () => {
       nsfwAuth: true,
     });
   });
+
+  it('parses v2 provenance metadata and supports force refresh', async () => {
+    server.use(
+      http.get(`${API_BASE}/api/v1/age/status`, () =>
+        HttpResponse.json({
+          verified: true,
+          valid_age: true,
+          nsfw_auth: true,
+          claim_source: 'assurance',
+          assurance_provider: 'apple',
+          assured_date: '2026-12-28T12:00:00Z',
+          last_change: '2026-12-29T08:00:00Z',
+          conflict_flag: true,
+          jurisdiction_obligation: 1,
+        })
+      )
+    );
+
+    await useAgeStatusStore.getState().fetchAgeStatus({ force: true });
+    expect(useAgeStatusStore.getState().status).toEqual({
+      state: 'verified',
+      validAge: true,
+      nsfwAuth: true,
+      claimSource: 'assurance',
+      assuranceProvider: 'apple',
+      assuredDate: '2026-12-28T12:00:00Z',
+      lastChange: '2026-12-29T08:00:00Z',
+      conflictFlag: true,
+      jurisdictionObligation: 1,
+    });
+  });
 });

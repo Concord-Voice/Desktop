@@ -112,4 +112,16 @@ describe('StepUpPurpose Go/TS parity (#3455)', () => {
       expect(PASSWORD_STEP_UP_PURPOSES).not.toContain(purpose);
     }
   });
+
+  it('includes DM expiration, group delete, and post-grace edit purposes in both sets', () => {
+    for (const purpose of [
+      'messages.edit',
+      'dm.message_edit',
+      'dm.expiration',
+      'dm.group_delete',
+    ] as const) {
+      expect(STEP_UP_PURPOSES).toContain(purpose);
+      expect(PASSWORD_STEP_UP_PURPOSES).toContain(purpose);
+    }
+  });
 });

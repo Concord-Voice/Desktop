@@ -18,7 +18,7 @@ import { PIN_MESSAGES } from '../../utils/policy/permissions';
 import { useMessaging } from './useMessaging';
 import { pinMessage, unpinMessage } from '../../services/messaging/pinService';
 import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
-import { apiFetch, safeJson } from '../../services/system/apiClient';
+import { safeJson } from '../../services/system/apiClient';
 import {
   apiFetchInContext,
   apiRequestContextIsCurrent,
@@ -68,6 +68,20 @@ type DeleteRetry =
   | { body?: Record<string, string>; context?: ApiRequestContext }
   | { refusal: DeleteRefusalView; outcome: StepUpSubmitOutcome }
   | { notSent: true };
+
+/** Where an edit goes, and the purpose a password minted for it is bound to. */
+function editTarget(
+  isDM: boolean,
+  chatId: string,
+  messageId: string
+): { url: string; purpose: PasswordStepUpPurpose } {
+  return isDM
+    ? {
+        url: `/api/v1/dm/conversations/${chatId}/messages/${messageId}`,
+        purpose: 'dm.message_edit',
+      }
+    : { url: `/api/v1/messages/${messageId}`, purpose: 'messages.edit' };
+}
 
 /** Where a delete goes, and the purpose a password minted for it is bound to. */
 function deleteTarget(
@@ -174,12 +188,16 @@ export interface DeleteRefusalState {
   view: DeleteRefusalView;
   openedAt: number;
   /**
-   * The account and server the refused delete went out as (C82). The modal's
+   * The account and server the refused action went out as (C82). The modal's
    * retry and "Set up verification" work against it, never against a capture
    * the factor hook takes when the stage mounts. A retry's refusal keeps the
    * first one's: the retry was sent against it.
    */
   context: ApiRequestContext;
+  /** Whether the refusal belongs to a delete or a post-grace edit. */
+  action?: 'delete' | 'edit';
+  /** Exact step-up purpose for this refusal (`messages.edit` / `dm.message_edit` on edits). */
+  purpose?: PasswordStepUpPurpose;
 }
 
 export interface SendOpts {
@@ -206,36 +224,109 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
+type PatchEditOutcome =
+  | ({ kind: 'ok' } & EncryptedEditResult)
+  | { kind: 'refused'; status: number; body: unknown; retryAfter: string | null }
+  | { kind: 'error'; message: string };
+
+function isEditStepUpRefusal(status: number, body: unknown): boolean {
+  if (status === 429) return true;
+  if (status !== 403 || typeof body !== 'object' || body === null) return false;
+  const rec = body as Record<string, unknown>;
+  return (
+    rec.delete_rate_limited === true ||
+    rec.mfa_required === true ||
+    rec.password_required === true ||
+    rec.mfa_enrollment_required === true
+  );
+}
+
 async function patchEncryptedMessage(
   channelId: string,
   url: string,
-  plaintext: string
-): Promise<EncryptedEditResult> {
+  plaintext: string,
+  stepBody?: Record<string, string>,
+  context?: ApiRequestContext
+): Promise<PatchEditOutcome> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { ciphertext, keyVersion } = await e2eeService.encryptForChannelWithVersion(
       channelId,
       plaintext
     );
-    const res = await apiFetch(url, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: ciphertext, key_version: keyVersion }),
-    });
+    const bodyPayload: Record<string, unknown> = {
+      content: ciphertext,
+      key_version: keyVersion,
+      ...stepBody,
+    };
+    const res = await apiFetchInContext(
+      url,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      },
+      context
+    );
 
     if (!res.ok) {
-      const errorData = await safeJson<{ error?: string; code?: string }>(res);
+      const errorData = await safeJson<Record<string, unknown>>(res).catch(
+        (): Record<string, unknown> => ({})
+      );
       if (attempt === 0 && res.status === 409 && errorData.code === 'epoch_revoked') {
         e2eeService.invalidateChannelKey(channelId);
         continue;
       }
-      throw new Error(errorData.error || 'Failed to edit message');
+      if (isEditStepUpRefusal(res.status, errorData) || stepBody !== undefined) {
+        return {
+          kind: 'refused',
+          status: res.status,
+          body: errorData,
+          retryAfter: res.headers.get('Retry-After'),
+        };
+      }
+      const msg = typeof errorData.error === 'string' ? errorData.error : 'Failed to edit message';
+      return { kind: 'error', message: msg };
     }
 
     const data = await safeJson<{ message: EncryptedEditResult['message'] }>(res);
-    return { keyVersion, message: data.message };
+    return { kind: 'ok', keyVersion, message: data.message };
   }
 
-  throw new Error('Failed to edit message');
+  return { kind: 'error', message: 'Failed to edit message' };
+}
+
+function applyEditedMessage(
+  chatId: string,
+  messageId: string,
+  newContent: string,
+  gifSlug: string | undefined,
+  saved: { keyVersion: number; message: EncryptedEditResult['message'] },
+  updateMessage: (channelId: string, msgId: string, updates: Partial<MessageWithStatus>) => void
+): void {
+  const messageStillExists = useChatStore
+    .getState()
+    .messagesByChannel.get(chatId)
+    ?.some((candidate) => candidate.id === messageId);
+  if (!messageStillExists) return;
+
+  updateMessage(chatId, messageId, {
+    content: newContent,
+    key_version: saved.keyVersion,
+    decryptFailed: false,
+    pendingKeys: false,
+    ...(gifSlug !== undefined && { gif_slug: gifSlug }),
+    edited_at: saved.message.edited_at,
+    ...(saved.message.updated_at && { updated_at: saved.message.updated_at }),
+  });
+  if (newContent) {
+    indexMessage(messageId, newContent, chatId);
+  } else {
+    removeMessage(messageId);
+  }
+}
+
+function logEditFailure(label: string, err: unknown): void {
+  console.error(label, (err as Error).message);
 }
 
 export function useChatController(ctx: ChatContext) {
@@ -287,60 +378,108 @@ export function useChatController(ctx: ChatContext) {
     [ctx.id, isDM, user, messaging, setReplyingTo]
   );
 
+  // Pending edit payload held while an edit step-up refusal dialog is open.
+  const pendingEditRef = useRef<{
+    messageId: string;
+    newContent: string;
+    plaintext: string;
+    gifSlug?: string;
+  } | null>(null);
+
+  const sendEdit = useCallback(
+    async (
+      messageId: string,
+      newContent: string,
+      plaintext: string,
+      gifSlug: string | undefined,
+      step?: DeleteStepUp,
+      context?: ApiRequestContext
+    ): Promise<{ saved: boolean; outcome: StepUpSubmitOutcome }> => {
+      if (!ctx.id || !e2eeService.isInitialized)
+        return { saved: false, outcome: { kind: 'aborted' } };
+      const operation = context ?? captureApiRequestContext();
+      const { url, purpose } = editTarget(isDM, ctx.id, messageId);
+      const sentFrom = ctx.id;
+      const reportIfShowing = (viewFor: (prior?: DeleteRefusalView) => DeleteRefusalView) => {
+        if (
+          isMountedRef.current &&
+          currentCtxIdRef.current === sentFrom &&
+          apiRequestContextIsCurrent(operation)
+        ) {
+          const openedAt = Date.now();
+          setDeleteRefusal((cur) => {
+            if (cur && cur.messageId !== messageId) return cur;
+            return {
+              messageId,
+              view: viewFor(cur?.view),
+              openedAt,
+              context: cur?.context ?? operation,
+              action: 'edit',
+              purpose,
+            };
+          });
+        }
+      };
+
+      try {
+        const retry = needsMint(step)
+          ? await mintedRetryBody(step.currentPassword, purpose, operation)
+          : directRetryBody(step, operation);
+        if ('notSent' in retry) return { saved: false, outcome: { kind: 'aborted' } };
+        if ('refusal' in retry) {
+          reportIfShowing(() => retry.refusal);
+          return { saved: false, outcome: retry.outcome };
+        }
+
+        const outcome = await patchEncryptedMessage(
+          ctx.id,
+          url,
+          plaintext,
+          retry.body,
+          retry.context
+        );
+        if (outcome.kind === 'error') {
+          throw new Error(outcome.message);
+        }
+        if (outcome.kind === 'refused') {
+          pendingEditRef.current = { messageId, newContent, plaintext, gifSlug };
+          reportIfShowing((prior) =>
+            toDeleteRefusalView(outcome.status, outcome.body, outcome.retryAfter, prior)
+          );
+          return {
+            saved: false,
+            outcome: toDeleteSubmitOutcome(outcome.status, outcome.body),
+          };
+        }
+
+        pendingEditRef.current = null;
+        if (step !== undefined) setDeleteRefusal(null);
+        applyEditedMessage(ctx.id, messageId, newContent, gifSlug, outcome, updateMessage);
+        return { saved: true, outcome: { kind: 'success' } };
+      } catch (err) {
+        if (isAbortError(err)) return { saved: false, outcome: { kind: 'aborted' } };
+        logEditFailure(isDM ? 'Failed to edit DM message:' : 'Failed to edit message:', err);
+        if (step !== undefined) reportIfShowing(() => ({ view: 'failed' }));
+        return { saved: false, outcome: { kind: 'transport' } };
+      }
+    },
+    [ctx.id, isDM, updateMessage]
+  );
+
   // --- Edit ---
   const editMessage = useCallback(
     async (messageId: string, newContent: string) => {
       if (!ctx.id || !e2eeService.isInitialized) return;
-
-      try {
-        const existingMessage = useChatStore
-          .getState()
-          .messagesByChannel.get(ctx.id)
-          ?.find((message) => message.id === messageId);
-        const gifSlug = existingMessage?.gif_slug;
-        const plaintext = wrapContentWithGifSlug(newContent, gifSlug);
-        const url = isDM
-          ? `/api/v1/dm/conversations/${ctx.id}/messages/${messageId}`
-          : `/api/v1/messages/${messageId}`;
-
-        const { keyVersion, message } = await patchEncryptedMessage(ctx.id, url, plaintext);
-
-        // A delete event may win while the edit request is awaiting. Keep
-        // both the store and plaintext search index deleted in that case.
-        const messageStillExists = useChatStore
-          .getState()
-          .messagesByChannel.get(ctx.id)
-          ?.some((candidate) => candidate.id === messageId);
-        // #1959: resolve true only when there is nothing to give back — the edit was saved, or
-        // the message is gone. Any other outcome (no context, e2ee not ready, a failed PATCH)
-        // means the user's text never reached the server, and the row restores it.
-        if (!messageStillExists) return true;
-
-        updateMessage(ctx.id, messageId, {
-          content: newContent,
-          key_version: keyVersion,
-          decryptFailed: false,
-          pendingKeys: false,
-          ...(gifSlug !== undefined && { gif_slug: gifSlug }),
-          edited_at: message.edited_at,
-          ...(message.updated_at && { updated_at: message.updated_at }),
-        });
-        if (newContent) {
-          indexMessage(messageId, newContent, ctx.id);
-        } else {
-          removeMessage(messageId);
-        }
-        return true;
-      } catch (err) {
-        if (isDM) {
-          console.error('Failed to edit DM message:', (err as Error).message);
-        } else {
-          console.error('Failed to edit message:', (err as Error).message);
-        }
-        return false;
-      }
+      const existingMessage = useChatStore
+        .getState()
+        .messagesByChannel.get(ctx.id)
+        ?.find((message) => message.id === messageId);
+      const gifSlug = existingMessage?.gif_slug;
+      const plaintext = wrapContentWithGifSlug(newContent, gifSlug);
+      const result = await sendEdit(messageId, newContent, plaintext, gifSlug);
+      return result.saved;
     },
-    [ctx.id, isDM, updateMessage]
+    [ctx.id, sendEdit]
   );
 
   // --- Delete ---
@@ -499,12 +638,24 @@ export function useChatController(ctx: ChatContext) {
   const confirmDelete = useCallback(
     (step: DeleteStepUp, context?: ApiRequestContext): Promise<StepUpSubmitOutcome> => {
       if (!deleteRefusal) return Promise.resolve({ kind: 'aborted' });
+      if (deleteRefusal.action === 'edit' && pendingEditRef.current) {
+        const pending = pendingEditRef.current;
+        return sendEdit(
+          pending.messageId,
+          pending.newContent,
+          pending.plaintext,
+          pending.gifSlug,
+          step,
+          context
+        ).then((res) => res.outcome);
+      }
       return sendDelete(deleteRefusal.messageId, step, context);
     },
-    [deleteRefusal, sendDelete]
+    [deleteRefusal, sendDelete, sendEdit]
   );
 
   const dismissDeleteRefusal = useCallback(() => {
+    pendingEditRef.current = null;
     setDeleteRefusal(null);
   }, []);
 

@@ -95,46 +95,6 @@
   color: var(--on-accent); /* HCM: see SettingsPage.css .settings-pending-blob-apply */
 }
 
-/* ─── Third-party services ────────────────────────────────────────── */
-
-.about-third-party {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-color);
-}
-
-.about-third-party-title {
-  font-size: calc(13px * var(--font-scale, 1));
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-bottom: 8px;
-}
-
-.about-third-party-item {
-  font-size: calc(13px * var(--font-scale, 1));
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.about-third-party-item > * + * {
-  margin-top: 8px;
-}
-
-.about-third-party-item a,
-.settings-content .about-third-party-item a[target='_blank'],
-.settings-content .about-third-party-item a[target='_blank']:hover {
-  display: inline-block;
-  color: var(--text-primary);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.about-third-party-item a:focus-visible,
-.about-legal-summary:focus-visible {
-  outline: 2px solid var(--state-focused);
-  outline-offset: 3px;
-}
-
 /* ─── Legal ────────────────────────────────────────────────────────── */
 
 .about-legal {
@@ -169,6 +129,11 @@
   cursor: pointer;
   font-size: calc(13px * var(--font-scale, 1));
   font-weight: 600;
+}
+
+.about-legal-summary:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 3px;
 }
 
 .about-legal-content {

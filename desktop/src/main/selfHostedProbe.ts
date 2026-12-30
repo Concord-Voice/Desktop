@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import { classifyAddress } from './egressPolicy';
 import {
   EgressDeniedError,
@@ -6,8 +7,22 @@ import {
   probeResolver,
   type GuardedResponse,
 } from './guardedRequest';
-import type { SelfHostedProbeResult } from './ipcContract';
+import {
+  IPC_CONTRACT_VERSION,
+  type SelfHostedProbeInput,
+  type SelfHostedProbeResult,
+} from './ipcContract';
 import { isTier2DialApproved } from './selfHostedProfile';
+import {
+  normalizeSelfHostedEndpoint,
+  type NormalizedSelfHostedEndpoint,
+} from '../shared/selfHostedEndpoint';
+import {
+  parseServiceDescriptor,
+  synthesizeLegacyServiceDescriptor,
+  type ServiceDescriptorSnapshot,
+} from '../shared/serviceDescriptor';
+import { evaluateServiceCompatibility } from '../shared/serviceCompatibility';
 
 // `headers` only. The pre-#2354 shape also declared `credentials: 'omit'` and
 // `redirect: 'manual'`, which the guarded fetcher never consumed: guardedRequest has no
@@ -17,8 +32,15 @@ import { isTier2DialApproved } from './selfHostedProfile';
 // defensible, but `redirect: 'manual'` said the opposite, so the inert options are gone.
 type ProbeFetch = (url: string, init: { headers: { Accept: string } }) => Promise<GuardedResponse>;
 
-type NormalizedSelfHostedUrl =
-  { ok: true; apiBase: string } | { ok: false; code: string; message: string };
+type NormalizedSelfHostedUrl = NormalizedSelfHostedEndpoint;
+
+class HttpStatusError extends Error {
+  constructor(public readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+const LEGACY_FALLBACK_STATUSES = new Set([404, 405, 501]);
 
 const REQUEST_INIT = {
   headers: { Accept: 'application/json' },
@@ -41,9 +63,6 @@ function isHttpAllowedHost(hostname: string): boolean {
 // PASS-THROUGH parser, not a projection: the probe forwards the server's own
 // payload to the renderer, so narrowing it here would silently drop fields.
 const MAX_JSON_KEYS = 200;
-
-/** RFC 1035 §2.3.4 — the maximum length of a domain name in presentation form. */
-const MAX_HOSTNAME_LENGTH = 253;
 
 // JSON.parse creates a literal `__proto__` as an OWN property and structured clone
 // preserves it across the IPC hop, so a server-chosen `__proto__` would ride the
@@ -119,51 +138,13 @@ export async function discoverSelfHostedMediaOrigin(apiBase: string): Promise<st
   return parseAdvertisedMediaOrigin(result.clientConfig);
 }
 
-export function normalizeSelfHostedUrl(value: string): NormalizedSelfHostedUrl {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return { ok: false, code: 'invalid_url', message: 'Enter a self-hosted server URL.' };
-  }
-
-  const withScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(withScheme);
-  } catch {
-    return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
-  }
-
-  if (parsed.username || parsed.password) {
-    return {
-      ok: false,
-      code: 'credentials_not_allowed',
-      message: 'Server URLs must not include usernames or passwords.',
-    };
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return {
-      ok: false,
-      code: 'unsupported_scheme',
-      message: 'Self-hosted servers must use HTTP or HTTPS.',
-    };
-  }
-
-  if (parsed.origin === 'null') {
-    return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
-  }
-
-  // 253 is the DNS name limit, so a longer host can never resolve — rejecting it
-  // loses no legitimate case, and it keeps an unbounded attacker-chosen string out
-  // of the approval dialog. Truncating for display is NOT the alternative: ADR-0035
-  // requires the host be shown verbatim, never decoded, prettified, or truncated,
-  // precisely so `evil.com` cannot be middle-elided into a plausible `bank…com`.
-  // Measured on the hostname alone; a long path is irrelevant and never displayed.
-  if (parsed.hostname.length > MAX_HOSTNAME_LENGTH) {
-    return { ok: false, code: 'invalid_url', message: 'Enter a valid self-hosted server URL.' };
-  }
-
+export function normalizeSelfHostedUrl(
+  value: string | SelfHostedProbeInput
+): NormalizedSelfHostedUrl {
+  const input = typeof value === 'string' ? value : { url: value.url, port: value.port };
+  const result = normalizeSelfHostedEndpoint(input);
+  if (!result.ok) return result;
+  const parsed = new URL(result.apiBase);
   if (parsed.protocol === 'http:' && !isHttpAllowedHost(parsed.hostname)) {
     return {
       ok: false,
@@ -171,14 +152,13 @@ export function normalizeSelfHostedUrl(value: string): NormalizedSelfHostedUrl {
       message: 'Self-hosted servers must use HTTPS unless the host is localhost.',
     };
   }
-
-  return { ok: true, apiBase: parsed.origin };
+  return result;
 }
 
 async function fetchJson(apiBase: string, endpoint: string, fetcher: ProbeFetch): Promise<unknown> {
   const response = await fetcher(`${apiBase}${endpoint}`, REQUEST_INIT);
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    throw new HttpStatusError(response.status);
   }
   // Mandatory origin pin (#2354): an absent response.url is a failure. The pre-#2354
   // guard was `if (response.url && …)`, so a transport that reported no URL skipped
@@ -214,17 +194,147 @@ function egressDenialResult(err: EgressDeniedError): SelfHostedProbeResult {
   return error('origin_not_approved', '');
 }
 
+function currentClientDesktopVersion(): string {
+  try {
+    return app?.getVersion?.() ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
 export interface ProbeSelfHostedOptions {
   pinnedAddresses?: readonly string[];
   fetcher?: ProbeFetch;
+  desktopVersion?: string;
+  ipcContractVersion?: number;
+}
+
+function mapProbeFetchError(
+  err: unknown,
+  fallbackCode: Extract<SelfHostedProbeResult, { status: 'error' }>['code'],
+  fallbackMessage: string
+): SelfHostedProbeResult {
+  if (err instanceof EgressDeniedError) {
+    return egressDenialResult(err);
+  }
+  if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
+    logProbeFailure('busy');
+    return error('busy', '');
+  }
+  logProbeFailure(fallbackCode);
+  return error(fallbackCode, fallbackMessage);
+}
+
+async function fetchDescriptorEndpoint(
+  apiBase: string,
+  fetcher: ProbeFetch
+): Promise<
+  | { kind: 'ok'; descriptor: ServiceDescriptorSnapshot }
+  | { kind: 'fallback' }
+  | { kind: 'error'; result: SelfHostedProbeResult }
+> {
+  try {
+    const rawDescriptor = await fetchJson(apiBase, '/api/v1/service/descriptor', fetcher);
+    const parsedDescriptor = parseServiceDescriptor(rawDescriptor);
+    if (!parsedDescriptor.ok) {
+      logProbeFailure(parsedDescriptor.reason);
+      return { kind: 'error', result: error(parsedDescriptor.reason, '') };
+    }
+    return { kind: 'ok', descriptor: parsedDescriptor.descriptor };
+  } catch (err) {
+    if (err instanceof HttpStatusError && LEGACY_FALLBACK_STATUSES.has(err.status)) {
+      return { kind: 'fallback' };
+    }
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'descriptor_failed',
+        'Could not load /api/v1/service/descriptor from the self-hosted server.'
+      ),
+    };
+  }
+}
+
+async function fetchLegacyDiscoveryEndpoints(
+  apiBase: string,
+  fetcher: ProbeFetch
+): Promise<
+  | {
+      kind: 'ok';
+      descriptor: ServiceDescriptorSnapshot;
+      clientConfig: Record<string, unknown>;
+      capabilities: Record<string, unknown>;
+    }
+  | { kind: 'error'; result: SelfHostedProbeResult }
+> {
+  let clientConfig: Record<string, unknown> | null;
+  try {
+    clientConfig = parseClientConfig(await fetchJson(apiBase, '/api/v1/client/config', fetcher));
+  } catch (err) {
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'client_config_failed',
+        'Could not load /api/v1/client/config from the self-hosted server.'
+      ),
+    };
+  }
+  if (!clientConfig) {
+    logProbeFailure('client_config_failed');
+    return {
+      kind: 'error',
+      result: error('client_config_failed', 'The server did not respond like a Concord server.'),
+    };
+  }
+
+  let capabilities: Record<string, unknown> | null;
+  try {
+    capabilities = parseCapabilities(
+      await fetchJson(apiBase, '/api/v1/server/capabilities', fetcher)
+    );
+  } catch (err) {
+    return {
+      kind: 'error',
+      result: mapProbeFetchError(
+        err,
+        'capabilities_failed',
+        'Could not load /api/v1/server/capabilities from the self-hosted server.'
+      ),
+    };
+  }
+  if (!capabilities) {
+    logProbeFailure('capabilities_failed');
+    return {
+      kind: 'error',
+      result: error('capabilities_failed', 'The server did not respond like a Concord server.'),
+    };
+  }
+
+  return {
+    kind: 'ok',
+    clientConfig,
+    capabilities,
+    descriptor: synthesizeLegacyServiceDescriptor(
+      clientConfig,
+      capabilities,
+      parseAdvertisedMediaOrigin(clientConfig) !== null
+    ),
+  };
 }
 
 export async function probeSelfHostedServer(
-  value: string,
-  fetcherOrOpts?: ProbeFetch | ProbeSelfHostedOptions
+  value: string | SelfHostedProbeInput,
+  fetcherOrOpts?: ProbeFetch | ProbeSelfHostedOptions,
+  desktopVersionArg?: string,
+  ipcContractVersionArg?: number
 ): Promise<SelfHostedProbeResult> {
   const opts: ProbeSelfHostedOptions =
     typeof fetcherOrOpts === 'function' ? { fetcher: fetcherOrOpts } : (fetcherOrOpts ?? {});
+  const desktopVersion = desktopVersionArg ?? opts.desktopVersion ?? currentClientDesktopVersion();
+  const ipcContractVersion =
+    ipcContractVersionArg ?? opts.ipcContractVersion ?? IPC_CONTRACT_VERSION;
   const fetcher: ProbeFetch =
     opts.fetcher ??
     ((url, init) =>
@@ -242,52 +352,41 @@ export async function probeSelfHostedServer(
     return error(normalized.code, normalized.message);
   }
 
-  let clientConfig: Record<string, unknown> | null;
-  try {
-    clientConfig = parseClientConfig(
-      await fetchJson(normalized.apiBase, '/api/v1/client/config', fetcher)
-    );
-  } catch (err) {
-    if (err instanceof EgressDeniedError) {
-      return egressDenialResult(err);
-    }
-    if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
-      logProbeFailure('busy');
-      return error('busy', '');
-    }
-    logProbeFailure('client_config_failed');
-    return error(
-      'client_config_failed',
-      'Could not load /api/v1/client/config from the self-hosted server.'
-    );
+  let descriptor: ServiceDescriptorSnapshot;
+  let clientConfig: Record<string, unknown> | null = null;
+  let capabilities: Record<string, unknown> | null = null;
+
+  // Option A (Self-Hosted#112): try the dedicated versioned service descriptor first.
+  // Fall back to the legacy endpoints ONLY on explicit 404/405/501.
+  const primary = await fetchDescriptorEndpoint(normalized.apiBase, fetcher);
+  if (primary.kind === 'error') {
+    return primary.result;
   }
-  if (!clientConfig) {
-    logProbeFailure('client_config_failed');
-    return error('client_config_failed', 'The server did not respond like a Concord server.');
+  if (primary.kind === 'ok') {
+    descriptor = primary.descriptor;
+  } else {
+    const legacy = await fetchLegacyDiscoveryEndpoints(normalized.apiBase, fetcher);
+    if (legacy.kind === 'error') {
+      return legacy.result;
+    }
+    descriptor = legacy.descriptor;
+    clientConfig = legacy.clientConfig;
+    capabilities = legacy.capabilities;
   }
 
-  let capabilities: Record<string, unknown> | null;
-  try {
-    capabilities = parseCapabilities(
-      await fetchJson(normalized.apiBase, '/api/v1/server/capabilities', fetcher)
-    );
-  } catch (err) {
-    if (err instanceof EgressDeniedError) {
-      return egressDenialResult(err);
-    }
-    if ((err as NodeJS.ErrnoException)?.code === PROBE_LOOKUP_BUSY) {
-      logProbeFailure('busy');
-      return error('busy', '');
-    }
-    logProbeFailure('capabilities_failed');
-    return error(
-      'capabilities_failed',
-      'Could not load /api/v1/server/capabilities from the self-hosted server.'
-    );
-  }
-  if (!capabilities) {
-    logProbeFailure('capabilities_failed');
-    return error('capabilities_failed', 'The server did not respond like a Concord server.');
+  const compatibility = evaluateServiceCompatibility(descriptor, {
+    desktopVersion,
+    ipcContractVersion,
+  });
+  if (!compatibility.compatible) {
+    logProbeFailure('incompatible');
+    return {
+      status: 'incompatible',
+      apiBase: normalized.apiBase,
+      reasons: [...compatibility.reasons],
+      required: compatibility.required,
+      descriptor,
+    };
   }
 
   // #2354: a successful probe does NOT mint trust. Minting is the native approval
@@ -295,7 +394,11 @@ export async function probeSelfHostedServer(
   return {
     status: 'ok',
     apiBase: normalized.apiBase,
-    clientConfig,
-    capabilities,
+    clientConfig: clientConfig ?? {
+      minVersion: descriptor.compatibility.minDesktopVersion ?? '',
+      mediaPlaneUrl: descriptor.media.signalingUrl ?? '',
+    },
+    capabilities: capabilities ?? descriptor.capabilities,
+    descriptor,
   };
 }

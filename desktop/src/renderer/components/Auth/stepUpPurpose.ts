@@ -32,11 +32,15 @@ export const STEP_UP_PURPOSES = [
   'sessions.revoke_all',
   'sessions.revocation_mode_set',
   'messages.delete',
+  'messages.edit',
   'messages.channel_purge',
   'messages.server_purge',
   'dm.message_delete',
+  'dm.message_edit',
   'dm.purge',
   'dm.clear',
+  'dm.expiration',
+  'dm.group_delete',
   // #3456: turning a server's MFA enforcement off (`mfaenforce.ConfirmTx`),
   // then the dangerous-action gates (#3454), one per D1 route. A D1 channel or
   // server purge sends `messages.channel_purge` / `messages.server_purge`
@@ -78,8 +82,12 @@ export type StepUpPurpose = (typeof STEP_UP_PURPOSES)[number];
  */
 export const PASSWORD_STEP_UP_PURPOSES = [
   'dm.clear',
+  'dm.expiration',
+  'dm.group_delete',
   'dm.message_delete',
+  'dm.message_edit',
   'messages.delete',
+  'messages.edit',
   'messages.channel_purge',
   'messages.server_purge',
 ] as const;

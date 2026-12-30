@@ -23,19 +23,23 @@ Desktop shows a notice from the sign-in screen on. A dismissed notice returns wh
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
-- `/api/v1/client/config` and `/api/v1/server/capabilities` must both be reachable without authentication.
-- Non-localhost servers must use HTTPS.
+- `GET /api/v1/service/descriptor` (preferred, `schemaVersion: 1`, `protocolVersion: 1`), or legacy `/api/v1/client/config` and `/api/v1/server/capabilities`, must be reachable without authentication.
+- Non-localhost servers must use HTTPS (default port `443`).
 - The operating system or a public CA must trust the certificate.
 
 ## Connection Flow
 
 1. Choose **Self-Hosted** in the desktop connection selector.
-2. Enter the server origin, for example `https://concord.example.com`.
-3. The main process normalizes the origin and rejects credentials and unsafe
-   schemes. It then probes both public discovery endpoints with Electron
-   `net.fetch` and `credentials: 'omit'`.
-4. Only after a successful probe may the renderer route auth storage and runtime
-   API/WebSocket/media URLs to that origin.
+2. Enter the server address (domain, local-only name such as `voice.home.arpa` or `concord.local`, IPv4, or bracketed/bare IPv6) and an optional **Port** (defaults to `443`). If the address and port field specify different ports (including an explicit `:443` vs another port), discovery fails with a port-conflict error rather than picking one silently.
+3. The main process normalizes the endpoint and rejects credentials, unsafe schemes, overlong hostnames, and non-loopback HTTP. It probes `GET /api/v1/service/descriptor` via `guardedRequest` (no cookies, bounded body, same-origin redirects, dial-time SSRF guard). It falls back to `/api/v1/client/config` + `/api/v1/server/capabilities` only on explicit HTTP `404`, `405`, or `501`.
+4. Only after a successful, compatible probe (and native approval for unapproved or tier-2 origins) may the renderer route auth storage and runtime API/WebSocket/media URLs to that origin.
+
+## Identity Pinning & Compatibility Refusal
+
+- **Origin-bound identity:** `serviceId` and `profiles/<sha256(origin)>/` remain derived solely from the canonical `URL.origin`. Self-advertised `instanceType: "saas"`, display name `"Concord Voice"`, or a reused `service.id` on another origin never inherits CVNet or another endpoint's authority.
+- **Anti-downgrade pinning (`self-hosted-approvals.json` v2):** Existing v1 approval records remain readable. Once an approved origin records a public `service.id` from `/api/v1/service/descriptor`, a later change (`uuid1 -> uuid2`) or disappearance (`uuid1 -> null` via legacy fallback) fails closed with `service_identity_mismatch`. An explicit **Review & Replace Server Approval** flow clears that origin's stored credentials and disposes its live view before saving the replacement approval, without affecting CVNet or other connections.
+- **Scoped compatibility floors:** Protocol version, minimum desktop version, minimum IPC contract (distinct from SaaS's `SPA_IPC_CONTRACT`), and minimum stable `X.Y.Z` SPA version are evaluated per service. Refusals affect only that service, never auto-download updates, offer an immediate **Switch to Concord Voice** exit on live self-hosted views, and handle unavailable future versions cleanly.
+- **Immutable updater:** `autoUpdater.allowDowngrade` is explicitly pinned to `false`, and `UPDATE_ENDPOINT_URL` / `HOSTED_SPA_ORIGIN` remain build-pinned constants. A self-hosted service can never redirect updates, change channels, disable signature checks, or select a remote SPA.
 
 SaaS remains the default. Self-hosted selection is session-scoped in the
 renderer. The client isolates the persisted refresh token, E2EE key material,
@@ -125,6 +129,37 @@ an origin or do not match the active server base are discarded on rehydrate/star
 confirm, resend, cancel, and change-email requests refuse to dispatch on mismatch.
 Session storage never mutates the runtime server base.
 
+**Session restore binding (implementation status).** Historically, cold self-hosted
+session restores refreshed against the saved service while `auth:restoreSession` omitted
+`apiBase` and renderer startup fell back to the build-default CVNet origin (tracked in
+[Security#17](https://github.com/Concord-Voice/Security/issues/17), VulnHunter
+`VULN-008`, `VULN-090`, and `VULN-091`, and Design of Record §§2.1, 3–4). Those
+historical findings are preserved for record; the current implementation enforces binding
+end to end without changing `IPC_CONTRACT_VERSION` (49) or `SPA_MIN_CONTRACT` (19):
+
+- **Main & preload:** `RestoreSessionResult` is shared from
+  `desktop/src/main/ipcContract.ts` across main and preload. `tokenManager` re-checks
+  canonical origin ownership and packaged approval (`firstPartyApiOrigin()` for SaaS,
+  `isValidatedSelfHostedApiBase()` for self-hosted) for both disk and in-memory restores.
+  `auth:restoreSession` verifies sender origin ownership and self-hosted approval before
+  and after async steps, cross-checks `restored.apiBase` and the active profile origin
+  against `sender.service.origin`, and returns the validated canonical origin without
+  logging origins, tokens, or keys.
+- **Renderer startup:** `desktop/src/renderer/utils/auth/sessionRestore.ts` fails closed
+  on `unavailable` boot mode, rejected IPC calls, invalid `credentialOwner`, or missing,
+  malformed, non-HTTP(S), credential/path/query/fragment-bearing, or mismatched `apiBase`
+  values (using owner-fenced `clearTokensIfOwner` when an owner is present). In `legacy`
+  mode it binds `setRuntimeServerBase` and refreshes `clientConfigService` before E2EE
+  restore and `beginAuthLifecycleIfCurrent`; in `connection` mode it enforces exact
+  equality against the boot-immutable `bootConnection().identity.apiOrigin`.
+- **Supersession & unlock gating:** `e2eeService.initializeFromStoredKeys` accepts a
+  guard and teardown epoch and checks both before claiming `initAttemptSequence`.
+  `postLoginHydrationLifecycle` aborts active hydration on runtime server selection
+  changes. Concurrent sign-in, logout, teardown, or server switches fence late restore
+  commits and failure resets. While `needsSSOUnlock` is true, post-login hydration and
+  authenticated content effects (conversations, badge sync, privacy/age status, MFA
+  status) remain held until unlock completes.
+
 **Main-process auth transport and cookie isolation.** Token refresh, logout, attestation,
 and SSO/MFA requests in the main process run through `authFetch`
 (`desktop/src/main/authFetch.ts`). `authFetch` pins the target URL to the approved
@@ -148,6 +183,41 @@ names the server the key is for. Three things must be true of a self-hosted serv
 - Its `WEBAUTHN_RP_ORIGINS` includes that `https://` address, with the port if it has one.
   Otherwise the app asks for the key, and the server then refuses it.
 
+## Connections Manager (Settings > Connections & Pre-Login)
+
+**Settings > Connections** and the pre-login **Connect to Self-Hosted Server** screen
+share one accessible Connections manager (`desktop/src/renderer/components/Connections/ConnectionsManager.tsx`)
+backed by six foreground-only IPC channels (`app-global-mutate`, contract **v50**;
+`SPA_MIN_CONTRACT` stays **19** via renderer feature detection):
+
+- **Concord Voice & self-host-only support:** Shows the CVNet identity card alongside
+  every locally approved self-hosted profile. Self-host-only users can add, rename, check,
+  and open remembered self-hosted profiles without a Concord Voice account. **Join Concord
+  Voice** switches to Concord Voice for ordinary sign-in or signup while preserving all
+  self-hosted sessions and never creating an account implicitly.
+- **Local profile metadata (`profiles/<dirKey>/profile-meta.json`, mode `0o600`):**
+  Optional user-chosen labels are sanitized (control/bidi chars stripped, trimmed, capped
+  at 64 chars) and stored per profile outside `connections.json` v1 and
+  `self-hosted-approvals.json` v2 to preserve ADR-0051 downgrade safety and keep mutable
+  UI state decoupled from the origin-trust ledger. Labels and endpoint metadata stay on
+  this device only — never sent as telemetry, and separate from any future encrypted
+  backup opt-in. Canonical origins are always displayed verbatim alongside custom labels.
+- **Clear sign-in vs Forget connection:** **Clear sign-in** signs out and wipes local
+  tokens/E2EE files while keeping the server approved and listed. **Forget** requires a
+  native OS confirmation dialog, disposes the live view (switching to Concord Voice if it
+  was foreground), clears custody, revokes all approval records in
+  `self-hosted-approvals.json`, removes the `connections.json` entry, clears
+  `active-profile.json` if it pointed there, and best-effort deletes the profile directory.
+- **Bounded reachability & honest 7-state status:** Main checks only already-approved
+  services once per service through a serialized single-flight queue using credential-free
+  `probeSelfHostedServer` / `guardedRequest`, with a 15s success cooldown and exponential
+  backoff (`15s → 30s → 60s → 120s`, ±20% jitter) on failure. No unapproved endpoint is
+  ever probed, and no per-community polling or port scanning occurs. Persistence badges
+  (*Remembered on this device*, *Session only*, *Not signed in*) stay separate from the
+  7-state status pill (*Not checked*, *Checking…*, *Reachable*, *Connected*, *Offline*,
+  *Sign-in required*, *Incompatible*), and *Reachable* explicitly states that an
+  unauthenticated check does not verify sign-in or voice/media health.
+
 ## Voice and capture across connections
 
 Only one connection can be in a voice call at a time, because the microphone can
@@ -169,9 +239,54 @@ only be in one call.
   another connection is in a call, and a running test stops when you switch to
   another connection.
 
-**Terminology.** These messages say "connection" for each server you are signed in
-to. When [#88](https://github.com/Concord-Voice/Desktop/issues/88) settles the name,
-every message changes together.
+**Terminology.** Desktop uses **connection** consistently for each Concord Voice
+or self-hosted service you connect to (settled by
+[#88](https://github.com/Concord-Voice/Desktop/issues/88)).
+
+## Local Email, Age, and Recovery Policies
+
+Self-hosted control planes advertise their admission and account policies in
+`GET /api/v1/service/descriptor` (`registration`) and `GET /api/v1/server/capabilities`
+(`auth`). Desktop reads these fields (`emailPolicy`, `agePolicy`,
+`serviceInviteRequired`, `localRecoveryModes`) and adapts local authentication
+forms without weakening CVNet (SaaS) defaults:
+
+- **Email policy (`EMAIL_POLICY`):**
+  - `required` (mandatory on CVNet/SaaS): Email is collected, validated, and
+    verified before entering the app.
+  - `optional` (self-hosted default): Email is optional on registration; users
+    may sign in with either their email or username. Accounts without an email
+    (`has_email: false`) bypass the email-verification screen.
+  - `disabled` (self-hosted only): Registration hides the email input and never
+    collects or transmits an email address; sign-in accepts only a username (any
+    `@` input is rejected before submit). Direct no-email registration admits
+    the session immediately after E2EE key initialization, keychain refresh
+    token storage, and session-key persistence.
+- **Age policy (`AGE_POLICY`):**
+  - `enabled` (mandatory on CVNet/SaaS): Registration enforces the 16+ checkbox
+    and regional jurisdiction checks; Settings offers DOB verification.
+  - `disabled` (self-hosted default): Registration omits the 16+ checkbox,
+    residency certification, and age-policy fetch; **Settings › Account** displays
+    an informational notice instead of DOB inputs. Servers return
+    `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
+- **Service invite code (`serviceInviteRequired`):** When advertised by a
+  self-hosted server, registration displays a required **Service Invite Code**
+  field and transmits `service_invite_code`.
+- **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
+  Policy checkboxes are displayed and required only when the server advertises
+  the corresponding URL. CVNet always displays and requires both.
+- **Operator local recovery tokens (`localRecoveryModes`):** When `admin_token`
+  is advertised in `localRecoveryModes` (on self-hosted servers with `disabled`
+  or `optional` email), **Account Recovery** supports redeeming a single-use,
+  credential-epoch-bound token issued by the server operator
+  (`control-plane admin issue-user-recovery`) via
+  `POST /api/v1/auth/recovery/verify-local`. When neither email nor `admin_token`
+  is enabled, Account Recovery displays an unavailable notice. Enrolled MFA
+  challenges, recovery-key unwrapping, and reset-account flows remain enforced
+  identically.
+
+Implemented across `Concord-Voice/Self-Hosted#935` and `Concord-Voice/Desktop`
+for [Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116).
 
 ## TLS Modes
 

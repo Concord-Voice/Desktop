@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ExternalLink } from 'lucide-react';
 import CollapsibleSection from './CollapsibleSection';
 import ToggleSwitch from './ToggleSwitch';
 import RememberedDisclosure from './RememberedDisclosure';
 import LegalDocumentContent from './LegalDocumentContent';
 import SystemPermissionsSection from './SystemPermissionsSection';
-import SafeLink from '../Markdown/SafeLink';
 import { legalDisclosureId } from './legalDocumentLinks';
 import { SPA_VERSION } from '../../config';
 import {
@@ -558,41 +556,6 @@ const AboutUpdateSection: React.FC = () => {
             {LEGAL_DOCUMENTS.map((doc) => (
               <LegalDocumentDisclosure key={doc.sourcePath} document={doc} />
             ))}
-          </div>
-        </div>
-
-        <div className="about-third-party">
-          <h3 className="about-third-party-title">Third-Party Services</h3>
-          <div className="about-third-party-item">
-            <strong>Powered by KLIPY</strong>
-            <p>KLIPY provides GIF search and delivery.</p>
-            <p>
-              Concord Voice is independently developed and not affiliated with or endorsed by KLIPY.
-            </p>
-            <SafeLink href="https://klipy.com/support/privacy-policy">
-              KLIPY Privacy Policy
-              <ExternalLink size={13} className="settings-external-link-icon" aria-hidden="true" />
-            </SafeLink>
-          </div>
-          {/* Mirrored in the root NOTICE.md, § Third-Party Services › Trademarks and Video Codecs. */}
-          <div className="about-third-party-item">
-            <strong>Trademarks and video codecs</strong>
-            <p>
-              Apple is a trademark of Apple Inc. Intel is a trademark of Intel Corporation or its
-              subsidiaries. NVIDIA is a trademark of NVIDIA Corporation. AMD is a trademark of
-              Advanced Micro Devices, Inc. Qualcomm is a trademark of Qualcomm Incorporated. Arm is
-              a trademark of Arm Limited or its subsidiaries. AV1 is a trademark of the Alliance for
-              Open Media. VP8 is a trademark of Google LLC.
-            </p>
-            <p>
-              Concord Voice uses these names only to identify graphics hardware and video formats,
-              and is not affiliated with or endorsed by these companies or organizations.
-            </p>
-            <p>
-              Software video codecs come from OpenH264 (H.264 encoding), FFmpeg (H.264 decoding),
-              libvpx (VP8 and VP9), libaom (AV1 encoding) and dav1d (AV1 decoding), included with
-              Electron.
-            </p>
           </div>
         </div>
       </CollapsibleSection>
