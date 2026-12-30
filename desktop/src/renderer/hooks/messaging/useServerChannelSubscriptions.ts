@@ -21,8 +21,8 @@ import {
   isEntryCurrentlyMuted,
 } from '../../stores/ui/notificationPrefsStore';
 import { apiFetch } from '../../services/system/apiClient';
-import { apiPath } from '../../services/system/apiPath';
 import { errorMessage } from '../../utils/runtime/redactError';
+import { refreshServerUnreads } from './refreshServerUnreads';
 
 interface SeedRow {
   channelId: string;
@@ -95,7 +95,6 @@ export function useServerChannelSubscriptions() {
   const servers = useServerStore((s) => s.servers);
   const activeServerId = useServerStore((s) => s.activeServerId);
   const isConnected = useChatStore((s) => s.isConnected);
-  const setInitialUnreads = useUnreadStore((s) => s.setInitialUnreads);
   const setInitialServerUnreads = useUnreadStore((s) => s.setInitialServerUnreads);
   const markServerUnread = useUnreadStore((s) => s.markServerUnread);
   const clearServerUnread = useUnreadStore((s) => s.clearServerUnread);
@@ -201,6 +200,15 @@ export function useServerChannelSubscriptions() {
           // synchronous, so this is the last point a stale continuation can be
           // stopped before it writes.
           if (!isCurrentSeed()) return;
+          // Rows describe membership as it was when the request began. A server
+          // the user left and rejoined since then has no say in this response.
+          const requestedIds = useUnreadStore.getState().channelUnreadSeedRequest?.serverIds;
+          const knownServerIds = new Set(
+            useServerStore
+              .getState()
+              .servers.map((srv) => srv.id)
+              .filter((id) => requestedIds?.has(id))
+          );
           // #2403: per-channel counts across every server. Absent from an
           // older control plane, in which case the badge falls back to DM
           // unread alone rather than reporting a wrong number.
@@ -213,7 +221,6 @@ export function useServerChannelSubscriptions() {
             // — so the badge kept a count for the conversation on screen and
             // reading it did not clear it. That is #2403's own symptom.
             const activeChannelId = useChannelStore.getState().activeChannelId;
-            const knownServerIds = new Set(useServerStore.getState().servers.map((srv) => srv.id));
             const seedRows = buildSeedRows(data.channels, activeChannelId, knownServerIds);
             if (seedRows === null) {
               // Keep whatever is already known and let a later effect run retry,
@@ -223,26 +230,19 @@ export function useServerChannelSubscriptions() {
             }
             useUnreadStore.getState().setInitialChannelUnreads(seedRows, true, knownServerIds);
           }
-          // KNOWN CEILING (#84 / epic #1029 close audit): the server does not
-          // filter /servers/unread-status by mute, so a background server whose
-          // ONLY unreads are muted channels can still show a dot until its
-          // per-channel fetch runs. Upgrade path is server-side mute filtering.
-          //
-          // AMENDED #2403 — the ceiling holds, one of its two stated reasons no
-          // longer does. The payload DOES carry per-channel detail now (see the
-          // `channels` seed above), so a consumer willing to resolve mute itself
-          // is no longer blocked; the desktop badge does exactly that, filtering
-          // through isChannelMutedInMaps at compute time. What remains is that
-          // `server_ids` — this line's input — is still a mute-unaware boolean
-          // per server. So the ceiling now bites the DOT only, not the badge.
-          // Deriving EVERY dot from `channels` would close it for real, and is
-          // deliberately out of scope: it changes #84's behaviour, not #2403's.
-          // The store reconsiders only pending channel reads from complete merged
-          // detail, so an A1 read cannot hide untouched eligible A2 (#3773).
+          // `server_ids` is mute-UNAWARE, so it decides a dot only for a server
+          // without complete channel detail (an older control plane). With
+          // detail, the store derives the dot from the merged rows and mutes, so
+          // a server whose only unreads are muted stays dark (#13), and a local
+          // A1 read cannot hide an untouched eligible A2 (#3773).
           // Keep the mutation fence for the active correction below too:
           // retained counts must not undo a newer local read or arrival.
           const locallyChangedServers = useUnreadStore.getState().serverUnreadDirty;
-          setInitialServerUnreads(data.server_ids || [], true);
+          const serverIds: string[] = data.server_ids || [];
+          setInitialServerUnreads(
+            serverIds.filter((id) => knownServerIds.has(id)),
+            true
+          );
 
           // Reconcile the ACTIVE server against its own per-channel data.
           // This bulk seed is mute-UNAWARE and races the active server's
@@ -303,56 +303,9 @@ export function useServerChannelSubscriptions() {
 
     // Guard against stale responses from rapid server switches or WS reconnects.
     let aborted = false;
-    // A whole-server read retires requests begun before it even after the bulk
-    // seed consumes its row fence. Capture this server's read authority and the
-    // global reset identity independently of unrelated bulk windows/retries.
-    const { unreadResetId, serverReadVersions } = useUnreadStore.getState();
-    const serverReadVersion = serverReadVersions.get(activeServerId);
-    const isCurrentRead = () => {
-      const state = useUnreadStore.getState();
-      return (
-        !aborted &&
-        state.unreadResetId === unreadResetId &&
-        state.serverReadVersions.get(activeServerId) === serverReadVersion
-      );
-    };
-
-    const fetchUnreads = async () => {
-      try {
-        const res = await apiFetch(apiPath`/api/v1/servers/${activeServerId}/unread`);
-        if (!isCurrentRead()) return;
-        if (res.ok) {
-          const data = await res.json();
-          if (!isCurrentRead()) return;
-          const counts = new Map<string, number>();
-
-          // Filter out the currently active channel — user is already viewing it,
-          // so it shouldn't show as unread. This prevents the race condition where
-          // setInitialUnreads overwrites a clearUnread that already ran.
-          const currentActiveChannel = useChannelStore.getState().activeChannelId;
-          for (const entry of data.unreads || []) {
-            if (entry.unread_count > 0 && entry.channel_id !== currentActiveChannel) {
-              counts.set(entry.channel_id, entry.unread_count);
-            }
-          }
-          setInitialUnreads(counts, activeServerId);
-
-          // Update server dot based on remaining unreads — but a muted
-          // channel must NOT light the server dot (#84 acceptance criterion;
-          // epic #1029 close audit). Mark only when at least one unread
-          // channel is not effectively muted. Counts stay seeded so un-muting
-          // reveals the badge without a refetch.
-          if (hasUnmutedChannel(counts.keys(), activeServerId)) {
-            markServerUnread(activeServerId, true);
-          } else {
-            clearServerUnread(activeServerId);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to fetch unread counts:', errorMessage(err));
-      }
-    };
-    void fetchUnreads();
+    refreshServerUnreads(activeServerId, () => aborted).catch((err) => {
+      console.error('Failed to fetch unread counts:', errorMessage(err));
+    });
 
     // No clearAll() here — setInitialUnreads already replaces the whole map,
     // and clearing eagerly during WS reconnects can cause stale DB data to
@@ -360,7 +313,7 @@ export function useServerChannelSubscriptions() {
     return () => {
       aborted = true;
     };
-  }, [activeServerId, isConnected, setInitialUnreads, markServerUnread, clearServerUnread]);
+  }, [activeServerId, isConnected]);
 
   // Recompute the active server's unread dot when a channel/server mute is
   // TOGGLED — not just when unreads arrive or a per-channel fetch runs
@@ -382,9 +335,18 @@ export function useServerChannelSubscriptions() {
       unreadCountsServerId,
       serverUnreadPreciseSet,
       serverUnreadChannelWinsSet,
+      allUnreadCompleteServerIds,
+      reconcileServerUnread,
     } = useUnreadStore.getState();
 
-    // Reconcile BACKGROUND servers first. The active-server recompute below
+    // Complete channel detail answers the mute question for a BACKGROUND server
+    // outright, in both directions (#13). Without it, the demote sweep below is
+    // the best available.
+    for (const serverId of allUnreadCompleteServerIds) {
+      if (serverId !== activeId) reconcileServerUnread(serverId);
+    }
+
+    // Reconcile the other BACKGROUND servers. The active-server recompute below
     // can only see the active server's per-channel unread data, so a non-active
     // server that was marked precise from a channel with NO mute override and is
     // now server-muted would otherwise keep a stale precise dot forever. Demote
@@ -401,7 +363,7 @@ export function useServerChannelSubscriptions() {
     // drop it. Only server-fallback precise marks are demotable here (P2 review
     // follow-up 3562576306).
     for (const serverId of serverUnreadPreciseSet) {
-      if (serverId === activeId) continue;
+      if (serverId === activeId || allUnreadCompleteServerIds.has(serverId)) continue;
       if (serverUnreadChannelWinsSet.has(serverId)) continue;
       if (isEntryCurrentlyMuted(mutedServers.get(serverId))) {
         demoteServerPrecise(serverId);

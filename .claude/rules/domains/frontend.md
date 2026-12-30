@@ -79,6 +79,19 @@ read invalidates older requests for that server without cancelling another
 server's response or a genuinely newer request. Keep this authority independent
 of the bulk seed window, which may complete or be replaced in either order.
 
+Every owning per-server read goes through `hooks/messaging/refreshServerUnreads.ts`
+(the server-switch fetch and the DND-off refresh). Its response replaces that
+server's rows in `allUnreadCounts`, so a channel read on another device cannot
+keep the dot lit. A channel changed locally since the request began
+(`channelUnreadRevisions`) keeps its local value, and a row the bulk seed delivered
+meanwhile is kept. `clearUnread` records a read even when no count is known yet.
+
+Complete bulk detail, not `server_ids`, decides a dot, so a server whose only
+unreads are muted stays dark, and a mute change re-derives background servers from
+the same detail. Rows for a server left and rejoined during the request are
+ignored. A writer that marks a channel unread passes the channel's own server to
+`setUnreadCount`; `activeServerId` can already name the next server on unmount.
+
 ### Account-owned Settings saves and visit cleanup
 
 Debounced privacy choices belong to `privacyStore`, so moving between Settings

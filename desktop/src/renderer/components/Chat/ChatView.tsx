@@ -154,8 +154,10 @@ const ChatView: React.FC = () => {
     (count: number) => {
       const channelId = activeChannelId;
       if (!channelId || count <= 0) return;
-      useUnreadStore.getState().setUnreadCount(channelId, count);
-      const serverId = useServerStore.getState().activeServerId;
+      // The channel's own server, not the live selection: on a server switch
+      // the selection has already moved on when this runs (#13).
+      const serverId = activeChannel?.server_id ?? activeServerId;
+      useUnreadStore.getState().setUnreadCount(channelId, count, serverId);
       // This is a concrete per-channel count, so it is mute-resolved: light the
       // server dot only when THIS channel is not effectively muted, and mark it
       // precise so an explicit channel-unmute under a muted server still shows
@@ -165,7 +167,7 @@ const ChatView: React.FC = () => {
         useUnreadStore.getState().markServerUnread(serverId, true);
       }
     },
-    [activeChannelId]
+    [activeChannelId, activeChannel?.server_id, activeServerId]
   );
 
   // Advance the read marker while the channel stays open (#2006), so a
