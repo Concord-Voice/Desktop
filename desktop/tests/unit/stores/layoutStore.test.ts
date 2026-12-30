@@ -561,7 +561,7 @@ describe('layoutStore', () => {
       }
     });
 
-    it('repairs damaged server folders, order and bar heights saved by an earlier version', async () => {
+    it('repairs damaged server folders, order and bar heights on rehydration', async () => {
       const defaults = useLayoutStore.getInitialState();
       localStorage.setItem(
         'concord-layout',
@@ -586,6 +586,17 @@ describe('layoutStore', () => {
         serverOrder: [],
         interfaceLocked: true,
       });
+    });
+
+    it('clamps saved bar heights on rehydration', async () => {
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({ version: 2, state: { serverBarHeight: 5000, folderBarHeight: 1 } })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({ serverBarHeight: 64, folderBarHeight: 24 });
     });
 
     it('persists interfaceLocked to localStorage (#188)', () => {

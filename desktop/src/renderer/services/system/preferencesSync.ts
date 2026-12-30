@@ -148,6 +148,8 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
 }
 
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
+  // Without this, a damaged document would fail the whole read or reset the sidebars.
+  if (typeof remote !== 'object' || remote === null) return;
   const current = deps.getLayout();
   const patch: Partial<LayoutPersistedState> = {};
   const sidebar = normalizeRemoteSidebarLayout(remote);
@@ -156,12 +158,11 @@ function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesS
 
   const { serverBarHeight, folderBarHeight, serverFolders, serverOrder } = readServerLayout(remote);
 
-  // Scalar fields with min/max clamping
   if (serverBarHeight !== undefined && serverBarHeight !== current.serverBarHeight) {
-    patch.serverBarHeight = Math.max(36, Math.min(64, serverBarHeight));
+    patch.serverBarHeight = serverBarHeight;
   }
   if (folderBarHeight !== undefined && folderBarHeight !== current.folderBarHeight) {
-    patch.folderBarHeight = Math.max(24, Math.min(48, folderBarHeight));
+    patch.folderBarHeight = folderBarHeight;
   }
 
   // Deep-compared fields
