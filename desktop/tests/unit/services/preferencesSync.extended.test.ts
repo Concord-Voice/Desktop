@@ -521,6 +521,346 @@ describe('preferencesSyncService — extended', () => {
       }
     });
 
+    describe('a failed first read', () => {
+      const PREFS_URL = `${API_BASE}/api/v1/users/me/preferences`;
+      const accountFolders = [
+        { id: 'f1', name: 'Work', serverIds: ['a', 'b'], color: undefined, collapsed: false },
+      ];
+      const profile = {
+        left: { width: 240, pinned: true },
+        right: { width: 260, pinned: true },
+      };
+      let puts: number;
+      let reads: number;
+      let failReads: number;
+
+      /** The document in the last upload. */
+      const uploaded = () => vi.mocked(e2eeService.encryptPreferences).mock.lastCall?.[0];
+
+      function serve(layout: unknown) {
+        const older = useSettingsStore.getState().appearance;
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...older, theme: 'light' },
+          layout,
+        });
+      }
+
+      const accountLayout = () => ({
+        sidebarProfiles: { dm: profile, server: profile },
+        sidebarLayoutsDecoupled: false,
+        serverBarHeight: 60,
+        folderBarHeight: 40,
+        serverFolders: accountFolders,
+        serverOrder: ['c'],
+      });
+
+      async function signIn(mode: true | 'refresh-before-save' = true) {
+        preferencesSyncService.startWatching(mode);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply();
+      }
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        puts = 0;
+        reads = 0;
+        failReads = 1;
+        useLayoutStore.setState({
+          sidebarProfiles: { dm: profile, server: profile },
+          sidebarLayoutsDecoupled: false,
+          serverFolders: [],
+          serverOrder: [],
+        });
+        serve(accountLayout());
+        useAuthStore.getState().beginAuthLifecycle('mock-token', 'session');
+        server.use(
+          http.get(PREFS_URL, () =>
+            ++reads <= failReads
+              ? new HttpResponse(null, { status: 503 })
+              : HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+          ),
+          http.put(PREFS_URL, () => {
+            puts++;
+            return HttpResponse.json({ version: 2 });
+          })
+        );
+      });
+      afterEach(() => {
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      });
+
+      it('keeps the account folders and theme when the next change is a setting', async () => {
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(puts).toBe(1);
+        expect(uploaded()).toMatchObject({
+          settings: { fontSize: 'large', theme: 'light' },
+          layout: { serverFolders: [{ id: 'f1' }], serverOrder: ['c'], serverBarHeight: 60 },
+        });
+        expect(useLayoutStore.getState().serverFolders).toHaveLength(1);
+      });
+
+      it('keeps the account folders and the new sizes when the next change is a resize', async () => {
+        await signIn();
+        useLayoutStore.getState().setServerBarHeight(52);
+        useLayoutStore.setState({
+          sidebarProfiles: {
+            dm: { ...profile, left: { width: 300, pinned: true } },
+            server: profile,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: {
+            sidebarProfiles: { dm: { left: { width: 300 } } },
+            serverBarHeight: 52,
+            folderBarHeight: 40,
+            serverFolders: [{ id: 'f1' }],
+            serverOrder: ['c'],
+          },
+        });
+      });
+
+      it('keeps the account docks that this device did not resize', async () => {
+        const right = { width: 200, pinned: false };
+        serve({
+          ...accountLayout(),
+          sidebarProfiles: {
+            dm: { ...profile, right },
+            server: { left: { width: 320, pinned: true }, right },
+          },
+          sidebarLayoutsDecoupled: true,
+        });
+        await signIn();
+        useLayoutStore.setState({
+          sidebarProfiles: {
+            dm: { ...profile, left: { width: 300, pinned: true } },
+            server: profile,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: {
+            sidebarProfiles: {
+              dm: { left: { width: 300 }, right },
+              server: { left: { width: 320 }, right },
+            },
+            sidebarLayoutsDecoupled: true,
+          },
+        });
+      });
+
+      it('keeps a change when a full read arrives before its upload', async () => {
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await Promise.resolve(); // the watcher records the change
+        await preferencesSyncService.fetchAndApply();
+        const merged = { fontSize: 'large', theme: 'light' };
+        expect(useSettingsStore.getState().appearance).toMatchObject(merged);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ settings: merged });
+      });
+
+      it('takes over what other devices saved when the read after a reconnect fails', async () => {
+        failReads = 0;
+        await signIn();
+        await vi.advanceTimersByTimeAsync(0); // the apply guard ends
+        failReads = 2;
+        serve({ ...accountLayout(), serverOrder: ['d', 'c'] });
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { fontSize: 'large' },
+          layout: { serverOrder: ['d', 'c'] },
+        });
+      });
+
+      it('keeps an unsent change after a password change on an account it had read', async () => {
+        failReads = 0;
+        await signIn();
+        await vi.advanceTimersByTimeAsync(0); // the apply guard ends
+        useLayoutStore.getState().createFolder('New', ['c']);
+        preferencesSyncService.stopWatching();
+        useAuthStore.getState().beginAuthLifecycle('next-token', 'next-session');
+        preferencesSyncService.startWatching('refresh-before-save');
+        await vi.dynamicImportSettled();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { fontSize: 'large' },
+          layout: { serverFolders: [{ name: 'Work' }, { name: 'New' }] },
+        });
+      });
+
+      it('keeps the custom scheme with an edited palette', async () => {
+        const palette = {
+          background: '#000000',
+          accentPrimary: '#ff0000',
+          accentSecondary: '#00ff00',
+        };
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, colorScheme: 'custom', customColors: palette },
+        }));
+        const { appearance } = useSettingsStore.getState();
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...appearance, colorScheme: 'concord' },
+          layout: accountLayout(),
+        });
+        await signIn();
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, customColors: { ...palette, accentPrimary: '#123456' } },
+        }));
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { colorScheme: 'custom', customColors: { accentPrimary: '#123456' } },
+        });
+      });
+
+      it('keeps folders another device saved while an upload waited for its retry', async () => {
+        await signIn();
+        server.use(
+          http.put(PREFS_URL, () => new HttpResponse(null, { status: 503 }), { once: true })
+        );
+        useLayoutStore.getState().setServerBarHeight(52);
+        await vi.advanceTimersByTimeAsync(3500);
+        const newer = [...accountFolders, { ...accountFolders[0], id: 'f2', serverIds: ['c'] }];
+        serve({ ...accountLayout(), serverFolders: newer, serverOrder: ['d'] });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(puts).toBe(1);
+        expect(uploaded()).toMatchObject({
+          layout: { serverBarHeight: 52, serverFolders: newer, serverOrder: ['d'] },
+        });
+      });
+
+      it('does not show a sidebar that the account hides after a resize here', async () => {
+        const hidden = { width: 300, pinned: false };
+        serve({
+          ...accountLayout(),
+          sidebarProfiles: { dm: { ...profile, left: hidden }, server: profile },
+        });
+        await signIn();
+        useLayoutStore.getState().setSidebarWidth('dm', 'left', 280);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: { sidebarProfiles: { dm: { left: { width: 280, pinned: false } } } },
+        });
+      });
+
+      it('reads again when a token rotation ends the hydration of the first read', async () => {
+        const controller = new AbortController();
+        const guard = { isCurrent: () => !controller.signal.aborted, signal: controller.signal };
+        failReads = 0;
+        server.use(
+          http.get(
+            PREFS_URL,
+            () => {
+              controller.abort();
+              return new HttpResponse(null, { status: 401 });
+            },
+            { once: true }
+          )
+        );
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply(guard);
+        useLayoutStore.getState().setServerBarHeight(52);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(uploaded()).toMatchObject({
+          layout: { serverBarHeight: 52, serverFolders: [{ name: 'Work' }] },
+        });
+      });
+
+      it('does not upload a palette that another account left on this device', async () => {
+        const { appearance } = useSettingsStore.getState();
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...appearance, colorScheme: 'concord', customColors: null },
+          layout: accountLayout(),
+        });
+        useSettingsStore.setState({
+          appearance: {
+            ...appearance,
+            customColors: {
+              background: '#000000',
+              accentPrimary: '#ff0000',
+              accentSecondary: '#00ff00',
+            },
+          },
+        });
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ settings: { fontSize: 'large', customColors: null } });
+      });
+
+      it('does not replace account folders with a folder made before they loaded', async () => {
+        await signIn();
+        useLayoutStore.getState().createFolder('New', ['c']);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ layout: { serverFolders: [{ id: 'f1' }] } });
+      });
+
+      it('keeps a folder change that started from the account folders', async () => {
+        useLayoutStore.setState({ serverFolders: accountFolders, serverOrder: ['c'] });
+        await signIn();
+        useLayoutStore.getState().createFolder('New', ['c']);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: { serverFolders: [{ name: 'Work' }, { name: 'New' }], serverOrder: [] },
+        });
+      });
+
+      it.each([null, 'damaged'])(
+        'keeps local folders when the account layout is %s',
+        async (layout) => {
+          serve(layout);
+          await signIn();
+          useLayoutStore.getState().createFolder('New', ['c']);
+          await vi.advanceTimersByTimeAsync(3500);
+          expect(uploaded()).toMatchObject({
+            layout: { sidebarProfiles: { dm: profile }, serverFolders: [{ name: 'New' }] },
+          });
+        }
+      );
+
+      it('protects the account folders after a reconnect in the same session', async () => {
+        await signIn();
+        useLayoutStore.getState().setServerBarHeight(52);
+        await signIn();
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: { serverBarHeight: 52, serverFolders: [{ id: 'f1' }] },
+        });
+      });
+
+      it('protects the account folders after a password change', async () => {
+        failReads = 2;
+        await signIn();
+        preferencesSyncService.stopWatching();
+        useAuthStore.getState().beginAuthLifecycle('next-token', 'next-session');
+        await signIn('refresh-before-save');
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ layout: { serverFolders: [{ id: 'f1' }] } });
+      });
+
+      it('takes over the account settings in a policy-only read', async () => {
+        await signIn();
+        await preferencesSyncService.fetchAndApply(undefined, 0, true);
+        expect(useLayoutStore.getState().serverFolders).toHaveLength(1);
+        useLayoutStore.setState({ serverFolders: [] });
+        await vi.advanceTimersByTimeAsync(0); // the apply guard ends
+        // Later policy-only reads change nothing else.
+        await preferencesSyncService.fetchAndApply(undefined, 0, true);
+        expect(useLayoutStore.getState().serverFolders).toHaveLength(0);
+      });
+    });
+
     describe('a failed upload', () => {
       const PREFS_URL = `${API_BASE}/api/v1/users/me/preferences`;
       let puts: number;
