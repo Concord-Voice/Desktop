@@ -80,6 +80,15 @@ describe('screenAudioDegradeMessage (#3198 Task 13b)', () => {
     }
   });
 
+  it.each(['a-reason-from-a-newer-shell', 'constructor'])(
+    'falls back to a plain sentence for the unknown reason %s',
+    (reason) => {
+      expect(screenAudioDegradeMessage(reason as never)).toBe(
+        'Your screen is being shared without sound.'
+      );
+    }
+  );
+
   it('omits the whole-screen remedy on Linux (#202)', () => {
     for (const reason of Object.keys(SCREEN_AUDIO_DEGRADE_REASONS)) {
       const msg = screenAudioDegradeMessage(reason as never, 'linux');

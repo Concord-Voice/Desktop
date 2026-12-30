@@ -32,7 +32,11 @@ const enumerateAudiocapTargets = vi.fn();
  */
 const killAudiocapHost = vi.fn();
 const getSources = vi.fn();
-/** Concord's own windows, as `BrowserWindow.getAllWindows()` reports them. */
+/**
+ * Every window of this app, as `BaseWindow.getAllWindows()` reports them. The shell is a
+ * `BaseWindow`, which `BrowserWindow.getAllWindows()` leaves out, so the electron mock
+ * below keeps that list empty: a scan of it must fail these cases.
+ */
 const getAllWindows = vi.fn(() => [] as { getMediaSourceId: () => string }[]);
 const handle = vi.fn();
 /**
@@ -67,7 +71,8 @@ function holderIs(ref: { connectionId: unknown } | null): void {
 }
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => getAllWindows() },
+  BaseWindow: { getAllWindows: () => getAllWindows() },
+  BrowserWindow: { getAllWindows: () => [] },
   app: { getPath: () => '/tmp/concord-test-userdata' },
   ipcMain: { handle: (...a: unknown[]) => handle(...a) },
   desktopCapturer: { getSources: (...a: unknown[]) => getSources(...a) },
@@ -326,7 +331,7 @@ describe('audiocap:start — one of Concord’s own windows', () => {
     expect(startAudiocapHost).not.toHaveBeenCalled();
   });
 
-  it('recognises detached developer tools on Windows, which are no BrowserWindow', async () => {
+  it('recognises detached developer tools on Windows, which are in no window list', async () => {
     setProcessPlatform('win32');
     expect(await start('window:2885346:2')).toEqual({ ok: false, reason: 'own-window' });
     expect(startAudiocapHost).not.toHaveBeenCalled();
@@ -336,6 +341,12 @@ describe('audiocap:start — one of Concord’s own windows', () => {
     setProcessPlatform(platform);
     getAllWindows.mockReturnValue([{ getMediaSourceId: () => 'window:7:1' }]);
     expect(await start('window:42:0')).toMatchObject({ ok: true });
+    expect(startAudiocapHost).toHaveBeenCalledOnce();
+  });
+
+  it('reads the last id part on Windows only', async () => {
+    setProcessPlatform('darwin');
+    expect(await start('window:42:1')).toMatchObject({ ok: true });
     expect(startAudiocapHost).toHaveBeenCalledOnce();
   });
 });

@@ -47,7 +47,7 @@ const ipcHandle = vi.fn();
 const getSources = vi.fn();
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
+  BaseWindow: { getAllWindows: () => [] },
   ipcMain: { handle: (...args: unknown[]) => ipcHandle(...args) },
   desktopCapturer: { getSources: (...args: unknown[]) => getSources(...args) },
   utilityProcess: { fork: (...args: unknown[]) => fork(...args) },
@@ -836,8 +836,8 @@ describe('SCREEN_AUDIO_DEGRADE_REASONS — the #3197 PR 2 addition', () => {
   // be type-checked and could never fail. The Readonly<Record<Union, true>> in
   // audiocapHost.ts is what makes a missing member a compile error; this asserts
   // the set that error protects.
-  // #3394 PR 2 §4.3: `capture-starved` leaves the union (10 -> 9 members) — a
-  // `'run'` fault is now reported through `AudiocapInterrupted`, not a
+  // #3394 PR 2 §4.3: `capture-starved` leaves the union (10 -> 9 members;
+  // `own-window` later made it ten again) — a `'run'` fault is now reported through `AudiocapInterrupted`, not a
   // start-time degrade reason. Mutation guard: leaving `capture-starved` in
   // `SCREEN_AUDIO_DEGRADE_REASONS` (audiocapHost.ts) turns this red.
   it('has exactly the ten members, including target-unresolved and no capture-starved', () => {

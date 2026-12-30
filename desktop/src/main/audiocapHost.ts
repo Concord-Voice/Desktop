@@ -133,8 +133,8 @@ import type { OwnerBinding } from './connectionCapability';
  * principle 7).
  *
  * Every member but one describes the CAPTURE path: the child, the addon it hosts,
- * or main's own refusal before any child is asked (`unsupported-os`, and the
- * main-side legs of `target-unresolved` and `protocol-fault`). `produce-rejected`
+ * or main's own refusal before any child is asked (`unsupported-os`, `own-window`,
+ * and the main-side legs of `target-unresolved` and `protocol-fault`). `produce-rejected`
  * is the one that does not: the capture succeeded and the SFU refused to publish
  * it — today only `PARTICIPANT_PRODUCER_LIMITS['screen-audio'] === 1` can do that.
  * It is still a mechanism rather than a caller bug, which is the test spec §5 Q4

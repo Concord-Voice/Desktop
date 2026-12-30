@@ -31,7 +31,7 @@ import type { ScreenAudioDegradeReason } from '../../../main/audiocapHost';
  * refused share (a Safari window, found by that PR's M3 hardware check) went live
  * with no sound and no explanation.
  *
- * `'produce-rejected'` IS THE EXCEPTION, and an earlier version of this comment
+ * `'produce-rejected'` IS THE FIRST EXCEPTION, and an earlier version of this comment
  * asserted the rule over it without checking. Its only caller is the catch in
  * `voiceService.produceScreen`'s screen-audio production, which runs on the
  * `chromeMediaSource: 'desktop'` loopback path -- so the only user who can ever
@@ -73,7 +73,7 @@ const DEGRADE_COPY: Readonly<Record<ScreenAudioDegradeReason, string>> = {
   // PARTICIPANT_PRODUCER_LIMITS['screen-audio'] === 1 is the only thing that can
   // do this. A mechanism, not a caller bug, which is why it is a member at all.
   //
-  // NO REMEDY, deliberately -- see the exception in the module doc. This is the
+  // NO REMEDY, deliberately -- see the first exception in the module doc. This is the
   // one arm whose reader is already sharing a whole screen, so it says what
   // happened to THIS share instead of prescribing what they have already done.
   'produce-rejected':
@@ -107,9 +107,9 @@ const DEGRADE_COPY: Readonly<Record<ScreenAudioDegradeReason, string>> = {
  * from main over `audiocap:start`, and the preload bridge and the capture seam
  * store it in `voiceStore.screenAudio` as it arrived, checked against no anchor.
  * A remote SPA runs on shells older and newer than itself, so a reason this build
- * does not know is a version-skew fact rather than a hypothesis. No such value
- * reaches this function YET -- its one production call site passes a literal --
- * so the guard is for any surface that renders the stored reason. It also
+ * does not know is a version-skew fact rather than a hypothesis:
+ * `voiceService.degradeScreenAudio` passes the reason here as main sent it, so an
+ * older SPA on a shell that answers `'own-window'` shows the fallback below. It also
  * matches `startFailureMessage`, and two sibling closed-set lookups should not
  * disagree about whether their source is trusted.
  */
