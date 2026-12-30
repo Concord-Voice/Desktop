@@ -787,7 +787,11 @@ const ActivityHistoryAvailability: React.FC<ControllerProps> = ({ controller }) 
       {capabilityUnknown && (
         <div className="activity-history-card__notice" role="alert" aria-atomic="true">
           <p>Activity History availability could not be confirmed.</p>
-          <button type="button" className="secondary-button" onClick={controller.retryAvailability}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={controller.retryAvailability}
+          >
             Retry availability check
           </button>
         </div>
@@ -796,7 +800,11 @@ const ActivityHistoryAvailability: React.FC<ControllerProps> = ({ controller }) 
       {capabilityStale && (
         <div className="activity-history-card__notice">
           <span>Availability not refreshed</span>
-          <button type="button" className="secondary-button" onClick={controller.retryAvailability}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={controller.retryAvailability}
+          >
             Retry availability check
           </button>
         </div>
@@ -829,7 +837,7 @@ const ActivityHistoryAvailability: React.FC<ControllerProps> = ({ controller }) 
           {ownerKey !== null && canLoadSettings && (
             <button
               type="button"
-              className="secondary-button"
+              className="btn btn-secondary"
               onClick={() => handleSettledPromise(refreshSettings(ownerKey, true))}
             >
               Retry settings
@@ -944,7 +952,7 @@ const ActivityHistoryActions: React.FC<SettingsControlProps> = ({
     {settings.reconsentRequired && settings.available && settings.requiredConsent !== null && (
       <button
         type="button"
-        className="primary-button"
+        className="btn btn-primary"
         disabled={mutationsBlocked || !canWiden}
         onClick={() => controller.openConsent('reconsent')}
       >
@@ -954,7 +962,7 @@ const ActivityHistoryActions: React.FC<SettingsControlProps> = ({
     {(settings.enabled || settings.reconsentRequired) && (
       <button
         type="button"
-        className="secondary-button"
+        className="btn btn-secondary"
         onClick={() =>
           useSettingsNavStore.getState().requestFocus('privacy', 'presence-history-heading')
         }

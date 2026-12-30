@@ -49,6 +49,21 @@ describe('memberStore', () => {
       expect(useMemberStore.getState().lastSeenByUser.has('user-2')).toBe(false);
     });
 
+    it('keeps a known role and treats an unknown one as member', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/server-1/members`, () =>
+          HttpResponse.json({
+            members: [
+              { ...mockMember, role: 'admin' },
+              { ...mockMember2, role: 'x other' },
+            ],
+          })
+        )
+      );
+      await useMemberStore.getState().fetchMembers('server-1');
+      expect(useMemberStore.getState().members.map((m) => m.role)).toEqual(['admin', 'member']);
+    });
+
     it('sets error on fetch failure', async () => {
       server.use(
         http.get(`${API_BASE}/api/v1/servers/server-1/members`, () =>

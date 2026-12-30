@@ -571,6 +571,34 @@ describe('dmStore', () => {
       expect(useDMStore.getState().conversations[0].lastMessageDeferred).toBe(true);
     });
 
+    it('keeps a known participant status and drops an unknown one', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, () =>
+          HttpResponse.json({
+            conversations: [
+              {
+                id: 'conv-status',
+                is_group: false,
+                participants: [
+                  { user_id: 'user-1', username: 'alice', status: 'dnd' },
+                  { user_id: 'user-2', username: 'bob', status: 'online other' },
+                ],
+                last_message: null,
+                created_at: '2025-01-01T00:00:00Z',
+              },
+            ],
+          })
+        )
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(useDMStore.getState().conversations[0].participants.map((p) => p.status)).toEqual([
+        'dnd',
+        undefined,
+      ]);
+    });
+
     it('retains the prior authorized list when a negotiated continuation fails', async () => {
       useClientConfigStore.setState({
         serverCapabilities: { features: { collectionPagesV1: true } },

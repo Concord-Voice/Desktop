@@ -270,7 +270,7 @@ describe('preferencesSyncService — extended', () => {
         sidebarProfiles: {
           dm: {
             left: { width: 310, pinned: false },
-            right: { width: 120, pinned: true },
+            right: { width: 56, pinned: true },
           },
           server: {
             left: { width: 225, pinned: true },
@@ -308,7 +308,7 @@ describe('preferencesSyncService — extended', () => {
             sidebarProfiles: {
               dm: {
                 left: { width: 310, pinned: false },
-                right: { width: 120, pinned: true },
+                right: { width: 56, pinned: true },
               },
               server: {
                 left: { width: 225, pinned: true },
@@ -319,7 +319,7 @@ describe('preferencesSyncService — extended', () => {
             channelPanelPinned: false,
             channelPanelWidth: 310,
             memberPanelMode: 'collapsed',
-            memberPanelWidth: 120,
+            memberPanelWidth: 56,
             friendsPanelMode: 'collapsed',
             serverBarHeight: 50,
             folderBarHeight: 40,

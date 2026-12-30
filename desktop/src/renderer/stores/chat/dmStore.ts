@@ -25,6 +25,7 @@ import type { CallEventPayload } from '../../types/chat';
 import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
 import { isValidUUID } from '../../utils/runtime/uuid';
 import type { ServerTag } from '../../types/server';
+import { PresenceStatusSchema } from '../../types/ws-events';
 import {
   hasMalformedExpirationPolicyListRow,
   mergeExpirationPolicy,
@@ -1509,7 +1510,8 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
         avatarUrl: p.avatar_url as string | undefined,
         colorScheme: p.color_scheme as string | undefined,
         serverTag: (p.server_tag as ServerTag | null | undefined) ?? undefined,
-        status: p.status as string | undefined,
+        // Components use the status as a CSS class, so only a known value may pass.
+        status: PresenceStatusSchema.safeParse(p.status).data,
         role: p.role === 'admin' || p.role === 'member' ? p.role : undefined,
       }))
     : [];
