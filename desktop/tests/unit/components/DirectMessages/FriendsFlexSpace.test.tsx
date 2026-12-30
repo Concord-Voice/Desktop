@@ -82,7 +82,7 @@ describe('FriendsFlexSpace', () => {
         ...state.sidebarProfiles,
         dm: {
           ...state.sidebarProfiles.dm,
-          right: { ...state.sidebarProfiles.dm.right, width: 120 },
+          right: { ...state.sidebarProfiles.dm.right, width: 56 },
         },
       },
     }));

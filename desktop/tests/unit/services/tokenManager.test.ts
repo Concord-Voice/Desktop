@@ -283,6 +283,14 @@ describe.each([
       expect(mockNetFetch).not.toHaveBeenCalled();
     });
 
+    it('refuses an in-memory self-hosted credential whose approval was revoked in packaged builds', async () => {
+      const apiBase = 'https://revoked-in-memory.example';
+      useCustodyFor(apiBase);
+      storeRefreshToken({ refreshToken: 'secret', rememberMe: false, apiBase });
+      appIsPackaged = true;
+      expect(await restoreRefreshToken()).toEqual({ status: 'no_session' });
+    });
+
     it('restores the rotated token and its E2EE keys after restart', async () => {
       const apiBase = 'https://example.test';
       const keys = {

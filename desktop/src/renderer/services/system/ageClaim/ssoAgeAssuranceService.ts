@@ -13,6 +13,10 @@ import {
   type ApiRequestContext,
 } from '../requestContext';
 import { submitSignedAgeClaim, type AgeClaimResult } from './ageClaimService';
+import { isAccountDisabledResult, toAgeStatusMetadata } from './ageClaimResultHelpers';
+import type { ObligationLevel } from '../../../../shared/age';
+
+export type SSOAgeAssuranceOutcome = 'verified' | 'disabled' | 'no_signal' | 'failed';
 
 export const AGE_REQUIREMENT_DISABLED_NOTICE =
   "Your account has been disabled because it did not meet Concord's minimum age requirement. If you believe this is a mistake, please contact support to request a review.";
@@ -38,7 +42,8 @@ function delay(ms: number): Promise<void> {
 async function submitWithSingleRetry(
   pending: PendingSSOAgeAssurance,
   context: ApiRequestContext,
-  retryDelayMs: number
+  retryDelayMs: number,
+  jurisdictionObligation?: ObligationLevel
 ): Promise<AgeClaimResult | null> {
   const input = {
     signal: {
@@ -46,6 +51,7 @@ async function submitWithSingleRetry(
       validAge: pending.validAge,
       nsfwAuth: pending.nsfwAuth,
     },
+    ...(jurisdictionObligation !== undefined ? { jurisdictionObligation } : {}),
     assurance: {
       provider: pending.provider,
       assuredDate: pending.assuredDate,
@@ -82,10 +88,11 @@ async function handleAccountDisabled(context: ApiRequestContext): Promise<void> 
 
 export async function submitPendingSSOAgeAssurance(options?: {
   retryDelayMs?: number;
-}): Promise<void> {
+  jurisdictionObligation?: ObligationLevel;
+}): Promise<SSOAgeAssuranceOutcome> {
   const consume = globalThis.electron?.sso?.consumePendingAgeAssurance;
   if (typeof consume !== 'function') {
-    return;
+    return 'no_signal';
   }
 
   const context = captureApiRequestContext();
@@ -93,27 +100,39 @@ export async function submitPendingSSOAgeAssurance(options?: {
   try {
     pending = await consume();
   } catch {
-    return;
+    return 'failed';
   }
 
-  if (!pending || !apiRequestContextIsCurrent(context)) {
-    return;
+  if (!pending) {
+    return 'no_signal';
+  }
+  if (!apiRequestContextIsCurrent(context)) {
+    return 'failed';
   }
 
   const retryDelayMs = options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const result = await submitWithSingleRetry(pending, context, retryDelayMs);
+  const result = await submitWithSingleRetry(
+    pending,
+    context,
+    retryDelayMs,
+    options?.jurisdictionObligation
+  );
   if (!result || !apiRequestContextIsCurrent(context)) {
-    return;
+    return 'failed';
   }
 
-  if ((result.ok && !result.validAge) || (!result.ok && result.code === 'account_disabled')) {
+  if (isAccountDisabledResult(result)) {
     await handleAccountDisabled(context);
-    return;
+    return 'disabled';
   }
 
   if (result.ok) {
-    useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+    useAgeStatusStore
+      .getState()
+      .applyVerifiedClaim(true, result.nsfwAuth, toAgeStatusMetadata(result));
+    return 'verified';
   }
   // Any non-disable error (exhausted retries or non-disable 403) degrades cleanly
   // to 'unverified' DOB attestation without disrupting the user's session.
+  return 'failed';
 }

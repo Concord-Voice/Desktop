@@ -1,7 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import {
   ServerCapabilitiesSchema,
+  isEmailVerificationGateSatisfied,
   isExpirationPinnedPolicyUnsupported,
+  selectEffectiveRegistrationPolicy,
   useClientConfigStore,
   useExpirationPinnedPolicyUnsupported,
   usePhoneMfa,
@@ -149,6 +151,39 @@ describe('clientConfigStore', () => {
     expect(supported.features.linkPreviewPolicySync).toBe(true);
     expect(unsupported.features.linkPreviewPolicySync).toBe(false);
     expect(absent.features.linkPreviewPolicySync).toBeUndefined();
+  });
+
+  it('clamps non-self-hosted registration policy and fails closed for null user verification gate', () => {
+    const policy = selectEffectiveRegistrationPolicy({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: {
+          oauthProviders: [],
+          emailPolicy: 'disabled',
+          agePolicy: 'disabled',
+          localRecoveryModes: ['admin_token', 'recovery_key'],
+        },
+        features: {},
+      }),
+      serviceDescriptor: null,
+    });
+    expect(policy.isSelfHosted).toBe(false);
+    expect(policy.emailPolicy).toBe('required');
+    expect(policy.agePolicy).toBe('enabled');
+    expect(policy.localRecoveryModes).toEqual(['recovery_key']);
+
+    expect(isEmailVerificationGateSatisfied(null, 'disabled')).toBe(false);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'disabled')
+    ).toBe(true);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'optional')
+    ).toBe(true);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: true }, 'optional')
+    ).toBe(false);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'required')
+    ).toBe(false);
   });
 });
 

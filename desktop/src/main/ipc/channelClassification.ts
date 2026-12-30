@@ -24,6 +24,18 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'connection:activate': 'app-global-mutate',
   // #86 T9: each primary reads only its own scope, so any bound primary may ask.
   'connection:preferenceScope': 'connection-bound',
+  'connection:serviceDescriptor': 'connection-bound',
+  // Desktop #88 (contract v50): foreground-only catalog, reachability, and lifecycle
+  // channels. All six are app-global-mutate (matching media:getDesktopSources,
+  // audiocap:listTargets, and selfHosted:probeServer) so a hidden background view
+  // can never enumerate other services, trigger LAN/VPN egress, or mutate another
+  // connection's profile or approval state.
+  'connection:list': 'app-global-mutate',
+  'connection:open': 'app-global-mutate',
+  'connection:checkReachability': 'app-global-mutate',
+  'connection:setLabel': 'app-global-mutate',
+  'connection:clearSignIn': 'app-global-mutate',
+  'connection:forget': 'app-global-mutate',
 
   // App facts.
   'app:getVersion': 'app-global-read',

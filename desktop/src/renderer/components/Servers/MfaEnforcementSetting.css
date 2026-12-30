@@ -3,6 +3,11 @@
    Settings loads; this sheet adds only what they do not have. No --danger text:
    the inline error is ErrorBanner's glyph-plus---text-primary banner. */
 
+/* The setting above it in the Safety card is unrelated, so a line divides them. */
+.settings-row + .mfa-enforcement {
+  border-top: 1px solid var(--border-color);
+}
+
 /* Why ON is unavailable, and the way to fix it, under the row that offers it. */
 .mfa-enforcement__note {
   display: flex;

@@ -50,7 +50,10 @@ describe('CreateServerModal', () => {
     expect(screen.getByText('Server name must be at least 3 characters')).toBeInTheDocument();
   });
 
-  it('submits valid form and calls onSuccess', async () => {
+  it.each([
+    ['owner', 'owner'],
+    ['other', 'member'],
+  ])('submits valid form and calls onSuccess (role %s is kept as %s)', async (role, expected) => {
     vi.useFakeTimers();
 
     mockedApiFetch.mockResolvedValue({
@@ -63,7 +66,7 @@ describe('CreateServerModal', () => {
           created_at: '2025-01-01T00:00:00Z',
           updated_at: '2025-01-01T00:00:00Z',
         },
-        role: 'owner',
+        role,
       }),
     } as Response);
 
@@ -84,6 +87,7 @@ describe('CreateServerModal', () => {
 
     expect(screen.getByText('Server created successfully!')).toBeInTheDocument();
     expect(useServerStore.getState().servers).toHaveLength(1);
+    expect(useServerStore.getState().servers[0].role).toBe(expected);
 
     // #1647: the POST body must not carry the removed e2ee_default field.
     const [, requestInit] = mockedApiFetch.mock.calls[0];

@@ -1,5 +1,9 @@
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
+import {
+  resetRuntimeServerBase,
+  setRuntimeServerBase,
+} from '@/renderer/services/system/runtimeServerBase';
 import { vi } from 'vitest';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
@@ -10,6 +14,46 @@ import { abandonSSOReservation } from '@/renderer/services/system/ssoService';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
+import type * as SharedAgeModule from '@/shared/age';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
+const mockEstimateJurisdiction = vi.hoisted(() =>
+  vi.fn(() => ({
+    obligationLevel: 0 as const,
+    confidence: 'high' as const,
+    obligationSources: ['client' as const],
+    conflictFlag: false,
+    vpnFlagged: false,
+    requiresNegativeCertification: false,
+    gateAction: 'checkbox' as const,
+    policyVersion: '2026-12-28.1',
+  }))
+);
+
+vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => ({
+  ensureAgeJurisdictionPolicyLoaded: vi.fn().mockResolvedValue({
+    policy_version: '2026-12-28.1',
+    obligation_schema_version: 'v1',
+    jurisdictions: [],
+    vpn_policy: {
+      requires_negative_certification: true,
+      forces_level_2: false,
+      confidence_cap: 'medium',
+    },
+    level_2_policy: { action: 'block' },
+  }),
+  resetAgeJurisdictionPolicyCache: vi.fn(),
+}));
+
+vi.mock('@/shared/age', async (importOriginal) => {
+  const actual = await importOriginal<typeof SharedAgeModule>();
+  return {
+    ...actual,
+    estimateJurisdictionObligation: mockEstimateJurisdiction,
+  };
+});
 // Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -82,6 +126,7 @@ describe('Register', () => {
     vi.clearAllMocks();
     e2eeState.initialized = false;
     resetAllStores();
+    resetRuntimeServerBase();
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
       features: {},
@@ -390,6 +435,50 @@ describe('Register', () => {
     });
     // The persistence failure must leave the in-memory session intact.
     expect(e2eeService.clearKeys).not.toHaveBeenCalled();
+  });
+
+  it('sends no password when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('sends no password after the server selection changed', async () => {
+    requireSupportedVersion.mockImplementationOnce(async () => {
+      setRuntimeServerBase('https://server-b.example');
+    });
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText(/the server changed/)).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('shows error on registration failure', async () => {

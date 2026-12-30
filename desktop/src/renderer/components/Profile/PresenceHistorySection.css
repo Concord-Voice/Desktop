@@ -1,13 +1,13 @@
 .presence-history {
   display: grid;
   gap: calc(12px * var(--sp, 1));
+  margin-top: calc(16px * var(--sp, 1));
   padding-block: calc(16px * var(--sp, 1)) calc(8px * var(--sp, 1));
   border-top: 1px solid var(--border-color);
 }
 
 .presence-history__heading {
   margin: 0;
-  font-size: var(--text-display-sm);
 }
 
 .presence-history__heading:focus-visible,

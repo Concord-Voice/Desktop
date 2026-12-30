@@ -1089,6 +1089,14 @@ describe('updater', () => {
         getEventHandler('update-available')({ version: '2.0.0', releaseNotes: '', releaseDate: '' })
       ).not.toThrow();
     });
+
+    it('explicitly pins autoUpdater.allowDowngrade to false (Self-Hosted#112)', async () => {
+      const { updater } = await loadModule();
+      updater.initAutoUpdater(() => null);
+      expect((mockAutoUpdater as unknown as { allowDowngrade?: boolean }).allowDowngrade).toBe(
+        false
+      );
+    });
   });
 
   describe('staged rollout & crash-loop defenses (#45)', () => {

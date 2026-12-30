@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 93 rows, each in one of the five admission classes', () => {
+  it('has exactly 100 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(93);
+    expect(rows).toHaveLength(100);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',
@@ -90,6 +90,19 @@ describe('IPC channel classification audit', () => {
       'exempt-low-stakes',
       'saas-only',
     ]);
+  });
+
+  it('classifies the Desktop#88 connection catalog channels as app-global-mutate (contract v50)', () => {
+    for (const channel of [
+      'connection:list',
+      'connection:open',
+      'connection:checkReachability',
+      'connection:setLabel',
+      'connection:clearSignIn',
+      'connection:forget',
+    ]) {
+      expect(CHANNEL_CLASSES[channel]).toBe('app-global-mutate');
+    }
   });
 
   it('classifies auth:stageRegistrationE2EEKeys as connection-bound (contract v47)', () => {

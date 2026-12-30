@@ -32,6 +32,7 @@ import { useDMStore } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
+import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
 import { useAirspaceStore } from '../../stores/directory/airspaceStore';
 import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
@@ -71,6 +72,7 @@ import { resetTTSState } from './ttsService';
 import { klipyClient } from '../messaging/gifProvider/klipyClient';
 import { e2eeService } from '../e2ee/e2eeService';
 import { clearAuthenticatedMediaCache } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { clearImageContrastBackdropCache } from '../../hooks/ui/useImageContrastBackdrop';
 import { clearAttachmentBlobCache } from '../../components/Chat/AttachmentDisplay';
 
 /**
@@ -149,6 +151,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useFriendStore.getState().clearFriends();
   usePrivacyStore.getState().clearPrivacy();
   useAgeStatusStore.getState().reset();
+  useJurisdictionGateStore.getState().reset();
   useAirspaceStore.getState().reset();
   // #1241: module-scope eligibility cache. Surviving logout would serve the
   // previous account's verdicts to the next user on a shared device.
@@ -162,6 +165,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // CWE-212: revoke all cached identity-media Blob URLs and abort in-flight
   // media requests so no avatar, server icon, or DM icon survives logout.
   clearAuthenticatedMediaCache();
+  clearImageContrastBackdropCache();
   // CWE-524 / CWE-212: abort in-flight attachment loads, revoke decrypted blob
   // URLs, and clear module-scope attachment caches before the next account.
   clearAttachmentBlobCache();

@@ -1,0 +1,17 @@
+[package]
+name = "concord-media-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Panic-safe C11 ABI staticlib over concord-media Media E2EE v6"
+
+[lib]
+name = "concord_media_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# NEVER enable `test-utils` in concord-media-ffi.
+concord-media = { path = "../concord-media" }
+zeroize.workspace = true

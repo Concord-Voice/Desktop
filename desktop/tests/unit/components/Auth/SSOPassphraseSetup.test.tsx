@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { VersionCheckError } from '@/renderer/utils/runtime/clientVersion';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import SSOPassphraseSetup from '@/renderer/components/Auth/SSOPassphraseSetup';
 import { useSSOStore } from '@/renderer/stores/auth/ssoStore';
@@ -10,6 +11,46 @@ import {
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import type * as SharedAgeModule from '@/shared/age';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
+const mockEstimateJurisdiction = vi.hoisted(() =>
+  vi.fn(() => ({
+    obligationLevel: 0 as const,
+    confidence: 'high' as const,
+    obligationSources: ['client' as const],
+    conflictFlag: false,
+    vpnFlagged: false,
+    requiresNegativeCertification: false,
+    gateAction: 'checkbox' as const,
+    policyVersion: '2026-12-28.1',
+  }))
+);
+
+vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => ({
+  ensureAgeJurisdictionPolicyLoaded: vi.fn().mockResolvedValue({
+    policy_version: '2026-12-28.1',
+    obligation_schema_version: 'v1',
+    jurisdictions: [],
+    vpn_policy: {
+      requires_negative_certification: true,
+      forces_level_2: false,
+      confidence_cap: 'medium',
+    },
+    level_2_policy: { action: 'block' },
+  }),
+  resetAgeJurisdictionPolicyCache: vi.fn(),
+}));
+
+vi.mock('@/shared/age', async (importOriginal) => {
+  const actual = await importOriginal<typeof SharedAgeModule>();
+  return {
+    ...actual,
+    estimateJurisdictionObligation: mockEstimateJurisdiction,
+  };
+});
 
 // Stub server-session cleanup so abort-path behavior is directly assertable.
 vi.mock('@/renderer/services/system/apiClient', async (orig) => {
@@ -235,6 +276,7 @@ describe('SSOPassphraseSetup', () => {
     });
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(useSSOStore.getState().state.phase).toBe('idle');
+    expect(useAuthStore.getState().communityEntryPending).toBe(true); // Desktop#61
   });
 
   it('renders nothing when phase is not register_required (defensive)', () => {
@@ -286,6 +328,15 @@ describe('SSOPassphraseSetup', () => {
   };
 
   const okRegistrationResult = () => ({ ...registrationResult });
+
+  it('sends no passphrase when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new VersionCheckError('Update the app'));
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(completeRegistration).not.toHaveBeenCalled();
+  });
 
   it('revokes an old-origin response without auth, disk, or E2EE mutation after a server switch', async () => {
     let resolveResponse: (response: ReturnType<typeof okRegistrationResult>) => void = () => {};

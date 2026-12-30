@@ -393,6 +393,27 @@ class E2EEService {
   }
 
   /**
+   * Prove that `wrappingKey` opens the private key; reject when it does not.
+   * Returns assertInitCommitCurrent's answer. That check runs before a failed
+   * unwrap is reported, so a teardown is never mistaken for a wrong password.
+   */
+  private async openPrivateKeyForCommit(
+    wrappedPrivateKeyBase64: string,
+    wrappingKey: CryptoKey,
+    startGeneration: number,
+    attempt: number,
+    guard?: E2EEInitializationGuard
+  ): Promise<boolean> {
+    try {
+      await unwrapPrivateKey(base64ToArrayBuffer(wrappedPrivateKeyBase64), wrappingKey);
+    } catch (err) {
+      if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return false;
+      throw err;
+    }
+    return this.assertInitCommitCurrent(startGeneration, attempt, guard);
+  }
+
+  /**
    * Standard Argon2id initialization path.
    */
   private async initializeWithArgon2id(
@@ -405,6 +426,15 @@ class E2EEService {
   ): Promise<E2EEInitializationReceipt | null> {
     const exportableWrapping = await deriveKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
+    // Only opening the key shows a wrong password: Argon2id accepts any.
+    const opened = await this.openPrivateKeyForCommit(
+      wrappedPrivateKeyBase64,
+      exportableWrapping,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return null;
     const exportablePrefs = await derivePreferencesKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
 
@@ -483,21 +513,25 @@ class E2EEService {
    * Initialize from stored session keys (restored from safeStorage).
    * Imports raw key bytes as non-extractable CryptoKey objects.
    */
-  async initializeFromStoredKeys(keys: E2EESessionKeys): Promise<void> {
+  async initializeFromStoredKeys(
+    keys: E2EESessionKeys,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<void> {
     // Same commit fence as initialize()/finalizeKeys(): snapshot the generation
     // before the importKey awaits, re-import into LOCALS, and only publish the
     // singleton fields once no teardown fired. Restore has no Argon2id window
-    // (only two fast importKey ops), but it is the same publish surface — a
+    // (only fast WebCrypto ops), but it is the same publish surface — a
     // 401 -> nuclearReset landing between the two awaits would otherwise leave a
     // ready=true / wrappingKey=null split-brain and resurrect sessionKeys for
-    // the torn-down account (CWE-212, #2199). This mirrors finalizeKeys' commit
-    // discipline; this path takes no guard, so the generation check is the fence.
-    // keyClearGeneration (destruction-only), NOT keySessionGeneration — see the
-    // field comment (same-session recoveryReset must not abort a commit).
-    const startGeneration = this.keyClearGeneration;
-    // This restore is now the newest initialization attempt — a still-pending
-    // earlier attempt (or one that starts later) supersedes/aborts per the
-    // initAttemptSequence contract (Codex P1, PR #2337).
+    // the torn-down account (CWE-212, #2199). keyClearGeneration
+    // (destruction-only), NOT keySessionGeneration — same-session recoveryReset
+    // must not abort a commit.
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Check guard and teardown epoch BEFORE claiming initAttemptSequence so a
+    // stale restore can never abort a newer login's in-flight derivation.
+    if (!initializationIsCurrent(guard)) return;
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
     const attempt = ++this.initAttemptSequence;
     const wrappingRaw = base64ToArrayBuffer(keys.wrappingKeyBase64);
     const prefsRaw = base64ToArrayBuffer(keys.preferencesKeyBase64);
@@ -509,7 +543,17 @@ class E2EEService {
       false,
       ['wrapKey', 'unwrapKey']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
+    // Older versions stored the keys of a wrong passphrase. Rejecting them here
+    // makes session restore ask for the passphrase again.
+    const opened = await this.openPrivateKeyForCommit(
+      keys.wrappedPrivateKeyBase64,
+      wrappingKey,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return;
     const preferencesKey = await crypto.subtle.importKey(
       'raw',
       prefsRaw,
@@ -517,7 +561,7 @@ class E2EEService {
       false,
       ['encrypt', 'decrypt']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
 
     // Synchronous commit — no await between the gate above and setReady().
     this.wrappingKey = wrappingKey;

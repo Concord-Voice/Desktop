@@ -2,11 +2,19 @@
 import { defineConfig } from 'vite';
 import path from 'path';
 import { cspProdStripPlugin } from './scripts/csp-prod-strip';
-import { manualChunks, resolveAlias, sharedPlugins } from './scripts/vite-shared';
+import {
+  concordMediaWasmPlugin,
+  manualChunks,
+  resolveAlias,
+  sharedPlugins,
+} from './scripts/vite-shared';
 
 export default defineConfig(() => {
   return {
     plugins: [...sharedPlugins(), cspProdStripPlugin()],
+    worker: {
+      plugins: () => [concordMediaWasmPlugin()],
+    },
     resolve: { alias: resolveAlias },
     test: {
       globals: true,

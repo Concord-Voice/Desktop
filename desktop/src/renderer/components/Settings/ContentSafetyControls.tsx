@@ -158,9 +158,7 @@ const ContentSafetyControls = () => {
   if (!privacyLoaded) {
     return (
       <>
-        <h3 className="settings-subsection-title" style={{ marginTop: 20 }}>
-          Content Safety
-        </h3>
+        <h3 className="settings-subsection-title">Content Safety</h3>
         {privacyError ? (
           <div role="alert" className="settings-row-hint">
             Could not load privacy settings.{' '}
@@ -177,9 +175,7 @@ const ContentSafetyControls = () => {
 
   return (
     <>
-      <h3 className="settings-subsection-title" style={{ marginTop: 20 }}>
-        Content Safety
-      </h3>
+      <h3 className="settings-subsection-title">Content Safety</h3>
 
       <EmbeddedLinksPolicyControls />
 
@@ -191,6 +187,7 @@ const ContentSafetyControls = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Load GIFs from KLIPY automatically"
           checked={privacySettings.loadGifsAutomatically}
           onChange={(v) => updatePrivacy({ loadGifsAutomatically: v })}
         />
@@ -204,6 +201,7 @@ const ContentSafetyControls = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Share GIF personalization with provider"
           checked={privacySettings.sharePersonalizationWithGifProvider}
           onChange={(v) => {
             invalidateIdUi();
