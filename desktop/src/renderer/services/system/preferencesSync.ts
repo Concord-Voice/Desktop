@@ -178,6 +178,39 @@ function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesS
   }
 }
 
+/**
+ * The account's layout with this device's unsent edits, for a device that edited before it
+ * ever read the account. `before` is the layout from before the first edit.
+ */
+function mergeUnreadLayout(
+  remote: LayoutPersistedState,
+  before: LayoutPersistedState,
+  now: LayoutPersistedState
+): LayoutPersistedState {
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+  const merged = { ...remote };
+  if (
+    !same(now.sidebarProfiles, before.sidebarProfiles) ||
+    now.sidebarLayoutsDecoupled !== before.sidebarLayoutsDecoupled
+  ) {
+    merged.sidebarProfiles = now.sidebarProfiles;
+    merged.sidebarLayoutsDecoupled = now.sidebarLayoutsDecoupled;
+  }
+  if (now.serverBarHeight !== before.serverBarHeight) merged.serverBarHeight = now.serverBarHeight;
+  if (now.folderBarHeight !== before.folderBarHeight) merged.folderBarHeight = now.folderBarHeight;
+  // A folder edit is safe to keep only if it started from the account's own folders.
+  // Otherwise it would replace folders that this device never showed.
+  const { serverFolders, serverOrder } = readServerLayout(remote);
+  if (
+    same(serverFolders ?? before.serverFolders, before.serverFolders) &&
+    same(serverOrder ?? before.serverOrder, before.serverOrder)
+  ) {
+    merged.serverFolders = now.serverFolders;
+    merged.serverOrder = now.serverOrder;
+  }
+  return merged;
+}
+
 class PreferencesSyncService {
   // Bounded retry for a startup 401. A transient auth-bootstrap race can 401 the
   // very first preferences fetch even though the token is valid (proven by the
@@ -200,6 +233,11 @@ class PreferencesSyncService {
    */
   private pendingAppearance: Partial<AppearanceSettings> = {};
   private pendingLayout = false;
+  // The layout from before the first change that still waits.
+  private layoutBeforeEdit: LayoutPersistedState | null = null;
+  // The sign-in in which this device took over the account's document. Until then an upload
+  // would replace settings that this device never saw. It outlives a password-change pause.
+  private readSession: AuthLifecycleSnapshot | null = null;
   private watchGeneration = 0;
   // The sign-in that the watchers and the waiting changes belong to.
   private watchedSession: AuthLifecycleSnapshot | null = null;
@@ -257,7 +295,7 @@ class PreferencesSyncService {
       clearTimeout(this.authRetryTimer);
       this.authRetryTimer = null;
     }
-    const deps = this.requireDeps();
+    this.requireDeps(); // throws if init() was not called
 
     try {
       const res = await apiFetch(
@@ -277,7 +315,7 @@ class PreferencesSyncService {
       if (sourceOnly) {
         return await this.readLegacySource(data, guard, generation, isCurrent);
       }
-      return await this.applyFetchedPreferencesResponse(data, deps, guard, generation, isCurrent);
+      return await this.applyFetchedPreferencesResponse(data, guard, generation, isCurrent);
     } catch (err) {
       if (!isCurrent()) return READ_FAILED;
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
@@ -299,14 +337,18 @@ class PreferencesSyncService {
     generation: number,
     isCurrent: () => boolean
   ): Promise<PreferencesHydrationResult> {
-    // A startup read failed and the user has edited local settings since.
-    // Protect any legacy policy without replaying stale appearance or layout.
+    // Protect any legacy policy without replaying stale appearance or layout. If no read
+    // succeeded since sign-in, the account's settings are new here, so take them over.
     const row = data.preferences;
     const blob =
       row === null
         ? null
         : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
     if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
+    if (this.initialReadPending && !this.hasReadAccount()) {
+      if (blob) this.applyRemote(blob);
+      this.readSession = captureAuthLifecycle();
+    }
     this.initialReadPending = false;
     this.legacySource = {
       legacyLinkPreviewCandidate: blob?.linkPreviews,
@@ -317,13 +359,13 @@ class PreferencesSyncService {
 
   private async applyFetchedPreferencesResponse(
     data: PreferencesResponse,
-    deps: PreferencesSyncDeps,
     guard: HydrationLifecycleGuard | undefined,
     generation: number,
     isCurrent: () => boolean
   ): Promise<PreferencesHydrationResult> {
     if (data.preferences === null) {
       if (!isCurrent()) return READ_FAILED;
+      this.readSession = captureAuthLifecycle();
       this.initialReadPending = false;
       this.blockedPush = false;
       this.legacySource = NO_LEGACY_POLICY;
@@ -343,19 +385,12 @@ class PreferencesSyncService {
     }
     if (!isCurrent()) return READ_FAILED;
 
-    this.isApplyingRemote = true;
-    try {
-      // The first read after sign-in always applies. A change that the server already has
-      // needs no upload, even if its own upload looked like a failure.
-      if (this.initialReadPending && this.firstReadReplacesLocal) this.clearPending();
-      else this.confirmSaved(blob);
-      applyRemoteAppearance({ ...blob.settings, ...this.pendingAppearance }, deps);
-      if (!this.pendingLayout) applyRemoteLayout(blob.layout, deps);
-    } finally {
-      setTimeout(() => {
-        this.isApplyingRemote = false;
-      }, 0);
-    }
+    // The first read after sign-in always applies. A change that the server already has
+    // needs no upload, even if its own upload looked like a failure.
+    if (this.initialReadPending && this.firstReadReplacesLocal) this.clearPending();
+    else this.confirmSaved(blob);
+    this.applyRemote(blob);
+    this.readSession = captureAuthLifecycle();
 
     this.initialReadPending = false;
     this.readBeforePush = false;
@@ -377,6 +412,40 @@ class PreferencesSyncService {
     }
     console.debug('[PrefsSync] Applied remote preferences v' + data.preferences.version);
     return this.legacySource;
+  }
+
+  private hasReadAccount(): boolean {
+    return this.readSession !== null && isSameAuthLifecycle(this.readSession);
+  }
+
+  /** Apply the account's document and keep the changes that still wait for an upload. */
+  private applyRemote(blob: PreferencesBlob): void {
+    const deps = this.requireDeps();
+    this.isApplyingRemote = true;
+    try {
+      // A setting that the document lacks keeps its value here.
+      applyRemoteAppearance(
+        { ...deps.getAppearance(), ...blob.settings, ...this.pendingAppearance },
+        deps
+      );
+      if (!this.pendingLayout) {
+        applyRemoteLayout(blob.layout, deps);
+      } else if (
+        !this.hasReadAccount() &&
+        this.layoutBeforeEdit &&
+        blob.layout &&
+        typeof blob.layout === 'object'
+      ) {
+        applyRemoteLayout(
+          mergeUnreadLayout(blob.layout, this.layoutBeforeEdit, deps.getLayout()),
+          deps
+        );
+      }
+    } finally {
+      setTimeout(() => {
+        this.isApplyingRemote = false;
+      }, 0);
+    }
   }
 
   private handleFetchFailure(
@@ -442,12 +511,13 @@ class PreferencesSyncService {
     // A reconnect starts this again in the same session. Another account must not get the
     // waiting changes, and not every sign-out path calls stopWatching.
     const sameSession = this.watchedSession !== null && isSameAuthLifecycle(this.watchedSession);
-    const { pendingAppearance, pendingLayout } = this;
+    const { pendingAppearance, pendingLayout, layoutBeforeEdit } = this;
     this.stopWatching();
     this.watchedSession = captureAuthLifecycle();
     if (sameSession) {
       this.pendingAppearance = pendingAppearance;
       this.pendingLayout = pendingLayout;
+      this.layoutBeforeEdit = layoutBeforeEdit;
       this.blockedPush = this.hasPending();
       this.readBeforePush = this.blockedPush;
     }
@@ -455,6 +525,7 @@ class PreferencesSyncService {
     // current source before the next write without replaying layout or theme.
     this.initialReadPending = initialReadPending !== false;
     this.firstReadReplacesLocal = initialReadPending === true && !sameSession;
+    if (this.firstReadReplacesLocal) this.readSession = null;
     this.retrySourceRead = initialReadPending === 'refresh-before-save';
 
     this.requireDeps(); // throws if init() was not called
@@ -529,8 +600,12 @@ class PreferencesSyncService {
             serverFolders: state.serverFolders,
             serverOrder: state.serverOrder,
           }),
-          () => {
+          (_next, previous) => {
             if (this.isApplyingRemote) return;
+            if (!this.pendingLayout) {
+              const { dmSidebarProfile: dm, serverSidebarProfile: server, ...rest } = previous;
+              this.layoutBeforeEdit = { ...rest, sidebarProfiles: { dm, server } };
+            }
             this.pendingLayout = true;
             this.schedulePush();
           },
@@ -769,6 +844,7 @@ class PreferencesSyncService {
   private clearPending(): void {
     this.pendingAppearance = {};
     this.pendingLayout = false;
+    this.layoutBeforeEdit = null;
   }
 
   /** Stop waiting for the changes that `blob` contains. A newer change keeps waiting. */

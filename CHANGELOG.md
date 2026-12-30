@@ -47,6 +47,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
+- **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device.
 - **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
 - **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
 - **Chat:** Text you were typing when the app signed you out no longer carries over to the next account that signs in on the same computer.
