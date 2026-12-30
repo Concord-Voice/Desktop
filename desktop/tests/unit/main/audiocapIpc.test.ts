@@ -32,6 +32,8 @@ const enumerateAudiocapTargets = vi.fn();
  */
 const killAudiocapHost = vi.fn();
 const getSources = vi.fn();
+/** Concord's own windows, as `BrowserWindow.getAllWindows()` reports them. */
+const getAllWindows = vi.fn(() => [] as { getMediaSourceId: () => string }[]);
 const handle = vi.fn();
 /**
  * The renderer-loss epoch (#3394 PR 1 fix, red-team VULN-A). A fake counter the test
@@ -65,6 +67,7 @@ function holderIs(ref: { connectionId: unknown } | null): void {
 }
 
 vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: () => getAllWindows() },
   app: { getPath: () => '/tmp/concord-test-userdata' },
   ipcMain: { handle: (...a: unknown[]) => handle(...a) },
   desktopCapturer: { getSources: (...a: unknown[]) => getSources(...a) },
@@ -187,6 +190,7 @@ beforeEach(() => {
   setProcessPlatform('darwin');
   vi.clearAllMocks();
   getSources.mockResolvedValue([{ id: 'window:42:0', name: 'Some App' }]);
+  getAllWindows.mockReturnValue([]);
   startAudiocapHost.mockResolvedValue({ ok: true, generation: 1, perProcessAudio: true });
   audiocapRendererLossEpoch.mockReset();
   audiocapRendererLossEpoch.mockReturnValue(0);
@@ -305,6 +309,34 @@ describe('audiocap:start — fences 3 and 4, D6 main-side (A5, spec test 3)', ()
       thumbnailSize: { width: 0, height: 0 },
       fetchWindowIcons: false,
     });
+  });
+});
+
+describe('audiocap:start — one of Concord’s own windows', () => {
+  const start = async (sourceId: string) => {
+    const { handleAudiocapStart } = await loadIpc();
+    getSources.mockResolvedValue([{ id: sourceId, name: 'Shared' }]);
+    return handleAudiocapStart(trustedEvent, { sourceId }, getRemoteSpaOrigin, getMainWindow);
+  };
+
+  it('says so, and never starts a capture, when only the handle matches', async () => {
+    // The last id part differs between the two APIs, so only the handle identifies it.
+    getAllWindows.mockReturnValue([{ getMediaSourceId: () => 'window:42:1' }]);
+    expect(await start('window:42:0')).toEqual({ ok: false, reason: 'own-window' });
+    expect(startAudiocapHost).not.toHaveBeenCalled();
+  });
+
+  it('recognises detached developer tools on Windows, which are no BrowserWindow', async () => {
+    setProcessPlatform('win32');
+    expect(await start('window:2885346:2')).toEqual({ ok: false, reason: 'own-window' });
+    expect(startAudiocapHost).not.toHaveBeenCalled();
+  });
+
+  it.each(['win32', 'darwin'] as const)('still captures another app on %s', async (platform) => {
+    setProcessPlatform(platform);
+    getAllWindows.mockReturnValue([{ getMediaSourceId: () => 'window:7:1' }]);
+    expect(await start('window:42:0')).toMatchObject({ ok: true });
+    expect(startAudiocapHost).toHaveBeenCalledOnce();
   });
 });
 

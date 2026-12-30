@@ -16,8 +16,8 @@ import type { ScreenAudioDegradeReason } from '../../../main/audiocapHost';
  * same reason: `tsconfig.json` includes only `src/**`, so a union enumerated
  * inside a test file is never type-checked and reads like a gate it cannot be.
  *
- * EVERY MESSAGE BUT ONE CARRIES THE WHOLE-SCREEN REMEDY, and the one is the
- * reason this paragraph is not a blanket rule. The others describe a PER-PROCESS
+ * EVERY MESSAGE BUT TWO CARRIES THE WHOLE-SCREEN REMEDY: `'produce-rejected'` (below)
+ * and `'own-window'` (see its entry). The others describe a PER-PROCESS
  * start that failed before the child reported `started`. The renderer attempts
  * one only on the `'per-process'` rung, which Linux never reaches (plan OQ1), and
  * on every other platform a whole-screen share takes the `'system-loopback'` rung
@@ -78,6 +78,10 @@ const DEGRADE_COPY: Readonly<Record<ScreenAudioDegradeReason, string>> = {
   // happened to THIS share instead of prescribing what they have already done.
   'produce-rejected':
     'This call can’t carry another audio track, so your screen is being shared without sound.',
+
+  // NO REMEDY: a whole-screen share would send the call's own sound back into the call.
+  'own-window':
+    'Concord Voice can’t share its own sound, because the call would echo. Share a different app to include sound.',
 
   // The collapsed member. FOUR causes live behind this one string: below floor,
   // the machine snapshot had not arrived, the handle did not resolve to an owner,

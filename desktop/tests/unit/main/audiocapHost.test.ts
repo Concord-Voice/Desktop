@@ -47,6 +47,7 @@ const ipcHandle = vi.fn();
 const getSources = vi.fn();
 
 vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: (...args: unknown[]) => ipcHandle(...args) },
   desktopCapturer: { getSources: (...args: unknown[]) => getSources(...args) },
   utilityProcess: { fork: (...args: unknown[]) => fork(...args) },
@@ -839,7 +840,7 @@ describe('SCREEN_AUDIO_DEGRADE_REASONS — the #3197 PR 2 addition', () => {
   // `'run'` fault is now reported through `AudiocapInterrupted`, not a
   // start-time degrade reason. Mutation guard: leaving `capture-starved` in
   // `SCREEN_AUDIO_DEGRADE_REASONS` (audiocapHost.ts) turns this red.
-  it('has exactly the nine members, including target-unresolved and no capture-starved', () => {
+  it('has exactly the ten members, including target-unresolved and no capture-starved', () => {
     expect(Object.keys(SCREEN_AUDIO_DEGRADE_REASONS).sort()).toEqual(
       [
         'capability-fault',
@@ -849,6 +850,7 @@ describe('SCREEN_AUDIO_DEGRADE_REASONS — the #3197 PR 2 addition', () => {
         'no-backend',
         'produce-rejected',
         'protocol-fault',
+        'own-window',
         'target-unresolved',
         'unsupported-os',
       ].sort()

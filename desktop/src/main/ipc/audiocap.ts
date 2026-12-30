@@ -22,7 +22,7 @@
  * sends one back.
  */
 import crypto from 'node:crypto';
-import { desktopCapturer, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, desktopCapturer, type IpcMainInvokeEvent } from 'electron';
 
 import {
   audiocapRendererLossEpoch,
@@ -280,6 +280,23 @@ function nextShareGeneration(): number {
   return shareGeneration;
 }
 
+/**
+ * True when the shared window is one of Concord's own. The addon refuses those anyway
+ * (its host-subtree exclusion stops the call echoing), so this only names the reason.
+ * It reveals nothing about another app.
+ *
+ * Handles are compared, not whole ids: the last id part differs between
+ * `getMediaSourceId` and `desktopCapturer`. Detached developer tools are no
+ * `BrowserWindow`; on Windows a non-zero last part still marks them as this app's
+ * (measured on Electron 45.8.2). On macOS they keep the generic message.
+ */
+function isOwnWindow(sourceId: string, handle: number): boolean {
+  if (process.platform === 'win32' && !sourceId.endsWith(':0')) return true;
+  return BrowserWindow.getAllWindows().some(
+    (w) => parseWindowSourceId(w.getMediaSourceId()) === handle
+  );
+}
+
 async function handleLinuxAudiocapStart(
   owner: OwnerBinding,
   event: IpcMainInvokeEvent,
@@ -451,6 +468,8 @@ export async function handleAudiocapStart(
   if (!live.some((s) => s.id === sourceId)) {
     return { ok: false, reason: 'target-unresolved' };
   }
+
+  if (isOwnWindow(sourceId, handle)) return { ok: false, reason: 'own-window' };
 
   const generation = nextShareGeneration();
   return startAudiocapHost(generation, handle, owner);
