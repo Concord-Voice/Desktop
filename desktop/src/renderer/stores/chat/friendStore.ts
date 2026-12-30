@@ -12,6 +12,7 @@ import {
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { PresenceStatus } from './memberStore';
 import type { ServerTag } from '../../types/server';
+import { PresenceStatusSchema } from '../../types/ws-events';
 
 // ── API response DTOs (server → client) ────────────────────────────────
 // The control-plane returns snake_case. These types describe what we
@@ -265,7 +266,11 @@ export const useFriendStore = wrapStore(
               avatarUrl: f.avatar_url,
               colorScheme: f.color_scheme,
               serverTag: f.server_tag ?? undefined,
-              status: f.status ?? currentStatusByUser.get(f.user_id) ?? 'offline',
+              // Components use the status as a CSS class, so only a known value may pass.
+              status:
+                PresenceStatusSchema.safeParse(f.status).data ??
+                currentStatusByUser.get(f.user_id) ??
+                'offline',
               createdAt: f.created_at,
             }));
 

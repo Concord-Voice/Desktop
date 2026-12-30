@@ -88,14 +88,6 @@
   cursor: pointer;
 }
 
-.bug-report-checkbox-label input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent-primary);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
 .bug-report-disclosure {
   margin: 0;
   font-size: calc(12px * var(--font-scale, 1));

@@ -7,12 +7,16 @@ import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
+  requireSupportedVersion: async () => {},
+}));
+
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
   generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock-wrapped',
+    wrappedPrivateKey: 'mock-wrapped', // pragma: allowlist secret
     keyDerivationSalt: 'mock-salt',
     keyDerivationAlg: 'argon2id',
     publicKey: {},
@@ -26,7 +30,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     getSessionKeys: vi.fn(() => ({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
-      wrappedPrivateKeyBase64: 'wpk',
+      wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
     })),
     clearKeys: vi.fn(),
   },

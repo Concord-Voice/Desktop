@@ -14,6 +14,8 @@ export interface UseImageUploadReturn {
   preview: string | null;
   imageUrl: string | null;
   removed: boolean;
+  /** A new image was uploaded since the last reset, even if its URL is the same. */
+  uploaded: boolean;
   pendingFile: File | null;
   showCrop: boolean;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
@@ -38,6 +40,7 @@ export function useImageUpload({
   const preview = useAuthenticatedMediaUrl(previewSource) ?? null;
   const [imageUrl, setImageUrl] = useState<string | null>(initialUrl ?? null);
   const [removed, setRemoved] = useState(false);
+  const [uploaded, setUploaded] = useState(false);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [showCrop, setShowCrop] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,6 +92,7 @@ export function useImageUpload({
       setPreviewSource(url);
       setImageUrl(url);
       setRemoved(false);
+      setUploaded(true);
       setPendingFile(null);
       setShowCrop(false);
       clearFileInput();
@@ -106,6 +110,7 @@ export function useImageUpload({
     setPreviewSource(null);
     setImageUrl(null);
     setRemoved(true);
+    setUploaded(false);
     clearFileInput();
   }, [clearFileInput]);
 
@@ -113,6 +118,7 @@ export function useImageUpload({
     setPreviewSource(newInitialUrl);
     setImageUrl(newInitialUrl);
     setRemoved(false);
+    setUploaded(false);
     setPendingFile(null);
     setShowCrop(false);
   }, []);
@@ -121,6 +127,7 @@ export function useImageUpload({
     preview,
     imageUrl,
     removed,
+    uploaded,
     pendingFile,
     showCrop,
     fileInputRef,

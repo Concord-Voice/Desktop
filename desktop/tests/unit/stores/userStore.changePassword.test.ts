@@ -102,8 +102,8 @@ vi.mock('@/renderer/utils/crypto/crypto', () => ({
   deriveKeyFromPassword: vi.fn().mockResolvedValue({} as CryptoKey),
   deriveKeyArgon2id: vi.fn().mockResolvedValue({} as CryptoKey),
   derivePreferencesKeyArgon2id: vi.fn().mockResolvedValue({} as CryptoKey),
-  unwrapPrivateKey: vi.fn().mockResolvedValue({} as CryptoKey),
-  wrapPrivateKey: vi.fn().mockResolvedValue(new ArrayBuffer(32)),
+  exportRecoveryAccountKey: vi.fn().mockResolvedValue(new ArrayBuffer(32)),
+  rewrapRecoveryAccountKey: vi.fn().mockResolvedValue('mock-base64-string'),
   encryptBlob: vi.fn().mockResolvedValue('new-preference-key-ciphertext'),
   generateSalt: vi.fn().mockReturnValue(new Uint8Array(16)),
   base64ToArrayBuffer: vi.fn().mockReturnValue(new ArrayBuffer(32)),
@@ -123,7 +123,8 @@ import { presenceOverrideSyncService } from '@/renderer/services/system/presence
 import {
   derivePreferencesKeyArgon2id,
   encryptBlob,
-  unwrapPrivateKey,
+  exportRecoveryAccountKey,
+  rewrapRecoveryAccountKey,
 } from '@/renderer/utils/crypto/crypto';
 import { usePresenceOverrideStore } from '@/renderer/stores/ui/presenceOverrideStore';
 import { useSavedGifsStore } from '@/renderer/stores/chat/savedGifsStore';
@@ -135,7 +136,8 @@ import { deferred } from '../../helpers/deferred';
 const mockApiFetch = vi.mocked(apiFetch);
 const mockDerivePreferencesKey = vi.mocked(derivePreferencesKeyArgon2id);
 const mockEncryptBlob = vi.mocked(encryptBlob);
-const mockUnwrapPrivateKey = vi.mocked(unwrapPrivateKey);
+const mockExportAccountKey = vi.mocked(exportRecoveryAccountKey);
+const mockRewrapAccountKey = vi.mocked(rewrapRecoveryAccountKey);
 
 /**
  * #2415: the continuation triple an ADOPTING server appends to a committed 2xx
@@ -812,12 +814,42 @@ describe('userStore - changePassword', () => {
     } as Response);
 
     // Simulate crypto failure (wrong password causes unwrap to fail)
-    mockUnwrapPrivateKey.mockRejectedValueOnce(new Error('Decryption failed'));
+    mockExportAccountKey.mockRejectedValueOnce(new Error('Decryption failed'));
 
     const result = await useUserStore.getState().changePassword('wrongpass', 'newpass');
 
     expect(result).toEqual({ success: false, error: 'Decryption failed' });
     // The password endpoint should not have been called
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the re-wrap fails', () => {}, 'Rewrap failed'],
+    [
+      'the account signs out before the re-wrap',
+      () => useUserStore.getState().clearUser(),
+      'Password change was cancelled',
+    ],
+  ])('wipes the raw key and sends nothing when %s', async (_name, interrupt, error) => {
+    mockApiFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        e2ee_keys: { wrapped_private_key: 'old-wrapped-key', key_derivation_salt: 'old-salt' },
+      }),
+    } as Response);
+    const rawKey = new Uint8Array(32).fill(7);
+    mockExportAccountKey.mockResolvedValueOnce(rawKey.buffer);
+    mockRewrapAccountKey.mockImplementationOnce(async (_pkcs8, _key, assertCurrent) => {
+      interrupt();
+      assertCurrent();
+      throw new Error('Rewrap failed');
+    });
+
+    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+
+    expect(result).toEqual({ success: false, error });
+    expect(rawKey).toEqual(new Uint8Array(32));
     expect(mockApiFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -1330,6 +1362,19 @@ describe('userStore - changePassword', () => {
       expect(storeRefreshToken.mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0]
       );
+    });
+
+    it('stops before it sends anything when another sign-in finishes during the warm-up', async () => {
+      useAuthStore.setState({ accessToken: 'old-at', sessionId: 'old-sid', authGeneration: 1 });
+      vi.mocked(ensureMachineId).mockImplementationOnce(async () => {
+        useAuthStore.setState({ authGeneration: 2 });
+        return 'test-machine-id';
+      });
+
+      const result = await useUserStore.getState().changePassword('old-pw', 'new-pw');
+
+      expect(result).toEqual({ success: false, error: 'Password change was cancelled' });
+      expect(mockApiFetch).not.toHaveBeenCalled();
     });
 
     it('proceeds when the machine-id warm-up REJECTS, instead of escaping as an unhandled rejection', async () => {

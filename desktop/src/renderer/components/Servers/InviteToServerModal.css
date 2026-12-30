@@ -90,32 +90,6 @@
   color: var(--text-secondary);
 }
 
-.invite-option-select {
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  color: var(--text-primary);
-  font-size: calc(13px * var(--font-scale, 1));
-  font-family: inherit;
-  padding: 8px 10px;
-  cursor: pointer;
-  transition: border-color 0.15s ease;
-  outline: none;
-}
-
-.invite-option-select:hover {
-  border-color: var(--accent-primary);
-}
-
-.invite-option-select:focus {
-  border-color: var(--state-focused);
-}
-
-.invite-option-select:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* Generated code display */
 .invite-code-display {
   display: flex;
