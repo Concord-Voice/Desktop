@@ -62,6 +62,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 - **Voice:** The slowly turning glow behind an empty voice channel no longer shows its straight edges in a very tall or very wide window.
+- **Updates:** The prompt that asks before restarting for an update during a voice call now opens in the center of the window. It opened in the top left corner, over the window buttons on a Mac.
 
 ### Security
 

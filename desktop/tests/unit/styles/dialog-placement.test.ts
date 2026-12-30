@@ -26,6 +26,10 @@ const connectionLostCss = readFileSync(
   resolve(__dirname, '../../../src/renderer/components/ui/ConnectionLostOverlay.css'),
   'utf-8'
 );
+const voiceRestartCss = readFileSync(
+  resolve(__dirname, '../../../src/renderer/components/Updates/VoiceRestartConfirmDialog.css'),
+  'utf-8'
+);
 
 function rule(source: string, selector: string): string {
   const start = source.indexOf(`${selector} {`);
@@ -85,6 +89,7 @@ describe('dialog placement regression (#2223)', () => {
     ['.attestation-modal', attestationCss],
     ['.force-update-overlay', forceUpdateCss],
     ['.connection-lost-overlay', connectionLostCss],
+    ['.voice-restart-dialog', voiceRestartCss],
   ] as const;
 
   it.each(shells)('%s declares margin: auto on its showModal() dialog shell', (selector, css) => {
