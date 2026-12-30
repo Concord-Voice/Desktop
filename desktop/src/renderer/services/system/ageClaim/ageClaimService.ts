@@ -1,62 +1,83 @@
-// Age-claim orchestrator (#1624, child B of epic #272).
+// Age-claim orchestrator (#1624, upgraded to age-claim/v2 & POST /api/v1/age/resync in Desktop#598).
 //
-// submitSignedAgeClaim is the single entry point the DOB path (#1625) and the SSO
-// path (#1626) call. It evaluates an age signal LOCALLY, assembles the canonical
-// claim, signs it with the device key (RSA-PSS / SHA-256 / saltLength 32), and PUTs
-// it to the #1623 server endpoint. The raw birthdate/age never leaves this module:
-// only the two derived booleans (and fields derived from them) are assembled into
-// the claim — nothing is written to any store, localStorage, safeStorage, or disk.
+// submitSignedAgeClaim builds, validates, and signs canonical age-claim/v2 with
+// the device key (RSA-PSS / SHA-256 / saltLength 32), falling back once to v1 on
+// HTTP 400 `malformed` for older pre-#61 self-hosted servers. submitAgeResync
+// targets POST /api/v1/age/resync for SSO assurance resyncs with 429 Retry-After
+// parsing. Raw birthdate/age never leaves this module.
 import { evaluateAge, type AgeSignal } from './evaluateAge';
 import { buildCanonicalBytes, validateAgeClaim, type AgeClaim } from './canonicalAgeClaim';
+import {
+  AGE_CLAIM_CANONICAL_V2_VERSION,
+  buildAgeClaimCanonicalV2,
+  type AgeAssuranceProvider,
+  type AgeClaimConfidence,
+  type AgeClaimKind,
+  type AgeClaimObligationSource,
+  type AgeClaimV2,
+} from '../../../../shared/age/ageClaimCanonicalV2';
+import type { ObligationLevel } from '../../../../shared/age';
 import type { AgeClaimAssuranceMetadata } from '../../../../shared/sso';
 import { e2eeService } from '../../e2ee/e2eeService';
 import { apiFetch } from '../apiClient';
 import { useUserStore } from '../../../stores/auth/userStore';
 
-/**
- * Result of a claim submission. On failure, `code` is the server's `error_code`
- * (e.g. `account_disabled`, `stale_key_version`, `invalid_signature`,
- * `replayed_nonce`, `stale_timestamp`, `no_signing_key`, `malformed`) OR a
- * client-side precondition code (`unavailable` — not logged in, E2EE not ready,
- * key-version fetch failed, signing failed, or network error). `account_disabled`
- * is the terminal `valid_age=false` path the caller surfaces in the disable UX.
- *
- * Consumer retry note (#1625 DOB / #1626 SSO): an `invalid_signature` code most
- * often means the local device key no longer matches the server's current
- * `key_version` — e.g. a key rotation/recovery happened on another device and this
- * session still holds the old wrapped key (a state that has also broken E2EE and
- * will force a re-login). Callers should treat `invalid_signature` like
- * `stale_key_version`: re-initialize E2EE / re-fetch key material and re-sign ONCE,
- * not as a terminal failure. It is NOT terminal at the server either — disable
- * fires only on a *verified* `valid_age=false` claim, never on a signature reject.
- * This module deliberately does NOT collapse `invalid_signature` into
- * `stale_key_version` (that would mask genuine tampering/corruption — the server's
- * single non-oracle failure code); the distinction must reach the caller intact.
- */
-export type AgeClaimResult =
-  { ok: true; validAge: boolean; nsfwAuth: boolean } | { ok: false; code: string };
+export type AgeClaimSuccess = {
+  ok: true;
+  validAge: boolean;
+  nsfwAuth: boolean;
+  changed?: boolean;
+  claimSource?: AgeClaimKind;
+  assuranceProvider?: AgeAssuranceProvider;
+  assuredDate?: string;
+  lastChange?: string;
+  conflictFlag?: boolean;
+  jurisdictionObligation?: ObligationLevel;
+};
+
+export type AgeClaimFailure = {
+  ok: false;
+  code: string;
+  retryAfterSeconds?: number;
+};
+
+export type AgeClaimResult = AgeClaimSuccess | AgeClaimFailure;
 
 export interface SubmitAgeClaimInput {
-  /** Birthdate or coarse age-band. Consumed only by evaluateAge; never persisted. */
   signal: AgeSignal;
-  /** Caller-supplied jurisdiction obligation (#1627 supplies a real value); default 0. */
-  jurisdictionObligation?: 0 | 1 | 2;
-  /**
-   * Optional SSO age-assurance metadata (Desktop#50). Attached as a nested
-   * `assurance` object on the JSON body for Self-Hosted#61 forward-compat;
-   * omitted completely for DOB self-attestation. Canonical v1 bytes are unchanged.
-   */
+  jurisdictionObligation?: ObligationLevel;
+  obligationSources?: readonly AgeClaimObligationSource[];
+  confidence?: AgeClaimConfidence;
+  conflictFlag?: boolean;
   assurance?: AgeClaimAssuranceMetadata;
+}
+
+export interface SubmitAgeResyncInput {
+  signal: AgeSignal;
+  assurance: AgeClaimAssuranceMetadata;
+  jurisdictionObligation?: ObligationLevel;
+  obligationSources?: readonly AgeClaimObligationSource[];
+  confidence?: AgeClaimConfidence;
+  conflictFlag?: boolean;
+}
+
+interface ServerClaimResponse {
+  valid_age?: unknown;
+  nsfw_auth?: unknown;
+  jurisdiction_obligation?: unknown;
+  last_change?: unknown;
+  claim_source?: unknown;
+  assurance_provider?: unknown;
+  conflict_flag?: unknown;
+  changed?: unknown;
 }
 
 const CLIENT_VERSION_CHARSET = /[^0-9A-Za-z.+-]/g;
 
-/** Current authenticated user id (matches the JWT identity the server reconstructs). */
 function getCurrentUserId(): string | null {
   return useUserStore.getState().user?.id ?? null;
 }
 
-/** App version string, clamped to the contract charset `[0-9A-Za-z.+-]`, <=32 chars. */
 async function getClientVersion(): Promise<string> {
   let raw = '';
   try {
@@ -68,13 +89,41 @@ async function getClientVersion(): Promise<string> {
   return clean.length > 0 ? clean : '0.0.0';
 }
 
-/**
- * Fetch the user's CURRENT device key_version from the server (latest public_keys
- * row — the same row the server's LoadCurrentKey checks against). Just-in-time so
- * the claim is signed under the version the verifier will require; a rotation in
- * the sub-second window yields a retryable `stale_key_version`. Throws on any
- * non-OK / unparseable response (caller maps to `unavailable`).
- */
+function generateNonceHex(): string {
+  const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function toClaimUtcTimestamp(date: Date): string {
+  return date.toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+function normalizeClaimTimestamp(raw: string): string {
+  const trimmed = raw.trim();
+  const msStripped = trimmed.replace(/\.\d+Z$/, 'Z');
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(msStripped)) {
+    return msStripped;
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) {
+    return toClaimUtcTimestamp(new Date(parsed));
+  }
+  return trimmed;
+}
+
+function normalizeSources(
+  sources: readonly AgeClaimObligationSource[] | undefined,
+  hasAssurance: boolean
+): AgeClaimObligationSource[] {
+  const fallback: AgeClaimObligationSource = hasAssurance ? 'sso' : 'client';
+  if (!sources || sources.length === 0) {
+    return [fallback];
+  }
+  const unique = Array.from(new Set(sources));
+  unique.sort((a, b) => (a < b ? -1 : Number(a > b)));
+  return unique;
+}
+
 async function fetchCurrentKeyVersion(userId: string): Promise<number> {
   const res = await apiFetch(`/api/v1/users/${userId}/public-key`);
   if (!res.ok) {
@@ -87,7 +136,6 @@ async function fetchCurrentKeyVersion(userId: string): Promise<number> {
   return data.key_version;
 }
 
-/** Parse the server's `{ error_code }`; default `unavailable` if unparseable. */
 async function extractErrorCode(res: Response): Promise<string> {
   try {
     const data = (await res.json()) as { error_code?: string };
@@ -99,64 +147,147 @@ async function extractErrorCode(res: Response): Promise<string> {
   }
 }
 
-export async function submitSignedAgeClaim(input: SubmitAgeClaimInput): Promise<AgeClaimResult> {
-  const userId = getCurrentUserId();
-  if (!userId) {
-    return { ok: false, code: 'unavailable' };
-  }
-  if (!e2eeService.isInitialized) {
-    return { ok: false, code: 'unavailable' };
-  }
+const MAX_RETRY_AFTER_SECONDS = 7 * 86_400;
 
-  // Evaluate locally. `input.signal` (the raw DOB/age) is read here and nowhere else;
-  // only validAge/nsfwAuth escape this function.
-  const { validAge, nsfwAuth } = evaluateAge(input.signal, new Date());
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0
+      ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS)
+      : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isNaN(targetMs)) return undefined;
+  const delta = Math.ceil((targetMs - Date.now()) / 1000);
+  return delta > 0 ? Math.min(delta, MAX_RETRY_AFTER_SECONDS) : 0;
+}
 
-  let keyVersion: number;
+async function readClaimJson(res: Response): Promise<ServerClaimResponse | null> {
+  let text = '';
   try {
-    keyVersion = await fetchCurrentKeyVersion(userId);
+    text = await res.text();
   } catch {
-    return { ok: false, code: 'unavailable' };
+    return null;
   }
+  if (text.trim().length === 0) return null;
+  try {
+    return JSON.parse(text) as ServerClaimResponse;
+  } catch {
+    return null;
+  }
+}
 
-  const clientVersion = await getClientVersion();
+function normalizeClaimSource(value: unknown): AgeClaimKind | undefined {
+  return value === 'assurance' || value === 'attestation' ? value : undefined;
+}
 
-  const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
-  const nonce = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+function normalizeAssuranceProvider(value: unknown): AgeAssuranceProvider | undefined {
+  return value === 'apple' || value === 'google' ? value : undefined;
+}
 
+function normalizeObligationLevel(value: unknown): ObligationLevel | undefined {
+  return value === 0 || value === 1 || value === 2 ? value : undefined;
+}
+
+async function parseClaimSuccess(
+  res: Response,
+  fallbackValidAge: boolean,
+  fallbackNsfwAuth: boolean,
+  fallbackAssuredDate?: string
+): Promise<AgeClaimSuccess> {
+  const base: AgeClaimSuccess = {
+    ok: true,
+    validAge: fallbackValidAge,
+    nsfwAuth: fallbackNsfwAuth,
+    ...(fallbackAssuredDate ? { assuredDate: fallbackAssuredDate } : {}),
+  };
+  const data = await readClaimJson(res);
+  if (!data) return base;
+
+  const claimSource = normalizeClaimSource(data.claim_source);
+  const assuranceProvider = normalizeAssuranceProvider(data.assurance_provider);
+  const jurisdictionObligation = normalizeObligationLevel(data.jurisdiction_obligation);
+
+  const result: AgeClaimSuccess = {
+    ok: true,
+    validAge: typeof data.valid_age === 'boolean' ? data.valid_age : fallbackValidAge,
+    nsfwAuth: typeof data.nsfw_auth === 'boolean' ? data.nsfw_auth : fallbackNsfwAuth,
+  };
+  if (typeof data.changed === 'boolean') result.changed = data.changed;
+  if (claimSource !== undefined) result.claimSource = claimSource;
+  if (assuranceProvider !== undefined) result.assuranceProvider = assuranceProvider;
+  if (fallbackAssuredDate) result.assuredDate = fallbackAssuredDate;
+  if (typeof data.last_change === 'string') result.lastChange = data.last_change;
+  if (typeof data.conflict_flag === 'boolean') result.conflictFlag = data.conflict_flag;
+  if (jurisdictionObligation !== undefined) result.jurisdictionObligation = jurisdictionObligation;
+  return result;
+}
+
+function buildV2Claim(
+  input: SubmitAgeClaimInput,
+  userId: string,
+  validAge: boolean,
+  nsfwAuth: boolean,
+  keyVersion: number,
+  clientVersion: string,
+  now: Date
+): AgeClaimV2 {
+  const hasAssurance = input.assurance !== undefined;
+  return {
+    canonicalVersion: AGE_CLAIM_CANONICAL_V2_VERSION,
+    userId: userId.toLowerCase(),
+    validAge,
+    nsfwAuth,
+    jurisdictionObligation: input.jurisdictionObligation ?? 0,
+    obligationSources: normalizeSources(input.obligationSources, hasAssurance),
+    confidence: input.confidence ?? 'medium',
+    conflictFlag: input.conflictFlag ?? false,
+    claimKind: hasAssurance ? 'assurance' : 'attestation',
+    assuranceProvider: input.assurance ? input.assurance.provider : '',
+    assuredDate: input.assurance ? normalizeClaimTimestamp(input.assurance.assuredDate) : '',
+    assuranceSubHash: input.assurance ? input.assurance.subHash : '',
+    attestationDate: hasAssurance ? '' : toClaimUtcTimestamp(now),
+    nonce: generateNonceHex(),
+    timestamp: Math.floor(now.getTime() / 1000),
+    keyVersion,
+    clientVersion,
+  };
+}
+
+async function submitV1Fallback(
+  input: SubmitAgeClaimInput,
+  userId: string,
+  validAge: boolean,
+  nsfwAuth: boolean,
+  keyVersion: number,
+  clientVersion: string,
+  now: Date
+): Promise<AgeClaimResult> {
   const claim: AgeClaim = {
     canonicalVersion: 1,
     userId: userId.toLowerCase(),
     validAge,
     nsfwAuth,
     jurisdictionObligation: input.jurisdictionObligation ?? 0,
-    nonce,
-    timestamp: Math.floor(Date.now() / 1000),
+    nonce: generateNonceHex(),
+    timestamp: Math.floor(now.getTime() / 1000),
     keyVersion,
     clientVersion,
   };
-
   try {
     validateAgeClaim(claim);
   } catch {
     return { ok: false, code: 'malformed' };
   }
-
-  const bytes = buildCanonicalBytes(claim);
-
-  // Signing lives in e2eeService (a designated crypto module): derive the device
-  // RSA-PSS handle + sign (saltLength 32) + base64, all without exposing crypto.subtle
-  // or a CryptoKey here.
   let signatureB64: string;
   try {
-    signatureB64 = await e2eeService.signAgeClaim(bytes);
+    signatureB64 = await e2eeService.signAgeClaim(buildCanonicalBytes(claim));
   } catch {
     return { ok: false, code: 'unavailable' };
   }
 
-  // Body carries the 8 signed-core fields MINUS user_id (server reconstructs it
-  // from the JWT), the base64 signature, and optional forward-compat `assurance`
-  // metadata (never included on DOB self-attestation).
   const body: Record<string, unknown> = {
     canonical_version: claim.canonicalVersion,
     valid_age: claim.validAge,
@@ -189,13 +320,113 @@ export async function submitSignedAgeClaim(input: SubmitAgeClaimInput): Promise<
   } catch {
     return { ok: false, code: 'unavailable' };
   }
+  if (res.ok) {
+    return parseClaimSuccess(res, validAge, nsfwAuth, input.assurance?.assuredDate);
+  }
+  const code = await extractErrorCode(res);
+  if (res.status === 429) {
+    return {
+      ok: false,
+      code,
+      retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('Retry-After')),
+    };
+  }
+  return { ok: false, code };
+}
+
+async function sendSignedV2Claim(
+  endpoint: '/api/v1/age/claim' | '/api/v1/age/resync',
+  method: 'PUT' | 'POST',
+  input: SubmitAgeClaimInput,
+  allowV1Fallback: boolean
+): Promise<AgeClaimResult> {
+  const userId = getCurrentUserId();
+  if (!userId || !e2eeService.isInitialized) {
+    return { ok: false, code: 'unavailable' };
+  }
+
+  const now = new Date();
+  const { validAge, nsfwAuth } = evaluateAge(input.signal, now);
+
+  let keyVersion: number;
+  try {
+    keyVersion = await fetchCurrentKeyVersion(userId);
+  } catch {
+    return { ok: false, code: 'unavailable' };
+  }
+
+  const clientVersion = await getClientVersion();
+  const claim = buildV2Claim(input, userId, validAge, nsfwAuth, keyVersion, clientVersion, now);
+
+  let canonical: string;
+  try {
+    canonical = buildAgeClaimCanonicalV2(claim);
+  } catch {
+    return { ok: false, code: 'malformed' };
+  }
+
+  let signatureB64: string;
+  try {
+    signatureB64 = await e2eeService.signAgeClaim(new TextEncoder().encode(canonical));
+  } catch {
+    return { ok: false, code: 'unavailable' };
+  }
+
+  const body: Record<string, unknown> = {
+    canonical_version: claim.canonicalVersion,
+    valid_age: claim.validAge,
+    nsfw_auth: claim.nsfwAuth,
+    jurisdiction_obligation: claim.jurisdictionObligation,
+    obligation_sources: claim.obligationSources,
+    confidence: claim.confidence,
+    conflict_flag: claim.conflictFlag,
+    claim_kind: claim.claimKind,
+    assurance_provider: claim.assuranceProvider,
+    assured_date: claim.assuredDate,
+    assurance_sub_hash: claim.assuranceSubHash,
+    attestation_date: claim.attestationDate,
+    nonce: claim.nonce,
+    timestamp: claim.timestamp,
+    key_version: claim.keyVersion,
+    client_version: claim.clientVersion,
+    signature: signatureB64,
+  };
+
+  let res: Response;
+  try {
+    res = await apiFetch(endpoint, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, code: 'unavailable' };
+  }
 
   if (res.ok) {
-    // Return the verdict the client SIGNED + submitted so the caller renders exactly that,
-    // never a second client recomputation that could disagree with the signed claim at a
-    // birthday boundary across the round-trip (#1625). The server enforces the disable on
-    // this signed valid_age; it does not echo a verdict back (the 200 body is unused).
-    return { ok: true, validAge, nsfwAuth };
+    return parseClaimSuccess(res, validAge, nsfwAuth, claim.assuredDate || undefined);
   }
-  return { ok: false, code: await extractErrorCode(res) };
+
+  if (res.status === 429) {
+    const retryAfterSeconds = parseRetryAfterSeconds(res.headers.get('Retry-After'));
+    return {
+      ok: false,
+      code: 'rate_limited',
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    };
+  }
+
+  const code = await extractErrorCode(res);
+  if (allowV1Fallback && res.status === 400 && code === 'malformed') {
+    return submitV1Fallback(input, userId, validAge, nsfwAuth, keyVersion, clientVersion, now);
+  }
+  return { ok: false, code };
+}
+
+export async function submitSignedAgeClaim(input: SubmitAgeClaimInput): Promise<AgeClaimResult> {
+  return sendSignedV2Claim('/api/v1/age/claim', 'PUT', input, true);
+}
+
+export async function submitAgeResync(input: SubmitAgeResyncInput): Promise<AgeClaimResult> {
+  return sendSignedV2Claim('/api/v1/age/resync', 'POST', input, false);
 }

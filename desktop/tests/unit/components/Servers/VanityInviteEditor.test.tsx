@@ -91,7 +91,7 @@ describe('VanityInviteEditor', () => {
     });
   });
 
-  it('shows Mach 2 lock banner and disables editing when unentitled', async () => {
+  it('shows one locked row with no form when unentitled', async () => {
     mockFetch.mockResolvedValue({
       slug: null,
       active: false,
@@ -102,9 +102,10 @@ describe('VanityInviteEditor', () => {
       <VanityInviteEditor serverId="srv-1" allowVanityInvite={false} canManageServer={true} />
     );
 
-    const input = (await screen.findByLabelText('Invite URL')) as HTMLInputElement;
-    expect(input).toBeDisabled();
-    expect(screen.getByText(/require/i)).toBeInTheDocument();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(screen.getByText('Requires Mach 2')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('shows paused grace banner and allows removing a paused slug after downgrade', async () => {

@@ -263,6 +263,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/native-audiocap.yml
 
+  native-media:
+    name: native-media
+    needs: [ioc, detect-changes]
+    if: ${{ !inputs.enforcement-only && !cancelled() && needs.ioc.result == 'success' && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.native-media == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-media.yml
+
   # Trivy CVE scan of the built service images (container-image-scan.yml).
   # `needs: ioc` is load-bearing for the same reason as native-audiocap: the
   # media-plane build runs `npm ci` (ADR-0018). Path-gated on the same
@@ -280,7 +288,7 @@ jobs:
     # internal-reference P3/P8.5: !cancelled()
     # removes default needs-success chaining so detector failure is conservative;
     # explicit IOC success still precedes every repository-code execution.
-    if: ${{ !inputs.enforcement-only && !cancelled() && needs.ioc.result == 'success' && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.static_guards || needs.detect-changes.outputs.spa == 'true' || needs.detect-changes.outputs.services == 'true') }}
+    if: ${{ !inputs.enforcement-only && !cancelled() && needs.ioc.result == 'success' && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.static_guards || needs.detect-changes.outputs.spa == 'true' || needs.detect-changes.outputs.services == 'true' || needs.detect-changes.outputs.native-media == 'true') }}
     # Formerly sized 2 or 4 vCPU by self-host relevance (ADR-0016). GitHub's
     # standard public-repo runner has 4 vCPU, so one label now serves both.
     runs-on: ubuntu-24.04
@@ -311,11 +319,11 @@ jobs:
           python3 -m pip install --user --quiet --disable-pip-version-check --require-hashes --only-binary=:all: -r .github/requirements-pyyaml.txt
 
       - name: Native addon IOC-gate wiring (ADR-0018)
-        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
+        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc || needs.detect-changes.outputs.native-media == 'true') }}
         run: bash scripts/check-native-ioc-gate.sh
 
       - name: Test native addon IOC-gate guard (self-test)
-        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc) }}
+        if: ${{ !cancelled() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).hotfix || fromJSON(needs.detect-changes.outputs.scan-selection).advisory.native_ioc || needs.detect-changes.outputs.native-media == 'true') }}
         run: bash scripts/test-check-native-ioc-gate.sh
 
       # Copilot mirror guard: not used in this repository.
@@ -382,6 +390,8 @@ jobs:
       dev-stack: ${{ steps.filter.outputs.dev_stack }}
       # gates native-audiocap.yml (ADR-0043)
       native: ${{ steps.filter.outputs.native }}
+      # gates native-media.yml (Issue #149 — kept outside scan-relevance.yml)
+      native-media: ${{ steps.native-media-filter.outputs.native_media }}
       # gates the managed-firewall job
       managed-firewall: ${{ steps.firewall-filter.outputs.managed_firewall }}
       # gates the golangci-lint job
@@ -484,6 +494,24 @@ jobs:
               - 'fixtures/policy/deployment/tests/managed_firewall_fixture.py'
               - 'fixtures/policy/deployment/tests/managed_firewall_fake.py'
               - 'fixtures/policy/deployment/tests/test-managed-firewall.sh'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: native-media-filter
+        if: ${{ !inputs.enforcement-only }}
+        with:
+          filters: |
+            native_media:
+              - 'native/**'
+              - 'desktop/tests/fixtures/concord-media-v6-vectors.json'
+              - 'desktop/src/renderer/services/e2ee/mediaEncryption.ts'
+              - 'desktop/src/renderer/services/e2ee/concordMediaWasm.ts'
+              - 'desktop/src/renderer/services/e2ee/wasmMediaEncryption.ts'
+              - 'desktop/src/renderer/services/e2ee/av1ObuParser.ts'
+              - 'desktop/src/renderer/services/e2ee/h264NalUnit.ts'
+              - 'desktop/src/renderer/services/e2ee/mediaFrameMiniHeader.ts'
+              - 'desktop/src/renderer/workers/e2eeWorker.ts'
+              - 'desktop/scripts/build-native.mjs'
+              - 'desktop/scripts/vite-shared.ts'
+              - '.github/workflows/native-media.yml'
       - name: Compose protected scan selection
         id: selection
         env:

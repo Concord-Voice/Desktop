@@ -227,6 +227,10 @@ vi.mock('../../../src/main/tokenManager', () => {
     custodyForApiBase: vi.fn(() => custody),
     liveCustody: vi.fn(() => custody),
     restoreTargetCustody: vi.fn(() => custody),
+    hasPersistedRememberedSession: vi.fn(() => false),
+    clearActiveProfileIfOrigin: vi.fn(),
+    clearProfileCustodyFiles: vi.fn(),
+    evictCustody: vi.fn(),
   };
 });
 vi.mock('../../../src/main/machineId', () => ({ getMachineId: vi.fn(() => 'mock-machine-id') }));

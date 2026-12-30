@@ -199,7 +199,7 @@ export const klipyProvider: GifProvider = {
   // verbatim to satisfy ToS Section 4 (no recoloring/modification).
   logoAssetLight: './branding/KLIPY/klipy-logo-light.svg',
   logoAssetDark: './branding/KLIPY/klipy-logo-dark.svg',
-  // Surfaced in Settings > About (third-party services), not in the picker.
+  // Surfaced in Third-Party Attribution and Disclosure (NOTICE.md), not in the picker.
   independenceDisclaimer:
     'Concord Voice is independently developed and not affiliated with or endorsed by KLIPY.',
   supportsRecent: true,

@@ -1,15 +1,17 @@
 /**
  * E2EE Web Worker — handles frame encryption/decryption via RTCRtpScriptTransform.
  *
- * This Worker owns a MediaEncryption instance and processes all voice/video
- * frames for a single voice channel session. The main thread derives keys
- * (via e2eeService + HKDF) and sends CryptoKey objects here via postMessage.
+ * This Worker owns a WasmMediaEncryption instance (`concord-media-wasm`, v6)
+ * and processes all voice/video frames for a single voice channel session.
+ * The main thread derives keys (via e2eeService + HKDF) and sends CryptoKey
+ * objects here via postMessage (protocol unchanged).
  *
  * Each call to `new RTCRtpScriptTransform(worker, options)` on the main thread
  * triggers an `rtctransform` event here with { readable, writable } streams.
  */
 
-import { MediaEncryption, type FrameKeyMissError } from '../services/e2ee/mediaEncryption';
+import type { FrameKeyMissError } from '../services/e2ee/mediaEncryption';
+import { WasmMediaEncryption } from '../services/e2ee/wasmMediaEncryption';
 import {
   BASE_RECOVERY_COOLDOWN_MS,
   DecryptRecoveryBackoff,
@@ -33,7 +35,7 @@ function isFrameKeyMiss(err: unknown): err is FrameKeyMissError {
   return err instanceof Error && err.name === 'FrameKeyMissError';
 }
 
-const encryption = new MediaEncryption();
+const encryption = new WasmMediaEncryption();
 
 // Thresholds for self-healing (mirrors voiceService legacy path)
 const RECOVERY_THRESHOLD = 50;
@@ -92,31 +94,49 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
   const msg = event.data;
   switch (msg.type) {
     case 'init':
-      encryption.initFromKey(msg.encryptKey, msg.currentKeyId);
-      // #1878: bind the encrypt key's channel-key version so outgoing frames
-      // stamp the authoritative CSK version (not a stale 0).
-      encryption.setKeyVersion(msg.keyVersion);
-      log('debug', 'E2EE Worker: initialized', {
-        keyId: msg.currentKeyId,
-        keyVersion: msg.keyVersion,
-      });
+      // #1878: bind the encrypt key and authoritative CSK version atomically so
+      // outgoing frames stamp the authoritative version (never a stale 0).
+      encryption
+        .initFromKey(msg.encryptKey, msg.currentKeyId, msg.keyVersion)
+        .then(() => {
+          log('debug', 'E2EE Worker: initialized', {
+            keyId: msg.currentKeyId,
+            keyVersion: msg.keyVersion,
+          });
+        })
+        .catch((err: unknown) => {
+          log('error', 'E2EE Worker: init failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       break;
 
     case 'addDecryptKey':
       // #1878: keyed by (senderUserId, keyVersion, keyId) to match the versioned frame
-      // trailer. A successful add also clears any pending requestFrameKey backoff
-      // so a later miss (e.g., a fresh keyVersion) re-requests promptly.
-      encryption.addDecryptKeyDirectV3(msg.senderUserId, msg.keyVersion, msg.keyId, msg.key);
-      clearFrameKeyRequest(msg.senderUserId, msg.keyVersion, msg.keyId);
-      log('debug', 'E2EE Worker: decrypt key added', {
-        senderUserId: msg.senderUserId,
-        keyVersion: msg.keyVersion,
-        keyId: msg.keyId,
-      });
+      // trailer. Clearing requestFrameKey backoff runs once the key is installed.
+      encryption
+        .addDecryptKeyDirectV3(msg.senderUserId, msg.keyVersion, msg.keyId, msg.key)
+        .then(() => {
+          clearFrameKeyRequest(msg.senderUserId, msg.keyVersion, msg.keyId);
+          log('debug', 'E2EE Worker: decrypt key added', {
+            senderUserId: msg.senderUserId,
+            keyVersion: msg.keyVersion,
+            keyId: msg.keyId,
+          });
+        })
+        .catch((err: unknown) => {
+          log('error', 'E2EE Worker: addDecryptKey failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       break;
 
     case 'removeDecryptKeys': {
-      encryption.removeDecryptKeysForUser(msg.userId);
+      void encryption.removeDecryptKeysForUser(msg.userId).catch((err: unknown) => {
+        log('error', 'E2EE Worker: removeDecryptKeys failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
       recoveryBackoff.clearSender(msg.userId);
       const prefix = `${msg.userId}:`;
       for (const key of frameKeyRequests.keys()) {
@@ -133,10 +153,10 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
     case 'rotateKeys':
       encryption
         .rotateKeys()
-        .then(() => {
-          postToMain({ type: 'rotationComplete', newKeyId: encryption.getCurrentKeyId() });
+        .then((newKeyId) => {
+          postToMain({ type: 'rotationComplete', newKeyId });
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
           log('error', 'E2EE Worker: rotateKeys failed', {
             error: err instanceof Error ? err.message : String(err),
           });
@@ -146,10 +166,10 @@ self.onmessage = (event: MessageEvent<E2EEWorkerMessage>) => {
     case 'catchUpToEpoch':
       encryption
         .catchUpToEpoch(msg.targetEpoch)
-        .then(() => {
-          postToMain({ type: 'rotationComplete', newKeyId: encryption.getCurrentKeyId() });
+        .then((newKeyId) => {
+          postToMain({ type: 'rotationComplete', newKeyId });
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
           log('error', 'E2EE Worker: catchUpToEpoch failed', {
             error: err instanceof Error ? err.message : String(err),
           });

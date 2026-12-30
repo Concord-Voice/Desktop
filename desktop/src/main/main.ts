@@ -1,6 +1,7 @@
 // MUST be the first import: pins userData before tokenManager/machineId/updater
 // capture app.getPath('userData') at module-load time. See pinUserDataPath.ts.
 import './pinUserDataPath';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
@@ -47,7 +48,7 @@ import {
 import { registerVersionInfoIpc } from './ipc/versionInfo';
 import { buildBrowserWindowConfig } from './browserWindowConfig';
 import { PRODUCTION_API_BASE } from './apiBaseUrl';
-import { pinFirstPartyApiOrigin } from './firstPartyOrigin';
+import { firstPartyApiOrigin, pinFirstPartyApiOrigin } from './firstPartyOrigin';
 import { revealLoadFailure } from './loadFailureVisibility';
 import { loadWindowState, attachWindowState } from './windowState';
 import { isWayland } from './waylandDetect';
@@ -97,12 +98,31 @@ import {
   beginPendingApproval,
   clearPendingApproval,
   commitSelfHostedApproval,
+  dirKeyForApiBase,
   isValidatedSelfHostedApiBase,
   loadApprovedSelfHostedOrigins,
+  profilePathsForApiBase,
+  ratchetApprovedServiceIdentity,
+  revokeSelfHostedApproval,
+  serviceIdForApiBase,
+  verifyApprovedServiceIdentity,
 } from './selfHostedProfile';
+import { readProfileLabel, writeProfileLabel, clearProfileMetaCacheFor } from './profileMeta';
+import {
+  checkApprovedServiceReachability,
+  clearReachability,
+  getCachedReachability,
+} from './connectionReachability';
 import { isServerUserId } from '../shared/serverUserId';
 import { isPermittedFrameUrlForKind } from './ipc/frameValidation';
-import { type CredentialIdentity } from './tokenManager';
+import {
+  canonicalHttpOrigin,
+  clearActiveProfileIfOrigin,
+  clearProfileCustodyFiles,
+  evictCustody,
+  hasPersistedRememberedSession,
+  type CredentialIdentity,
+} from './tokenManager';
 import { resolveForDisplay, type ResolveForDisplayResult } from './guardedRequest';
 import { isDialPermitted, type EgressDecision } from './egressPolicy';
 import {
@@ -197,6 +217,7 @@ import {
   refOf,
   registerService,
   serviceMediaCapability,
+  updateServiceDescriptor,
   type RegisterServiceDeps,
   type ServiceRecord,
 } from './connectionRegistry';
@@ -215,7 +236,10 @@ import {
   installDevConnectionMenu,
   openConnectionView,
   initPersistedConnections,
+  disposeConnectionView,
+  getPersistedConnectionsSnapshot,
   persistAddedConnections,
+  removePersistedConnection,
   restorePersistedConnections,
   saasPrimary,
   sendToConnection,
@@ -228,6 +252,7 @@ import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/c
 import {
   IPC_CONTRACT_VERSION,
   type CredentialOwner,
+  type RestoreSessionResult,
   type SelfHostedMediaEndpointResult,
   type SelfHostedProbeResult,
 } from './ipcContract';
@@ -2042,11 +2067,13 @@ const createWindow = async (): Promise<boolean> => {
   // restore views into, and its contents can no longer take DevTools.
   if (shellWindow() === null || contents.isDestroyed()) return false;
 
-  // One view per other persisted connection, then the last-foreground one is shown.
+  // One view per other persisted connection, verified against identity and compatibility
+  // floors before opening so no refresh token can reach a replaced or incompatible service.
   void restorePersistedConnections(
     app.getPath('userData'),
     startupConnections,
-    registerConnectionService
+    registerConnectionService,
+    verifySelfHostedConnectionForRestore
   );
 
   // Always open DevTools in dev mode regardless of load path.
@@ -2244,10 +2271,76 @@ app.whenReady().then(async () => {
     openConnectionView,
     activateConnection,
     probe: probeConnectionOrigin,
+    probeDescriptor: async (origin) => {
+      const res = await probeSelfHostedServer(origin);
+      if (res.status === 'ok') return { status: 'ok', descriptor: res.descriptor };
+      if (res.status === 'incompatible') return { status: 'incompatible' };
+      return { status: 'error' };
+    },
     ceremony: runConnectionCeremony,
     writeConnections: persistAddedConnections,
     serviceDeps: connectionServiceDeps,
     viewUrl: () => (app.isPackaged ? 'app://concord/index.html' : DEV_SERVER_URL),
+    catalog: {
+      listApprovals: readApprovalsFile,
+      isValidatedOrigin: isValidatedSelfHostedApiBase,
+      firstPartyOrigin: firstPartyApiOrigin,
+      getPersistedConnections: getPersistedConnectionsSnapshot,
+      readProfileLabel,
+      writeProfileLabel,
+      hasPersistedRememberedSession,
+      clearProfileCustodyFiles,
+      evictCustody,
+      revokeApproval: revokeSelfHostedApproval,
+      removePersistedConnection,
+      clearActiveProfileIfOrigin,
+      removeProfileDir: (origin) => {
+        if (dirKeyForApiBase(origin) === '') return;
+        clearProfileMetaCacheFor(origin);
+        try {
+          const dir = path.dirname(profilePathsForApiBase(origin).metaFile);
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Best effort: Windows may hold Chromium session lockfiles transiently.
+        }
+      },
+      disposeConnectionView,
+      activateConnection,
+      confirmForget: async (origin, displayLabel) => {
+        const win = shellWindow();
+        const heading = displayLabel ? `${displayLabel} (${origin})` : origin;
+        const opts: Electron.MessageBoxOptions = {
+          type: 'warning',
+          buttons: ['Forget connection', 'Cancel'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          title: 'Forget Connection',
+          message: `Forget ${heading}?`,
+          detail:
+            'This closes the connection, clears its saved sign-in and encryption keys on this device, and removes its approval. You can add it again later.',
+        };
+        const answer = win
+          ? await dialog.showMessageBox(win, opts)
+          : await dialog.showMessageBox(opts);
+        return answer.response === 0;
+      },
+      checkReachability: (serviceId) =>
+        checkApprovedServiceReachability(serviceId, {
+          probe: (origin) => runBoundedServerProbe(origin),
+          isValidatedOrigin: isValidatedSelfHostedApiBase,
+          resolveApprovedOrigin: (id) => {
+            if (id === SAAS_SERVICE_ID) return firstPartyApiOrigin();
+            let matched: string | null = null;
+            for (const record of readApprovalsFile()) {
+              if (serviceIdForApiBase(record.origin) === id) matched = record.origin;
+            }
+            return matched;
+          },
+        }),
+      getCachedReachability,
+      clearReachability,
+    },
   });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.
@@ -3427,6 +3520,42 @@ registerIpc(
   { refusal: async () => probeRejected() }
 );
 
+function parseSelfHostedProbeInput(raw: unknown): {
+  url: string;
+  port?: string;
+  replaceIdentity?: boolean;
+} | null {
+  if (typeof raw === 'string') return { url: raw };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.url !== 'string') return null;
+  if (obj.port !== undefined && typeof obj.port !== 'string') return null;
+  if (obj.replaceIdentity !== undefined && typeof obj.replaceIdentity !== 'boolean') return null;
+  return {
+    url: obj.url,
+    port: obj.port,
+    replaceIdentity: obj.replaceIdentity,
+  };
+}
+
+async function ensurePairedMediaApproved(
+  sender: ConnectionSender,
+  origin: string,
+  clientConfig: unknown
+): Promise<boolean> {
+  if (!app.isPackaged) return true;
+  const mediaOrigin = parseAdvertisedMediaOrigin(clientConfig);
+  if (!mediaOrigin || mediaOrigin === origin || findSelfHostedMediaApproval(origin, mediaOrigin)) {
+    return true;
+  }
+  try {
+    await approvePairedMedia(sender, origin, mediaOrigin, false);
+  } catch {
+    console.warn('[selfHosted:probeServer] optional media approval could not be completed');
+  }
+  return isForegroundSender(sender);
+}
+
 /**
  * #86: a probe of the sender's OWN service returns as before. A successful probe of
  * any OTHER origin opens that origin in its own connection and activates it, so the
@@ -3439,30 +3568,128 @@ async function settleProbe(
 ): Promise<SelfHostedProbeResult> {
   if (result?.status !== 'ok') return result;
   const origin = new URL(apiBase).origin;
-  if (origin === sender.service.origin) return result;
-  if (!isSenderCurrent(sender)) return probeRejected();
-  if (app.isPackaged) {
-    const mediaOrigin = parseAdvertisedMediaOrigin(result.clientConfig);
-    if (
-      mediaOrigin &&
-      mediaOrigin !== origin &&
-      !findSelfHostedMediaApproval(origin, mediaOrigin)
-    ) {
-      try {
-        await approvePairedMedia(sender, origin, mediaOrigin, false);
-      } catch {
-        console.warn('[selfHosted:probeServer] optional media approval could not be completed');
-      }
-      if (!isForegroundSender(sender)) return probeRejected();
-    }
+  if (origin === sender.service.origin) {
+    if (result.descriptor) updateServiceDescriptor(sender.service.serviceId, result.descriptor);
+    return result;
   }
-  const opened = await openApprovedConnection(sender, origin);
+  if (!isSenderCurrent(sender)) return probeRejected();
+  if (!(await ensurePairedMediaApproved(sender, origin, result.clientConfig))) {
+    return probeRejected();
+  }
+  const opened = await openApprovedConnection(sender, origin, result.descriptor);
   if (opened.status !== 'opened') {
     // Closed enum only: never the origin.
     console.warn(`[selfHosted:probeServer] not opened in a connection (${opened.reason})`);
     return probeRejected();
   }
   return { status: 'opened-in-connection', serviceId: opened.serviceId };
+}
+
+async function confirmServiceIdentityReplacement(
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  observedLabel: string
+): Promise<'confirmed' | 'declined' | 'rejected' | 'budget_exhausted'> {
+  const releaseModal = tryAcquireModal('self-hosted-approval');
+  if (!releaseModal) {
+    console.warn('[selfHosted:probeServer] refused — another ceremony is open');
+    return 'rejected';
+  }
+  try {
+    if (!consumeCeremonyToken()) {
+      console.warn('[selfHosted:probeServer] refused — approval prompt budget exhausted');
+      return 'budget_exhausted';
+    }
+    const win = shellWindow();
+    if (!win) return 'rejected';
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Cancel', 'Replace Approval'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      title: 'Server Identity Changed',
+      message: `The server at ${apiBase} presented a different service identity.`,
+      detail: [
+        `Origin: ${apiBase}`,
+        `Resolved address(es): ${resolved.addresses.join(', ')}`,
+        `Previously approved ID: ${pinnedServiceId}`,
+        `Observed ID: ${observedLabel}`,
+        '',
+        'Replacing approval clears saved sign-in and session data for this server only. Other connections are not affected.',
+      ].join('\n'),
+    });
+    return response === 1 ? 'confirmed' : 'declined';
+  } finally {
+    releaseModal();
+  }
+}
+
+async function replaceApprovedServiceIdentity(
+  sender: ConnectionSender,
+  apiBase: string,
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  pinnedServiceId: string,
+  result: Extract<SelfHostedProbeResult, { status: 'ok' }>
+): Promise<SelfHostedProbeResult> {
+  if (!isForegroundSender(sender)) return probeRejected();
+  const observedLabel = result.descriptor?.service.id ?? 'unavailable (legacy/downgraded)';
+  const decision = await confirmServiceIdentityReplacement(
+    apiBase,
+    resolved,
+    pinnedServiceId,
+    observedLabel
+  );
+  if (decision === 'budget_exhausted') {
+    return { status: 'error', code: 'too_many_prompts', message: '' };
+  }
+  if (decision === 'rejected' || !isForegroundSender(sender)) return probeRejected();
+  if (decision === 'declined') {
+    return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
+  }
+
+  const targetServiceId = serviceIdForApiBase(apiBase);
+  const existingCustody =
+    getService(targetServiceId)?.custody ??
+    connectionServiceDeps.makeCustody(targetServiceId, apiBase);
+  // Clear stored credentials for this origin only (even if no live view exists).
+  existingCustody.clearTokens();
+  // Dispose any live connection for this origin before committing the replacement.
+  for (const record of liveConnections()) {
+    if (record.serviceId === targetServiceId) {
+      disposeConnectionView(record.connectionId);
+    }
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+      allowIdentityReplacement: true,
+    })
+  ) {
+    return {
+      status: 'error',
+      code: 'approval_not_saved',
+      message: "Concord couldn't save your choice.",
+    };
+  }
+  if (apiBase === sender.service.origin && !isSenderCurrent(sender)) {
+    if (result.descriptor) updateServiceDescriptor(targetServiceId, result.descriptor);
+    const reopened = await openConnectionView(targetServiceId, 'app://concord/index.html');
+    if (reopened.ok && activateConnection(targetServiceId)) {
+      return { status: 'opened-in-connection', serviceId: targetServiceId };
+    }
+    activateConnection(SAAS_SERVICE_ID);
+    return {
+      status: 'ok',
+      apiBase,
+      clientConfig: result.clientConfig,
+      capabilities: result.capabilities,
+      descriptor: result.descriptor,
+    };
+  }
+  return settleProbe(sender, apiBase, result);
 }
 
 const PROBE_NETWORK_HARD_TIMEOUT_MS = 25_000;
@@ -3496,10 +3723,11 @@ async function runBoundedServerProbe(
 }
 
 async function handleProbeSelfHostedServer(
-  url: unknown,
+  rawInput: unknown,
   sender: ConnectionSender
 ): Promise<SelfHostedProbeResult> {
-  if (typeof url !== 'string') {
+  const probeInput = parseSelfHostedProbeInput(rawInput);
+  if (!probeInput) {
     return {
       status: 'error',
       code: 'invalid_url',
@@ -3507,12 +3735,15 @@ async function handleProbeSelfHostedServer(
     };
   }
 
-  const normalized = normalizeSelfHostedUrl(url);
+  const normalized = normalizeSelfHostedUrl(probeInput);
   if (!normalized.ok) {
     return { status: 'error', code: normalized.code, message: normalized.message };
   }
 
   const parsed = new URL(normalized.apiBase);
+  const displayHost = normalized.hasExplicitPort
+    ? `${parsed.hostname}:${normalized.effectivePort}`
+    : parsed.hostname;
   const resolved: ResolveForDisplayResult = await resolveForDisplay(
     parsed.hostname,
     undefined,
@@ -3531,10 +3762,85 @@ async function handleProbeSelfHostedServer(
     approvalTier === null || (resolved.decision.tier === 'tier2' && approvalTier !== 'tier2');
 
   if (needsApproval) {
-    return probeWithApprovalCeremony(sender, normalized.apiBase, parsed.hostname, resolved);
+    return probeWithApprovalCeremony(
+      sender,
+      normalized.apiBase,
+      displayHost,
+      resolved,
+      probeInput.replaceIdentity === true
+    );
   }
 
-  return settleProbe(sender, normalized.apiBase, await runBoundedServerProbe(normalized.apiBase));
+  const result = await runBoundedServerProbe(normalized.apiBase);
+  if (result.status !== 'ok') return result;
+
+  const observedServiceId = result.descriptor?.service.id ?? null;
+  const identityCheck = verifyApprovedServiceIdentity(normalized.apiBase, observedServiceId);
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(
+        normalized.apiBase,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return {
+        status: 'error',
+        code: 'approval_not_saved',
+        message: "Concord couldn't save your choice.",
+      };
+    }
+  } else if (identityCheck.status === 'mismatch') {
+    if (probeInput.replaceIdentity === true) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        normalized.apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+
+  return settleProbe(sender, normalized.apiBase, result);
+}
+
+async function verifySelfHostedConnectionForRestore(
+  origin: string
+): Promise<
+  | { readonly status: 'ok'; readonly descriptor?: ServiceDescriptorSnapshot }
+  | { readonly status: 'refused'; readonly reason: string }
+> {
+  const result = await runBoundedServerProbe(origin);
+  if (result.status === 'incompatible') {
+    return { status: 'refused', reason: 'incompatible' };
+  }
+  if (result.status !== 'ok') {
+    return {
+      status: 'refused',
+      reason: result.status === 'error' ? result.code || 'probe_failed' : 'probe_failed',
+    };
+  }
+  const identityCheck = verifyApprovedServiceIdentity(
+    origin,
+    result.descriptor?.service.id ?? null
+  );
+  if (identityCheck.status === 'mismatch') {
+    return { status: 'refused', reason: 'service-identity-mismatch' };
+  }
+  if (identityCheck.status === 'ratchet-eligible' && result.descriptor?.service.id) {
+    if (
+      !ratchetApprovedServiceIdentity(
+        origin,
+        result.descriptor.service.id,
+        result.descriptor.service.displayName
+      )
+    ) {
+      return { status: 'refused', reason: 'approval-not-saved' };
+    }
+  }
+  return { status: 'ok', descriptor: result.descriptor };
 }
 
 /** The probe's answer for a name `resolveForDisplay` did not resolve to a dialable set. */
@@ -3562,7 +3868,8 @@ async function probeWithApprovalCeremony(
   sender: ConnectionSender,
   apiBase: string,
   host: string,
-  resolved: Extract<ResolveForDisplayResult, { ok: true }>
+  resolved: Extract<ResolveForDisplayResult, { ok: true }>,
+  replaceIdentity = false
 ): Promise<SelfHostedProbeResult> {
   // The dialog speaks for the view the user is looking at: a hidden connection's
   // view never raises it (#86).
@@ -3597,8 +3904,8 @@ async function probeWithApprovalCeremony(
   } finally {
     releaseModal();
   }
-  // After every await: the view that asked must still be the one that is live.
-  if (!isSenderCurrent(sender)) return probeRejected();
+  // After every await: the view that asked must still be the foreground live one.
+  if (!isForegroundSender(sender)) return probeRejected();
   if (!approved) {
     return { status: 'error', code: 'approval_declined', message: 'Connection cancelled.' };
   }
@@ -3615,8 +3922,30 @@ async function probeWithApprovalCeremony(
     clearPendingApproval();
   }
   if (result?.status !== 'ok') return result;
-  if (!isSenderCurrent(sender)) return probeRejected();
-  if (!commitSelfHostedApproval(apiBase, resolved.address)) {
+  if (!isForegroundSender(sender)) return probeRejected();
+  // Anti-downgrade guard on public->tier2 re-approval: verify pinned identity before commit.
+  const identityCheck = verifyApprovedServiceIdentity(
+    apiBase,
+    result.descriptor?.service.id ?? null
+  );
+  if (identityCheck.status === 'mismatch') {
+    if (replaceIdentity) {
+      return replaceApprovedServiceIdentity(
+        sender,
+        apiBase,
+        resolved,
+        identityCheck.pinnedServiceId,
+        result
+      );
+    }
+    return { status: 'error', code: 'service_identity_mismatch', message: '' };
+  }
+  if (
+    !commitSelfHostedApproval(apiBase, resolved.address, {
+      advertisedServiceId: result.descriptor?.service.id ?? null,
+      displayName: result.descriptor?.service.displayName ?? null,
+    })
+  ) {
     return {
       status: 'error',
       code: 'approval_not_saved',
@@ -3691,7 +4020,19 @@ async function runConnectionCeremony(
   } finally {
     clearPendingApproval();
   }
-  return result?.status === 'ok' ? { approved: true, address: probe.address } : { approved: false };
+  if (result?.status === 'ok') {
+    const identityCheck = verifyApprovedServiceIdentity(
+      probe.apiBase,
+      result.descriptor?.service.id ?? null
+    );
+    if (identityCheck.status === 'mismatch') {
+      return { approved: false, reason: 'service-identity-mismatch' };
+    }
+    return { approved: true, address: probe.address, descriptor: result.descriptor };
+  }
+  return result?.status === 'incompatible'
+    ? { approved: false, reason: 'incompatible' }
+    : { approved: false };
 }
 
 registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data: unknown) => {
@@ -3745,16 +4086,6 @@ registerIpc('auth:storeRefreshToken', 'connection-bound', (sender, _event, data:
 // useEffect twice, causing two IPC calls.  Without dedup each call would
 // trigger a separate token rotation, wasting rotations and widening the
 // window for race conditions.
-type RestoreSessionResult = {
-  status: string;
-  accessToken?: string;
-  sessionId?: string;
-  apiBase?: string;
-  e2eeKeys?: unknown;
-  rememberMe?: boolean;
-  credentialOwner?: CredentialOwner;
-  pendingE2EEUnlock?: boolean;
-};
 // Keyed by connection (#86): a shared promise would hand one connection's restored
 // access token to another connection's renderer. Each entry also carries the generation
 // that started it, and only a caller at that same generation joins it: a document that
@@ -3898,13 +4229,60 @@ function bindOwnerlessErasureLinks(owner: CredentialOwner): void {
   drainErasureConfirmations();
 }
 
+function allowedRestoreOriginFor(sender: ConnectionSender): string | null {
+  const origin = canonicalHttpOrigin(sender.service.origin);
+  if (origin === null || origin !== sender.service.origin) return null;
+  if (sender.service.serviceId === SAAS_SERVICE_ID) {
+    return !app.isPackaged || origin === firstPartyApiOrigin() ? origin : null;
+  }
+  if (sender.service.kind === 'selfhost') {
+    return isValidatedSelfHostedApiBase(origin) ? origin : null;
+  }
+  return null;
+}
+
+function noteSaasRestoreDeepLinks(
+  custody: ConnectionSender['custody'],
+  restoreOwner: CredentialOwner
+): void {
+  const identity =
+    typeof custody.getCredentialIdentity === 'function'
+      ? custody.getCredentialIdentity()
+      : { credentialOwner: restoreOwner, accountKey: null, binding: '' };
+  fenceDeepLinksOnOwnerChange(false, identity);
+  noteDeepLinkOwner(identity);
+}
+
+function isRestoreCommitCurrent(
+  sender: ConnectionSender,
+  currentOwner: CredentialOwner | null,
+  restoreOwner: CredentialOwner,
+  expectedOrigin: string,
+  fallbackApiBase: string
+): boolean {
+  const activeApiBase =
+    typeof sender.custody.getCredentialApiBase === 'function'
+      ? sender.custody.getCredentialApiBase()
+      : fallbackApiBase;
+  return (
+    isSenderCurrent(sender) &&
+    currentOwner === restoreOwner &&
+    allowedRestoreOriginFor(sender) === expectedOrigin &&
+    canonicalHttpOrigin(activeApiBase) === expectedOrigin
+  );
+}
+
 registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
   const connectionId = sender.ref.connectionId;
   const inFlight = restoreSessionByConnection.get(connectionId);
   if (inFlight?.generation === sender.ref.generation) return inFlight.promise;
 
   const isSaas = sender.service.serviceId === SAAS_SERVICE_ID;
+  const expectedOrigin = allowedRestoreOriginFor(sender);
   const restore: Promise<RestoreSessionResult> = (async () => {
+    if (expectedOrigin === null) {
+      return { status: 'no_session' };
+    }
     // The sender's own custody (#86), and every read below stays on it. Each await
     // is followed by a check that the connection is still at the generation that
     // asked, so a reload or a dispose in between abandons the restore.
@@ -3915,64 +4293,62 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     if (restored.status !== 'ok') {
       return { status: restored.status };
     }
+    if (
+      canonicalHttpOrigin(restored.apiBase) !== expectedOrigin ||
+      allowedRestoreOriginFor(sender) !== expectedOrigin
+    ) {
+      return { status: 'no_session' };
+    }
     const restoreOwner = ownerIfActive();
     if (restoreOwner === null) {
       return { status: 'refresh_failed' };
     }
-    // The other point at which main learns who is signed in — a remembered
-    // session restored at launch, where a startup deep link is likeliest of all.
     // Same order as the login path: fence a previous owner's retained codes, then
     // claim what remains.
-    //
-    // The FENCE half is unproven here and says so rather than pretending: at cold
-    // start the tag is null, so it is a no-op, and every path that would leave a
-    // previous owner's tag live before a restore also forgets. Dropping it alone
-    // leaves the suite green. It stays because the two auth points must behave
-    // identically — an asymmetry between them is a trap, and this is the ordering
-    // whose inverse is a cross-account leak on the login path (covered there).
-    if (isSaas) {
-      const identity =
-        typeof custody.getCredentialIdentity === 'function'
-          ? custody.getCredentialIdentity()
-          : { credentialOwner: restoreOwner, accountKey: null, binding: '' };
-      fenceDeepLinksOnOwnerChange(false, identity);
-      noteDeepLinkOwner(identity);
-    }
+    if (isSaas) noteSaasRestoreDeepLinks(custody, restoreOwner);
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.
     const refreshResult = await custody.performRefresh();
-    if (refreshResult.status === 'ok' && refreshResult.accessToken) {
-      // A fresh login may have replaced the restored credential after refresh
-      // resolved but before this continuation resumed. Verify the owner before
-      // reading keys so an old access token can never be paired with a
-      // successor's E2EE custody.
-      if (ownerIfActive() !== restoreOwner) {
-        return { status: 'refresh_failed' };
-      }
-      // Also restore E2EE keys if available. The restore awaits a decrypt, so a
-      // login can land inside it: the owner re-check after it is what keeps
-      // these keys paired with the access token above.
-      const e2eeKeys = await custody.restoreE2EEKeys();
-      const state = custody.getCredentialCustodyState();
-      if (!isSenderCurrent(sender) || state.credentialOwner !== restoreOwner) {
-        return { status: 'refresh_failed' };
-      }
-      // Only the saas restore verifies the owner an erasure link is fenced by: owner
-      // numbers are not unique across custodies (#86 S3), so a self-hosted restore
-      // must never bind a saas link.
-      if (isSaas) bindOwnerlessErasureLinks(restoreOwner);
-      return {
-        status: 'restored',
-        accessToken: refreshResult.accessToken,
-        sessionId: refreshResult.sessionId,
-        apiBase: sender.service.origin,
-        e2eeKeys,
-        rememberMe: restored.rememberMe,
-        credentialOwner: state.credentialOwner,
-        pendingE2EEUnlock: state.pendingE2EEUnlock,
-      };
+    if (refreshResult.status !== 'ok' || !refreshResult.accessToken) {
+      return { status: 'refresh_failed' };
     }
-    return { status: 'refresh_failed' };
+    // A fresh login may have replaced the restored credential after refresh
+    // resolved but before this continuation resumed. Verify the owner before
+    // reading keys so an old access token can never be paired with a
+    // successor's E2EE custody.
+    if (ownerIfActive() !== restoreOwner) {
+      return { status: 'refresh_failed' };
+    }
+    // Also restore E2EE keys if available. The restore awaits a decrypt, so a
+    // login can land inside it: the owner re-check after it is what keeps
+    // these keys paired with the access token above.
+    const e2eeKeys = await custody.restoreE2EEKeys();
+    const state = custody.getCredentialCustodyState();
+    if (
+      !isRestoreCommitCurrent(
+        sender,
+        state.credentialOwner,
+        restoreOwner,
+        expectedOrigin,
+        restored.apiBase
+      )
+    ) {
+      return { status: 'refresh_failed' };
+    }
+    // Only the saas restore verifies the owner an erasure link is fenced by: owner
+    // numbers are not unique across custodies (#86 S3), so a self-hosted restore
+    // must never bind a saas link.
+    if (isSaas) bindOwnerlessErasureLinks(restoreOwner);
+    return {
+      status: 'restored',
+      accessToken: refreshResult.accessToken,
+      sessionId: refreshResult.sessionId,
+      apiBase: expectedOrigin,
+      e2eeKeys,
+      rememberMe: restored.rememberMe,
+      credentialOwner: restoreOwner,
+      pendingE2EEUnlock: state.pendingE2EEUnlock,
+    };
   })().finally(() => {
     if (restoreSessionByConnection.get(connectionId)?.promise === restore) {
       restoreSessionByConnection.delete(connectionId);

@@ -47,6 +47,7 @@ import {
   serviceIdForApiBase,
   type ProfilePaths,
 } from './selfHostedProfile';
+import { firstPartyApiOrigin } from './firstPartyOrigin';
 
 // ─── Shapes ──────────────────────────────────────────────────────────
 
@@ -229,6 +230,37 @@ const DEFAULT_PROFILE_API_BASE = 'https://api.concordvoice.chat';
 // (e.g. a keyring not yet unlocked) is this rejection message. Such a token is
 // intact, so it must not be deleted as tampered.
 const DECRYPT_TEMPORARILY_UNAVAILABLE = /temporarily unavailable/i;
+
+export function canonicalHttpOrigin(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.origin === 'null'
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isOriginPermittedForRestore(
+  origin: string,
+  expectedApiOrigin: string,
+  serviceId: ServiceId
+): boolean {
+  if (origin !== expectedApiOrigin) return false;
+  if (!app.isPackaged) return true;
+  if (serviceId === SAAS_SERVICE_ID) {
+    return origin === firstPartyApiOrigin();
+  }
+  return isValidatedSelfHostedApiBase(origin);
+}
 
 // ─── Stateless Helpers ───────────────────────────────────────────────
 
@@ -942,6 +974,10 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
 
   function memoryRestoreResult(): RestoreRefreshTokenResult {
     if (!inMemoryRefreshToken || !inMemoryApiBase) return { status: 'no_session' };
+    const origin = canonicalHttpOrigin(inMemoryApiBase);
+    if (origin === null || !isOriginPermittedForRestore(origin, apiOrigin, serviceId)) {
+      return { status: 'no_session' };
+    }
     return {
       status: 'ok',
       token: inMemoryRefreshToken,
@@ -1008,7 +1044,8 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     // in the SaaS root this is a pre-#1618 layout holding a self-hosted credential,
     // which connectionMigration promises a downgraded shell finds byte-identical. A
     // later login here replaces the files.
-    if (new URL(meta.apiBase).origin !== apiOrigin) {
+    const metaOrigin = canonicalHttpOrigin(meta.apiBase);
+    if (metaOrigin === null || metaOrigin !== apiOrigin) {
       console.warn('[TokenManager] restoreRefreshToken: meta names another origin; refusing');
       return { status: 'tampered' };
     }
@@ -1032,12 +1069,9 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     if (!envelope) return { status: 'no_session' };
 
     // #175: a packaged build restores only the SaaS origin or one the user approved.
-    if (
-      app.isPackaged &&
-      new URL(meta.apiBase).origin !== DEFAULT_PROFILE_API_BASE &&
-      !isValidatedSelfHostedApiBase(meta.apiBase)
-    )
+    if (!isOriginPermittedForRestore(metaOrigin, apiOrigin, serviceId)) {
       return { status: 'no_session' };
+    }
 
     const token = envelope.token;
     const owner = envelope.owner;
@@ -1648,6 +1682,66 @@ export function custodyFor(serviceId: ServiceId, apiOrigin: string): ProfileCust
   const custody = createProfileCustody(serviceId, apiOrigin);
   custodyCache.set(serviceId, custody);
   return custody;
+}
+
+/**
+ * Read-only check for whether a profile directory currently holds a remembered
+ * refresh credential for `origin`, without decrypting or mutating state.
+ */
+export function hasPersistedRememberedSession(origin: string): boolean {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return false;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    const meta = readMeta(paths.metaFile);
+    if (!meta?.rememberMe) return false;
+    return canonicalHttpOrigin(meta.apiBase) === expected && fs.existsSync(paths.tokenFile);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove `active-profile.json` if it currently names `origin`, preventing a
+ * downgraded shell from attempting to restore a forgotten server.
+ */
+export function clearActiveProfileIfOrigin(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const current = readActiveApiBase();
+    if (current !== null && canonicalHttpOrigin(current) === expected) {
+      fs.unlinkSync(activeProfileFile());
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Best-effort removal of a profile's persisted auth/E2EE custody files when no
+ * live `ProfileCustody` instance exists.
+ */
+export function clearProfileCustodyFiles(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    for (const file of [paths.tokenFile, paths.metaFile, paths.e2eeFile]) {
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        /* best effort */
+      }
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Forget a single cached custody instance (e.g. when a service is forgotten). */
+export function evictCustody(serviceId: ServiceId): void {
+  custodyCache.delete(serviceId);
 }
 
 /** Reset and forget every cached custody. */

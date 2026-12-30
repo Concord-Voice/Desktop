@@ -1,4 +1,6 @@
-import { FriendRequestPrivacyMode } from '../../stores/ui/privacyStore';
+import ToggleSwitch from './ToggleSwitch';
+import { usePendingPrivacyCopy } from './usePendingPrivacyCopy';
+import { usePrivacyStore, type FriendRequestPrivacyMode } from '../../stores/ui/privacyStore';
 
 /**
  * Most restrictive on the LEFT, matching the shipped DMPrivacyControls axis
@@ -47,6 +49,9 @@ const FriendRequestPrivacyControls = ({
   saveError,
   isLoaded,
 }: FriendRequestPrivacyControlsProps) => {
+  const autoAcceptFriendCodes = usePrivacyStore((s) => s.settings.autoAcceptFriendCodes);
+  const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
+  const pending = usePendingPrivacyCopy();
   // Defence in depth: the store narrows the wire value, so -1 should be
   // unreachable. If it ever is reached, clamping keeps the thumb, the tick and
   // aria-valuetext describing the SAME mode rather than disagreeing.
@@ -60,87 +65,104 @@ const FriendRequestPrivacyControls = ({
   const activeIndex = isLoaded ? index : -1;
 
   return (
-    // Native <fieldset> rather than <div role="group"> (S6819). Deliberately no
-    // <legend>: the group is named by aria-label, so the visible label stays the
-    // single text node in the DOM and the legend never has to participate in the
-    // flex layout. A visible legend would be a bet on whether <legend> is a flex
-    // item in the shipped Chromium (float is inert if it is, spacing is lost if
-    // it is not), and a hidden one would duplicate the label text.
-    <fieldset
-      className="settings-tier-slider-container"
-      aria-label="Who Can Send You Friend Requests"
-      aria-busy={!isLoaded}
-    >
-      <span className="settings-row-label" id={FR_LABEL_ID}>
-        Who Can Send You Friend Requests
-      </span>
+    <div className="settings-group">
+      {/* Native <fieldset> rather than <div role="group"> (S6819). Deliberately no
+          <legend>: the group is named by aria-label, so the visible label stays the
+          single text node in the DOM and the legend never has to participate in the flex
+          layout. A visible legend would be a bet on whether <legend> is a flex item in
+          the shipped Chromium (float is inert if it is, spacing is lost if it is not),
+          and a hidden one would duplicate the label text. */}
+      <fieldset
+        className="settings-tier-slider-container"
+        aria-label="Who Can Send You Friend Requests"
+        aria-busy={!isLoaded}
+      >
+        <span className="settings-row-label" id={FR_LABEL_ID}>
+          Who Can Send You Friend Requests
+        </span>
 
-      <div className="settings-tier-labels">
-        {FR_MODES.map((mode, i) => (
-          <button
-            type="button"
-            key={mode}
-            className={`settings-tier-label ${activeIndex === i ? 'active' : ''}`}
-            aria-pressed={activeIndex === i}
-            disabled={!isLoaded}
-            onClick={() => setMode(mode)}
-          >
-            {FR_TITLES[mode]}
-          </button>
-        ))}
-      </div>
-
-      <div className="settings-tier-track friend-request-track">
-        <div className="settings-tier-ticks">
+        <div className="settings-tier-labels">
           {FR_MODES.map((mode, i) => (
-            <span
-              key={`fr-tick-${mode}`}
-              className={`settings-tier-tick ${activeIndex === i ? 'active' : ''}`}
-            />
+            <button
+              type="button"
+              key={mode}
+              className={`settings-tier-label ${activeIndex === i ? 'active' : ''}`}
+              aria-pressed={activeIndex === i}
+              disabled={!isLoaded}
+              onClick={() => setMode(mode)}
+            >
+              {FR_TITLES[mode]}
+            </button>
           ))}
         </div>
-        {/*
+
+        <div className="settings-tier-track friend-request-track">
+          <div className="settings-tier-ticks">
+            {FR_MODES.map((mode, i) => (
+              <span
+                key={`fr-tick-${mode}`}
+                className={`settings-tier-tick ${activeIndex === i ? 'active' : ''}`}
+              />
+            ))}
+          </div>
+          {/*
           aria-labelledby AND aria-valuetext are both required, and neither is
           copied from the precedent. Without the former the range has no
           accessible name at all (the WCAG 4.1.2 failure DMPrivacyControls
           ships); without the latter it announces its value as "1".
         */}
-        <input
-          type="range"
-          className="settings-tier-slider"
-          min={0}
-          max={FR_MODES.length - 1}
-          step={1}
-          value={index}
-          disabled={!isLoaded}
-          aria-labelledby={FR_LABEL_ID}
-          aria-valuetext={isLoaded ? FR_TITLES[displayMode] : 'Loading'}
-          onChange={(e) => setMode(FR_MODES[Number(e.target.value)])}
-        />
-      </div>
+          <input
+            type="range"
+            className="settings-tier-slider"
+            min={0}
+            max={FR_MODES.length - 1}
+            step={1}
+            value={index}
+            disabled={!isLoaded}
+            aria-labelledby={FR_LABEL_ID}
+            aria-valuetext={isLoaded ? FR_TITLES[displayMode] : pending.title}
+            onChange={(e) => setMode(FR_MODES[Number(e.target.value)])}
+          />
+        </div>
 
-      <div className="settings-tier-description" aria-live="polite">
-        {/* No value until the server has confirmed one. Rendering the store
+        <div className="settings-tier-description" aria-live="polite">
+          {/* No value until the server has confirmed one. Rendering the store
             default here would state, with the authority of the UI, a more
             permissive setting than the user may actually hold. */}
-        <span>{isLoaded ? FR_TITLES[displayMode] : 'Loading your setting…'}</span>
-        <span>
-          {isLoaded ? FR_DESCRIPTIONS[displayMode] : 'Your current setting has not loaded yet.'}
-        </span>
-        {isLoaded && displayMode === 'nobody' && (
-          <span className="settings-row-hint">
-            Requests already in your inbox aren&apos;t affected — you can still accept them. This
-            only blocks new ones.
+          <span>{isLoaded ? FR_TITLES[displayMode] : pending.title}</span>
+          <span>{isLoaded ? FR_DESCRIPTIONS[displayMode] : pending.hint}</span>
+          {isLoaded && displayMode === 'nobody' && (
+            <span className="settings-row-hint">
+              Requests already in your inbox aren&apos;t affected — you can still accept them. This
+              only blocks new ones.
+            </span>
+          )}
+        </div>
+
+        {saveError && (
+          <span className="settings-row-hint" role="alert">
+            {saveError}
           </span>
         )}
-      </div>
+      </fieldset>
 
-      {saveError && (
-        <span className="settings-row-hint" role="alert">
-          {saveError}
-        </span>
-      )}
-    </fieldset>
+      <div className="settings-row">
+        <div className="settings-row-info">
+          <span className="settings-row-label">Auto-Accept Friend Requests from Codes</span>
+          <span className="settings-row-hint">
+            Automatically accept when someone uses your friend code
+          </span>
+        </div>
+        <ToggleSwitch
+          label="Auto-Accept Friend Requests from Codes"
+          checked={isLoaded && autoAcceptFriendCodes}
+          onChange={(v) => {
+            if (isLoaded) updatePrivacy({ autoAcceptFriendCodes: v });
+          }}
+          disabled={!isLoaded}
+        />
+      </div>
+    </div>
   );
 };
 

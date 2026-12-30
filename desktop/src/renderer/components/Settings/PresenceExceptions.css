@@ -269,11 +269,6 @@
   background: var(--bg-hover);
 }
 
-.presence-exception-option input {
-  flex: 0 0 auto;
-  accent-color: var(--accent-primary);
-}
-
 .presence-exception-empty {
   display: flex;
   align-items: center;

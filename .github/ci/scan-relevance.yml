@@ -259,6 +259,7 @@ spa:
   - 'fixtures/policy/deployment/deploy-spa.sh'
 desktop:
   - 'desktop/**'
+  - 'native/**'
   - '.github/workflows/build.yml'
   # Files outside desktop/ that its build, tests or CI steps read. Keep in step
   # with the `desktop` filter in build.yml.

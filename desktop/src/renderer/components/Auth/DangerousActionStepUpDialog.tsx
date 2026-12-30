@@ -3,9 +3,10 @@ import Modal from '../ui/Modal';
 import ErrorBanner from '../Settings/ErrorBanner';
 import { STEP_UP_RETRY_TEXT, stepUpBanner } from '../Settings/mfaStepUp';
 import StepUpCredentials, { stepUpActivation } from './StepUpCredentials';
-import type { StepUpPurpose } from './stepUpPurpose';
+import type { PasswordStepUpPurpose, StepUpPurpose } from './stepUpPurpose';
 import {
   FACTOR_ONLY_LEG,
+  LEG_ONLY_WITHOUT_MFA,
   useStepUpFactor,
   type StepUpFactorRefusal,
   type StepUpPhase,
@@ -17,7 +18,14 @@ import {
   isAbortError,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
-import { adaptDangerousActionRefusal } from '../../services/system/stepUpRouteAdapters';
+import {
+  adaptDangerousActionRefusal,
+  adaptOwnRuleActionRefusal,
+} from '../../services/system/stepUpRouteAdapters';
+import {
+  mintPasswordStepUpToken,
+  passwordStepUpRefusalMessage,
+} from '../../services/system/stepUpToken';
 // ErrorBanner's rule lives there; Settings is lazy, and this dialog also opens from chat.
 import '../Settings/MFA.css';
 import './DangerousActionStepUpDialog.css';
@@ -51,12 +59,26 @@ export interface DangerousActionStepUpDialogProps {
   /**
    * Re-sends the request the host froze at its first send, plus `mfa_code`
    * when a factor was proven, admitted against `context`. Never re-reads the
-   * host's form.
+   * host's form. Optional when `sendStepUp` is supplied.
    */
-  send: (
+  send?: (
     mfaCode: string | undefined,
     context: ApiRequestContext
   ) => Promise<DangerousActionSendResult>;
+  /**
+   * Alternative sender for own-rule routes that accept either `mfa_code` or a
+   * single-use password `step_up_token` minted before calling the target route.
+   */
+  sendStepUp?: (
+    step: { mfaCode?: string; stepUpToken?: string },
+    context: ApiRequestContext
+  ) => Promise<DangerousActionSendResult>;
+  /**
+   * Enables the password leg when the account has no inline MFA method, minting
+   * a single-use token bound to `purpose` and interpreting refusals with
+   * `adaptOwnRuleActionRefusal`. Defaults to `false` (D1 factor-only gates).
+   */
+  allowPasswordMint?: boolean;
   /**
    * The account and server the host's first send went out as (C82). Given, the
    * re-send and "Set up verification" work against it and nothing later: a
@@ -124,13 +146,16 @@ function refusalBanner(refusal: StepUpFactorRefusal): string {
 
 function answerFor(
   result: DangerousActionSendResult,
-  describeFailure: DangerousActionStepUpDialogProps['describeFailure']
+  describeFailure: DangerousActionStepUpDialogProps['describeFailure'],
+  allowPasswordMint: boolean
 ): Answer {
   switch (result.kind) {
     case 'ok':
       return { outcome: { kind: 'success' }, banner: '' };
     case 'refused': {
-      const refusal = adaptDangerousActionRefusal(result.status, result.body);
+      const refusal = allowPasswordMint
+        ? adaptOwnRuleActionRefusal(result.status, result.body)
+        : adaptDangerousActionRefusal(result.status, result.body);
       // Not a step-up answer: the host's own words, and the code may be spent.
       if (refusal === null) {
         return {
@@ -152,14 +177,52 @@ function answerFor(
 /** `send`, with a throw read as the hook reads one: an abort sent nothing, anything else may have. */
 async function sendOnce(
   send: DangerousActionStepUpDialogProps['send'],
-  mfa: string | undefined,
+  sendStepUp: DangerousActionStepUpDialogProps['sendStepUp'],
+  step: { mfaCode?: string; stepUpToken?: string },
   context: ApiRequestContext
 ): Promise<DangerousActionSendResult> {
   try {
-    return await send(mfa, context);
+    if (sendStepUp) return await sendStepUp(step, context);
+    if (!send) return { kind: 'aborted' };
+    return await send(step.mfaCode, context);
   } catch (err) {
     return isAbortError(err) ? { kind: 'aborted' } : { kind: 'transport' };
   }
+}
+
+async function resolveOwnRuleStep(
+  mfa: string | undefined,
+  password: string,
+  purpose: StepUpPurpose,
+  context: ApiRequestContext
+): Promise<{ step: { mfaCode?: string; stepUpToken?: string } } | { answer: Answer }> {
+  if (mfa !== undefined) return { step: { mfaCode: mfa } };
+  const minted = await mintPasswordStepUpToken(password, purpose as PasswordStepUpPurpose, context);
+  if (minted.kind === 'minted') return { step: { stepUpToken: minted.token } };
+  if (minted.unsent)
+    return { answer: { outcome: { kind: 'aborted' }, banner: STEP_UP_RETRY_TEXT } };
+  if (minted.reason === 'invalidPassword') {
+    return {
+      answer: { outcome: { kind: 'refusal', refusal: { kind: 'invalidPassword' } }, banner: '' },
+    };
+  }
+  if (minted.reason === 'mfaRequired') {
+    return {
+      answer: {
+        outcome: {
+          kind: 'refusal',
+          refusal: { kind: 'mfaRequired', methods: minted.methods ?? [] },
+        },
+        banner: '',
+      },
+    };
+  }
+  return {
+    answer: {
+      outcome: { kind: 'answered' },
+      banner: passwordStepUpRefusalMessage(minted),
+    },
+  };
 }
 
 function primaryText(phase: StepUpPhase, primaryLabel: string, busyLabel: string): string {
@@ -198,6 +261,8 @@ const Stage: React.FC<StageProps> = ({
   primaryLabel,
   busyLabel,
   send,
+  sendStepUp,
+  allowPasswordMint = false,
   capture,
   describeFailure,
   sessionMessage,
@@ -210,13 +275,15 @@ const Stage: React.FC<StageProps> = ({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const bannerSeqRef = useRef(0);
   const [banner, setBanner] = useState<Banner | null>(null);
+  const [password, setPassword] = useState('');
 
-  // No D1 gate reads a password (#3456 V18). A failed read keeps the set the
-  // seed named (G2), and a gate accepts a backup code wherever TOTP is active.
+  // D1 gates are factor-only (`FACTOR_ONLY_LEG`). Own-rule routes opt in to
+  // `allowPasswordMint` so accounts without inline MFA can mint a single-use
+  // password step-up token.
   const factor = useStepUpFactor({
     enabled: true,
     purpose,
-    passwordLeg: FACTOR_ONLY_LEG,
+    passwordLeg: allowPasswordMint ? LEG_ONLY_WITHOUT_MFA : FACTOR_ONLY_LEG,
     readFailure: 'passwordOnly',
     allowBackup: true,
     seed,
@@ -241,10 +308,27 @@ const Stage: React.FC<StageProps> = ({
   }, [submitting]);
 
   const submit: StepUpSubmit = async (mfa, context) => {
-    const { outcome, banner: text } = answerFor(
-      await sendOnce(send, mfa, context),
-      describeFailure
-    );
+    let answer: Answer;
+    if (allowPasswordMint) {
+      const resolved = await resolveOwnRuleStep(mfa, password, purpose, context);
+      if ('answer' in resolved) {
+        answer = resolved.answer;
+      } else {
+        answer = answerFor(
+          await sendOnce(send, sendStepUp, resolved.step, context),
+          describeFailure,
+          true
+        );
+      }
+      if (answer.outcome.kind !== 'aborted') setPassword('');
+    } else {
+      answer = answerFor(
+        await sendOnce(send, sendStepUp, { mfaCode: mfa }, context),
+        describeFailure,
+        false
+      );
+    }
+    const { outcome, banner: text } = answer;
     // An answer for an account or server that is no longer current belongs to
     // the old one: the hook ends the stage, and nothing here shows or acts on it.
     if (!apiRequestContextIsCurrent(context)) return outcome;
@@ -255,7 +339,8 @@ const Stage: React.FC<StageProps> = ({
     if (outcome.kind === 'success') onSuccess();
     return outcome;
   };
-  const activation = stepUpActivation(factor, NO_PASSWORD, submit, { capture });
+  const activePassword = allowPasswordMint ? password : NO_PASSWORD;
+  const activation = stepUpActivation(factor, activePassword, submit, { capture });
   const ariaDisabled = locked || activation.ariaDisabled;
   const activate = () => {
     if (locked) return;
@@ -280,8 +365,8 @@ const Stage: React.FC<StageProps> = ({
         </p>
         <StepUpCredentials
           factor={factor}
-          password={NO_PASSWORD}
-          onPasswordChange={ignorePassword}
+          password={activePassword}
+          onPasswordChange={allowPasswordMint ? setPassword : ignorePassword}
           primaryRef={primaryRef}
           sessionMessage={sessionMessage}
           focusOnReady

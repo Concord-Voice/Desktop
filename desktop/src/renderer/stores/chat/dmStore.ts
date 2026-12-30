@@ -7,8 +7,10 @@ import {
   apiFetchInContext,
   apiRequestContextIsCurrent,
   captureApiRequestContext,
+  isAbortError,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
+import type { DangerousActionSendResult } from '../../components/Auth/DangerousActionStepUpDialog';
 import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
@@ -23,6 +25,7 @@ import type { CallEventPayload } from '../../types/chat';
 import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
 import { isValidUUID } from '../../utils/runtime/uuid';
 import type { ServerTag } from '../../types/server';
+import { PresenceStatusSchema } from '../../types/ws-events';
 import {
   hasMalformedExpirationPolicyListRow,
   mergeExpirationPolicy,
@@ -666,6 +669,11 @@ interface DMState {
     role: 'admin' | 'member'
   ) => Promise<void>;
   deleteGroup: (conversationId: string) => Promise<void>;
+  deleteGroupWithStepUp: (
+    conversationId: string,
+    step?: { mfaCode?: string; stepUpToken?: string },
+    context?: ApiRequestContext
+  ) => Promise<DangerousActionSendResult>;
 }
 
 function queueConversationRefetchIfLoading(isLoading: boolean): boolean {
@@ -1431,6 +1439,44 @@ export const useDMStore = wrapStore(
             if (!isSameAuthLifecycle(lifecycle)) return;
             get().removeConversation(conversationId);
           },
+
+          deleteGroupWithStepUp: async (
+            conversationId: string,
+            step?: { mfaCode?: string; stepUpToken?: string },
+            context?: ApiRequestContext
+          ): Promise<DangerousActionSendResult> => {
+            const lifecycle = captureAuthLifecycle();
+            let payload: { mfa_code: string } | { step_up_token: string } | undefined;
+            if (step?.mfaCode !== undefined) {
+              payload = { mfa_code: step.mfaCode };
+            } else if (step?.stepUpToken !== undefined) {
+              payload = { step_up_token: step.stepUpToken };
+            }
+            let response: Response;
+            try {
+              response = await apiFetchInContext(
+                apiPath`/api/v1/dm/conversations/${conversationId}`,
+                {
+                  method: 'DELETE',
+                  ...(payload && {
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  }),
+                },
+                context
+              );
+            } catch (err) {
+              return isAbortError(err) ? { kind: 'aborted' } : { kind: 'transport' };
+            }
+            if (!isSameAuthLifecycle(lifecycle)) return { kind: 'aborted' };
+            if (response.ok) {
+              get().removeConversation(conversationId);
+              return { kind: 'ok' };
+            }
+            const body: unknown = await response.json().catch(() => null);
+            if (!isSameAuthLifecycle(lifecycle)) return { kind: 'aborted' };
+            return { kind: 'refused', status: response.status, body };
+          },
         }),
         {
           name: 'concord:dm-store',
@@ -1464,7 +1510,8 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
         avatarUrl: p.avatar_url as string | undefined,
         colorScheme: p.color_scheme as string | undefined,
         serverTag: (p.server_tag as ServerTag | null | undefined) ?? undefined,
-        status: p.status as string | undefined,
+        // Components use the status as a CSS class, so only a known value may pass.
+        status: PresenceStatusSchema.safeParse(p.status).data,
         role: p.role === 'admin' || p.role === 'member' ? p.role : undefined,
       }))
     : [];

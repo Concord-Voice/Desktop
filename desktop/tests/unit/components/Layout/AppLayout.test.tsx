@@ -3,6 +3,7 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import {
   SIDEBAR_COMPACT_BREAKPOINT,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_MAX_WIDTH,
   selectSidebarDock,
   useLayoutStore,
 } from '@/renderer/stores/ui/layoutStore';
@@ -74,7 +75,7 @@ describe('AppLayout', () => {
 
   it.each([
     ['dm', 'left', SIDEBAR_MIN_WIDTH, true, 'compact'],
-    ['dm', 'right', SIDEBAR_COMPACT_BREAKPOINT - 1, false, 'compact'],
+    ['dm', 'right', SIDEBAR_RAIL_MAX_WIDTH, false, 'compact'],
     ['server', 'left', SIDEBAR_COMPACT_BREAKPOINT, true, 'standard'],
     ['server', 'right', 340, true, 'standard'],
   ] as const)(

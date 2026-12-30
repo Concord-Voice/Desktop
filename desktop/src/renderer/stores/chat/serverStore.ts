@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { ServerWithRole } from '../../types/server';
+import { ServerRoleSchema } from '../../types/ws-events';
 import { apiFetch } from '../../services/system/apiClient';
 import {
   isHydrationLifecycleCurrent,
@@ -146,9 +147,10 @@ const serverStore = create<ServerState>()(
             // (#2358, Gitar). `finally` still runs its journal/isLoading cleanup.
             if (!isAuthoritativeServerFetch(journal, guard, mySeq)) return;
 
-            const fetchedServers: ServerWithRole[] = (data.servers || []).filter(
-              (server: ServerWithRole) => !journal.removedIds.has(server.id)
-            );
+            // Components use the role as a CSS class, so only a known value may pass.
+            const fetchedServers = ((data.servers || []) as ServerWithRole[])
+              .filter((server) => !journal.removedIds.has(server.id))
+              .map((server) => ({ ...server, role: ServerRoleSchema.parse(server.role) }));
             // Re-attach rows added while this read was in flight and absent from
             // its response. Read from the CURRENT store rather than a copy taken
             // at add time, so the row carries any later merge; the replace below

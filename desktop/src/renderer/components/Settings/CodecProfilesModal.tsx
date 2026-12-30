@@ -89,7 +89,7 @@ const CodecProfilesModal: React.FC<CodecProfilesModalProps> = ({ isOpen, onClose
       </p>
       <p>
         Trademark notices and the software codecs Concord uses are listed in About &amp; Updates,
-        under Third-Party Services.
+        under Third-Party Attribution and Disclosure.
       </p>
     </div>
   </Modal>

@@ -1,6 +1,11 @@
 ---
 description: End-to-end encryption and cryptographic code constraints
 paths:
+  - "native/concord-media/**"
+  - "native/concord-media-ffi/**"
+  - "native/concord-media-wasm/**"
+  - "native/Cargo.toml"
+  - "desktop/src/renderer/workers/e2eeWorker.ts"
   - "desktop/src/renderer/services/e2ee/**"
   # The account-key authority verifier runs in the main process (trust decisions
   # stay out of the renderer), so it is outside services/e2ee and named here.
@@ -73,7 +78,7 @@ paths:
 
 - No MD5, SHA-1 (for integrity), DES, RC4, ECB mode
 - No custom cryptographic algorithms
-- No third-party crypto libraries without explicit approval
+- No third-party crypto libraries without explicit approval — **explicitly approved for `native/concord-media` (Issue #149):** pure-Rust RustCrypto crates `aes-gcm` (0.11.x, `aes`/`alloc`/`zeroize`, `getrandom` disabled in core), `hkdf` (0.13.x), `sha2` (0.11.x, `zeroize`), `zeroize` (1.9.x, `derive`), and `getrandom` (0.4.x).
 - No key sizes below project minimums (AES-256, RSA-4096, P-384)
 - No `any` type in crypto code paths
 - No non-null assertions (`!`) in crypto code
@@ -84,7 +89,7 @@ paths:
 - Never sent to server unencrypted
 - Persisted to disk only via Electron `safeStorage` (OS keychain), only for `rememberMe=true` sessions, and only when `secureStorage.encryptForDisk` finds an OS-protected key. On Linux, `basic_text` or a keyring that failed to return a key leaves only Chromium's hardcoded-key fallback (tag `v10`), which counts as no secure storage: Login and Register refuse to start while it is the only key, and a write from a live session leaves its keys in main-process memory only, as for `rememberMe=false`. See [`electron.md`](electron.md) § Token Storage.
 - **Session-only (`rememberMe=false`) E2EE key material is held in main-process memory only — never disk/`safeStorage`/localStorage.** `tokenManager.storeE2EEKeysIfOwner` always stashes the key material to an in-memory `inMemoryE2EEKeys` (mirroring `inMemoryRefreshToken`) so it survives a renderer _soft reload_ (the main process persists), while the disk write stays gated on `rememberMe`. `restoreE2EEKeys` is memory-first. The in-memory copy MUST be wiped in `clearTokens()` (and `_resetForTesting()`) so key custody does not outlive the session (CWE-212); `performLogout()` flows through `clearTokens()`. In-memory E2EE key material is per-service custody state: each `ProfileCustody` instance holds its own, and `clearTokens()` clears one instance, never another service's keys.
-- **Drafts at rest and decrypted attachment caches follow session custody.** `draftMessageStore` keeps drafts memory-only while E2EE is locked and persists only `{ v: 1, ciphertext }` encrypted with the session preferences key (`e2eeService.encryptPreferences` / `decryptPreferences`) once unlocked; `rehydrateEncryptedDrafts()` purges legacy plaintext or undecryptable envelopes immediately. `gracefulReset()` / `nuclearReset()` call `clearAttachmentBlobCache()` (aborting in-flight loads, revoking decrypted Blob URLs, and bumping `blobCacheGeneration`), `useInviteStore.getState().clearInvites()`, `resetSearchPendingRetries()`, and `klipyClient.resetSession()` (removing `concord:klipy-customer-id`).
+- **Drafts at rest and decrypted attachment caches follow session custody.** `draftMessageStore` keeps drafts memory-only while E2EE is locked and persists only `{ v: 1, ciphertext }` encrypted with the session preferences key (`e2eeService.encryptPreferences` / `decryptPreferences`) once unlocked; `rehydrateEncryptedDrafts()` purges legacy plaintext or undecryptable envelopes immediately, so a password change loads the stored drafts under the old key and writes them again under the new one (`repersistDraftsUnderLiveKey()`). `gracefulReset()` / `nuclearReset()` call `clearAttachmentBlobCache()` (aborting in-flight loads, revoking decrypted Blob URLs, and bumping `blobCacheGeneration`), `useInviteStore.getState().clearInvites()`, `resetSearchPendingRetries()`, and `klipyClient.resetSession()` (removing `concord:klipy-customer-id`).
 - **Key wrapping and search backfill bound failures:** `e2eeService.createChannelKeys` validates and wraps each member's public key independently (skipping malformed keys and throwing only if zero recipients succeed when the input map is non-empty). `searchChunk` tracks per-row pending retries in a bounded map (max 1,024 entries) and advances past a row after `MAX_PENDING_SEARCH_WALKS` (3) retry outcomes while E2EE is initialized.
 - Key-epoch enforcement required for DM messages (migration 000041: `dm_key_revocations`)
 - **Recovery-key storage is step-up-gated on overwrite and delete only.** First-time creation (`PUT /mfa/recovery-key`) is token-only, through `INSERT … ON CONFLICT (user_id) DO NOTHING` — this is TOTP enrollment's automatic upload, and there is nothing yet to overwrite. When that insert affects 0 rows, a key already exists: replacing it (the same route) or deleting it (`DELETE /mfa/recovery-key`) requires in-transaction `password` (plus `mfa_code` for an account with an inline-verifiable factor — TOTP or WebAuthn), verified after the lock, matching the recovery reset's own gating. Lock order is `users` (`FOR SHARE`) → `user_recovery_keys`. A credential-less caller who gets 403 `password_required` from the PUT route means the existing key was left in place, unchanged — not that the request failed outright. **A credential-less retry of the first-ever store is idempotent.** When the insert affects 0 rows and no credentials were sent, the handler reads the stored row `FOR SHARE` and compares it column-by-column, in constant time, against the submitted material (`recoveryKeyMaterial.sameAs`, `subtle.ConstantTimeCompare` per column); a byte-identical match answers 200 with nothing written and the attempt budget untouched, so a client that lost its first-store response can retry with the same bytes without hitting the step-up path or being told a key it never saw was "kept". Any mismatch, or a row that has since vanished, falls through to the ordinary step-up-gated overwrite.
@@ -787,6 +792,22 @@ keys) exists only in the lease holder's document. It is destroyed before main gr
 document: a `moved` revocation runs `voiceService.emergencyCleanup()`, which reaches
 `teardownSharedE2EEState`, and only then releases the lease. A holder that does not release
 within the handoff timeout is crashed, so process death destroys it.
+
+**Native Rust core, frozen C ABI & Worker WASM (`native/concord-media*`, Issue #149):**
+The cross-platform pure-Rust v6 core (`native/concord-media`, `#![forbid(unsafe_code)]`),
+panic-safe C11 staticlib (`native/concord-media-ffi/include/concord_media_v6.h`), and
+zero-dependency `wasm32-unknown-unknown` `cdylib` (`native/concord-media-wasm`) implement the
+exact same v6 wire contract for schemes `1..5` (reserving `HEVC = 6` as `CM_DROP_UNSUPPORTED`
+until `#77` lands). TypeScript (`mediaEncryption.ts`), Rust, C11, and WASM are verified
+reciprocally against `desktop/tests/fixtures/concord-media-v6-vectors.json`. Electron's
+`RTCRtpScriptTransform` Worker (`e2eeWorker.ts`) runs `WasmMediaEncryption` built from source
+via `npm run build:wasm` (`virtual:concord-media-wasm`, 0 bytes in `index.html` initial bundle);
+`mediaEncryption.ts` remains for legacy `createEncodedStreams` and parity tests. See
+`docs/design/concord-media-wasm-tradeoffs.md` for measured 1080p60/4K latency and custody
+trade-offs. C ABI callers pass raw 16-byte `sender_uuid16`, formatted internally as canonical
+36-byte lowercase RFC-4122 ASCII for HKDF `info`; `opt_session_salt` must be `NULL` / `0` in
+v6; `key_version == 0` is rejected with `CM_ERR_INVALID_ARG` in both core and ABI; and
+`cm_ctx_zeroize` / `cm_wasm_ctx_zeroize` wipe keys and tombstone the handle (`CM_ERR_DESTROYED`).
 
 ### Attachment crypto v2/v3 (chunked)
 

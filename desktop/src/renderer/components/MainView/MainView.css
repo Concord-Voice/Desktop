@@ -15,6 +15,13 @@
   min-width: 0;
 }
 
+/* The name gives way first, then the tag. The lock never does. */
+.channel-header-name-row .server-tag-badge {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .dock-shell__surface[data-presentation='compact'] .channel-header-info,
 .dock-shell__surface[data-presentation='compact'] .channel-header-name-row {
   align-items: center;
@@ -39,6 +46,7 @@
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
+  flex-shrink: 1000;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -56,6 +64,7 @@
   align-items: center;
   cursor: default;
   position: relative;
+  flex-shrink: 0;
   padding: 2px 6px;
   /* Native <button> reset: the indicator is a focusable tooltip trigger
      (keyboard a11y, Sonar S6847) but must render as the bare lock icon. */

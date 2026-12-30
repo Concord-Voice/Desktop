@@ -14,6 +14,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import ScrollingName from '../common/ScrollingName';
 import type { Channel } from '../../types/chat';
 
 export interface VoiceMemberInfo {
@@ -301,7 +302,7 @@ function VoiceSubItems({
           <span className="channel-type-icon">
             <MessageSquare size={12} />
           </span>
-          <span className="channel-name">{channel.name} Text Chat</span>
+          <ScrollingName className="channel-name" name={`${channel.name} Text Chat`} />
           {linkedTextUnread > 0 && !isLinkedTextActive && (
             <span className="channel-unread-badge">
               {linkedTextUnread > 99 ? '99+' : linkedTextUnread}

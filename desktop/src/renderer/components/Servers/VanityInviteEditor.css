@@ -25,7 +25,6 @@
   background: var(--bg-hover);
 }
 
-.vanity-invite-editor__lock-banner,
 .vanity-invite-editor__grace-banner,
 .vanity-invite-editor__cooldown-banner {
   display: flex;
@@ -121,4 +120,9 @@
 .vanity-invite-editor__remove-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Under a locked row the notes follow it directly. */
+.vanity-invite-editor > .server-perk__row + * {
+  margin-top: 12px;
 }

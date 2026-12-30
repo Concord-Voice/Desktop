@@ -414,7 +414,7 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
     <div ref={listRef} className={`member-list${compact ? ' member-list--compact' : ''}`}>
       {!compact && (
         <div className="member-list-header">
-          <h3>Members</h3>
+          <h3 title="Members">Members</h3>
         </div>
       )}
 

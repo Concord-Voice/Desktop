@@ -99,12 +99,14 @@ describe('ServerSettingsPage — Server Tag validation & removal (#2477)', () =>
   it('does not block saving server name when user clicks an icon/color before typing tag text on an untagged server', async () => {
     setupServer({ server_tier: 'mach2', server_tag: null });
     render(<ServerSettingsPage serverId="server-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Server Boost' }));
 
     // Pick an icon and color swatch while tag text is still empty
     fireEvent.click(screen.getByRole('button', { name: 'Crown' }));
     fireEvent.click(screen.getByRole('button', { name: 'Violet' }));
 
     // Rename server and submit
+    fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
     const nameInput = screen.getByLabelText(/Server Name/i);
     fireEvent.change(nameInput, { target: { value: 'Renamed Server' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
@@ -121,6 +123,7 @@ describe('ServerSettingsPage — Server Tag validation & removal (#2477)', () =>
   it('blocks save with inline error when tag text is invalid (1 char)', async () => {
     setupServer({ server_tier: 'mach2', server_tag: null });
     render(<ServerSettingsPage serverId="server-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Server Boost' }));
 
     fireEvent.change(screen.getByLabelText('Tag Text'), { target: { value: 'A' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
@@ -133,6 +136,7 @@ describe('ServerSettingsPage — Server Tag validation & removal (#2477)', () =>
     // 1. Untagged entitled server: typing a draft then clicking Remove Tag resets dirty cleanly
     setupServer({ server_tier: 'mach2', server_tag: null });
     const { unmount } = render(<ServerSettingsPage serverId="server-1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Server Boost' }));
 
     fireEvent.change(screen.getByLabelText('Tag Text'), { target: { value: 'TEMP' } });
     fireEvent.click(screen.getByRole('button', { name: 'Remove Tag' }));
@@ -144,11 +148,11 @@ describe('ServerSettingsPage — Server Tag validation & removal (#2477)', () =>
     // 2. Downgraded server with suppressed server_tag: null: Remove Tag stays available and sends server_tag: null
     setupServer({ server_tier: 'groundspeed', server_tag: null });
     render(<ServerSettingsPage serverId="server-1" />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Tag' }));
-    expect(screen.getByRole('status')).toHaveTextContent(
-      /Server tag will be removed when you save changes/i
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Server Boost' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove saved tag' }));
+    expect(
+      screen.getByText(/Server tag will be removed when you save changes/i)
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
 
     await waitFor(() => {

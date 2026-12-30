@@ -4,7 +4,7 @@
 |---|---|
 | Repository | Concord-Voice/Desktop |
 | Visibility | Public |
-| Last reviewed | 2026-12-25 (Windows Authenticode constant-script invocation, updater filename allow-list, and channel host pinning) |
+| Last reviewed | 2026-12-29 (shared Connections manager, contract v50, approved-only reachability, profile-meta.json, and approval revocation) |
 | Owner | Concord Voice maintainers |
 | Review when | A change to authentication, a trust boundary, or exposed surface; and at each release |
 
@@ -106,7 +106,7 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (93 classified, contract v48, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused | Every argument; sender frame state | |
+| S1 | IPC channels (100 classified, contract v50, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`, `desktop/src/main/ipc/connectionCatalogHandlers.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused; all six contract-v50 catalog channels are foreground-only (`app-global-mutate`) | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |
@@ -121,12 +121,12 @@ Ranked by value to an attacker.
 | S13 | Auth responses handled in main (refresh, SSO, MFA, attestation, SSO age assurance) | `desktop/src/main/tokenManager.ts`, `desktop/src/main/authResponse.ts`, `desktop/src/main/attestationService.ts`, `desktop/src/main/oauth/ageAssurance/collectAgeAssurance.ts` | Server; identity providers; platform age APIs | JSON bodies, tokens, raw age signals (evaluated and discarded in main) | |
 | S14 | OAuth loopback listener on 127.0.0.1 | `desktop/src/main/ssoLoopback.ts` | Any local process; any page in the user's browser | Query and POST body | |
 | S15 | `concord:` deep links (invite, friend, account erasure) | `desktop/src/main/deepLink.ts` | Unauthenticated: any page or local process | URL | |
-| S16 | Self-hosted server probe and approval | `desktop/src/main/selfHostedProbe.ts`, `desktop/src/main/guardedRequest.ts`, `desktop/src/main/egressPolicy.ts`, `desktop/src/main/selfHostedApprovals.ts` | User-entered origin; that server | Origin, DNS answers, redirects, discovery JSON | |
+| S16 | Self-hosted server probe, approval, and bounded reachability | `desktop/src/main/selfHostedProbe.ts`, `desktop/src/main/connectionReachability.ts`, `desktop/src/main/guardedRequest.ts`, `desktop/src/main/egressPolicy.ts`, `desktop/src/main/selfHostedApprovals.ts` | User-entered origin; approved `serviceId`s checked once per service (serialized single-flight queue, cooldown/backoff + jitter, zero unapproved probes) | Origin, DNS answers, redirects, discovery JSON | |
 | S17 | Update feed, rollout policy, and artifacts | `desktop/src/main/updater.ts`, `desktop/src/main/updateDownloadGuard.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/shared/updateEndpoint.ts` | Feed host and `ROLLOUT_POLICY_URL`: fixed public release and policy addresses baked in at build time, never steered by self-hosted servers; `autoUpdater.netSession` `onBeforeRequest` pins download hosts per channel and allow-lists hop-1 manifest/artifact filenames; `isUpdateSupported` rejects unsafe manifest filenames before download; `update:getReleaseNotes` pinned to `raw.githubusercontent.com/Concord-Voice/Desktop/v<semver>/CHANGELOG.md` (`redirect: 'error'`, 5s timeout, 256 KiB cap, rendered via `rehypeSanitize`); silent NSIS `quitAndInstall(true, true)` retains Authenticode + intermediate pinning; startup splash auto-update fails closed on signature/rollout rejection and fails open on offline/timeout; network; local cache writer | Manifest, rollout policy, installer, detached signature, remote release notes | |
 | S18 | Permission requests (media, display capture, clipboard, HID) | `desktop/src/main/connectionSession.ts`, `desktop/src/main/capturePolicy.ts` | Any script in a view | Permission name, frame details | |
 | S19 | Native audio capture and its port relay | `desktop/src/main/audiocapHost.ts`, `desktop/src/preload/audiocapRelay.ts` | Foreground view; the child process | Source id; PCM quanta; child messages | |
 | S20 | Billing sheet | `desktop/src/main/billing/billingWindow.ts` | Hosted view; payment provider pages | URL; third-party page content | |
-| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/tokenManager.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/main/spaCrashGuard.ts`, `desktop/src/main/pendingVoiceRejoin.ts` | Local file writer (`pending-voice-rejoin.json`: `0o600`, 10-min TTL, single-use, main-derived `serviceId`, zero secrets) | JSON, ciphertext | |
+| S21 | Local state files under `userData` | `desktop/src/main/connectionsFile.ts`, `desktop/src/main/selfHostedApprovals.ts`, `desktop/src/main/profileMeta.ts`, `desktop/src/main/tokenManager.ts`, `desktop/src/main/stagedRollout.ts`, `desktop/src/main/updateSafety.ts`, `desktop/src/main/spaCrashGuard.ts`, `desktop/src/main/pendingVoiceRejoin.ts` | Local file writer (`profile-meta.json`: `0o600`, sanitized optional label only, zero secrets; `pending-voice-rejoin.json`: `0o600`, 10-min TTL, single-use, main-derived `serviceId`, zero secrets) | JSON, ciphertext | |
 | S22 | Developer mode (opens DevTools) | `desktop/src/main/main.ts` | Foreground view | Boolean | Yes: convenience in release builds |
 | S23 | Dependencies, lockfiles, Actions | `desktop/package.json`, `.github/workflows/`, `.github/dependabot.yml` | Build-time | Package and action code | |
 | S24 | Workflows on `pull_request_target` | `.github/workflows/labeler.yml`, `.github/workflows/workflow-validate.yml`, `.github/workflows/classify-release-comment.yml` | Build-time: any fork pull request | PR metadata | |
@@ -243,7 +243,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract has moved through 48
+4. **W4. IPC surface that each release widens.** The contract has moved through 50
    versions. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.

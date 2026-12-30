@@ -41,6 +41,11 @@ paths:
   - `updateLogger.ts` escapes `\r`/`\n`/`\t`, strips ANSI and control characters, caps each line at `4096` UTF-8 bytes, and caps daily log files at `4 MiB` (emitting one truncation notice).
   - `updater.ts` sanitizes displayed version strings, throttles `download-progress` file logs (≥ 10% step or ≥ 1 s), maps renderer `update:error` payloads and thrown `runUpdateCheck` errors to fixed first-party copy (raw sanitized diagnostics stay in local logs), and verifies `sha512` (timing-safe) of the downloaded macOS archive before `quitAndInstall`.
   - `updateSafety.ts` deletes `backupPath` only on Linux when it is a non-symlink regular file whose realpath equals `${realpath(APPIMAGE)}.backup`; `runDeferredCleanup` ignores `manifest.logDir` and always prunes `logger.getLogDir()`, refusing symlinked directories or entries.
+- **Connections Manager catalog & teardown (`Desktop#88`):**
+  - All six catalog channels (`connection:list`, `connection:open`, `connection:checkReachability`, `connection:setLabel`, `connection:clearSignIn`, `connection:forget`) MUST remain classified `'app-global-mutate'` (foreground primary only) to prevent cross-service existence or activity oracles and background LAN/VPN egress.
+  - Per-profile local labels live in `profiles/<dirKey>/profile-meta.json` (`mode 0o600`, sanitized, never sent as telemetry). Keep `connections.json` v1 and `self-hosted-approvals.json` v2 unchanged for ADR-0051 downgrade safety.
+  - `catalog.checkReachability` wraps `probeSelfHostedServer` in `runBoundedServerProbe` (25 s hard timeout) so a hung socket cannot stall `probeQueueTail`, and `checkApprovedServiceReachability` refuses unapproved/unknown `serviceId` with zero DNS/network I/O.
+  - `catalog.removeProfileDir` refuses empty `dirKeyForApiBase(origin)` before calling `fs.rmSync`, so it cannot touch `userData`. `removeApprovalRecords` uses an unpredictable temp filename (`randomBytes(6)`) with `{ mode: 0o600, flag: 'wx' }` and re-reads to verify removal.
 
 ## Package and capture hardening
 
