@@ -51,8 +51,8 @@ sudo apt-get update -q
 sudo apt-get install -y -q --allow-downgrades --no-install-recommends --no-remove "${packages[@]}"
 # docker.service allows three starts in 60 seconds. Runner boot, a restart by the
 # runner image and the package install can use all three, so clear the count first.
-sudo systemctl reset-failed docker.service docker.socket
-if ! sudo systemctl restart docker || ! sudo systemctl is-active --quiet docker; then
+if ! sudo systemctl reset-failed docker.service docker.socket ||
+  ! sudo systemctl restart docker || ! sudo systemctl is-active --quiet docker; then
   sudo journalctl -b -u docker.service -u docker.socket -u containerd.service -n 100 --no-pager >&2 || true
   refuse 'locked Docker Engine did not start'
 fi
