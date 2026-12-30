@@ -186,8 +186,12 @@ const PrivacySection: React.FC<PrivacySectionProps> = ({ onActivityHistoryAvaila
           </div>
           <ToggleSwitch
             id="requireAuthBeforePurge"
-            checked={privacySettings.requireAuthBeforePurge}
-            onChange={(v) => void setRequireAuthBeforePurge(v)}
+            checked={privacyLoaded && privacySettings.requireAuthBeforePurge}
+            onChange={(v) => {
+              if (privacyLoaded) void setRequireAuthBeforePurge(v);
+            }}
+            // Not `disabled`: the purge dialog's link must still be able to focus this switch.
+            aria-disabled={!privacyLoaded}
             ariaLabelledBy={PURGE_AUTH_LABEL_ID}
             inputRole="switch"
           />

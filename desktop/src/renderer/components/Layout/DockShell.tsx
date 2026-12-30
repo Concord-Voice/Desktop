@@ -205,6 +205,9 @@ const DockResizeHandle: React.FC<DockResizeHandleProps> = ({
       className="dock-shell__resize layout-resize-handle"
       role="separator"
       tabIndex={0}
+      // The panel snaps, so the pointer can be outside it during a drag. Capture keeps that
+      // from counting as leaving the panel, which would close an unpinned one mid-drag.
+      onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
       onMouseDown={onMouseDown}
       onKeyDown={onKeyDown}
       aria-label={`Resize ${label} sidebar`}

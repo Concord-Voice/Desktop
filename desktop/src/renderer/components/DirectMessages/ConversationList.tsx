@@ -533,6 +533,7 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
       // freely without re-announcing. Do not "simplify" this into `aria-labelledby`
       // or fold the preview into `aria-label`.
       aria-label={name}
+      title={name}
       aria-describedby={preview.sender || preview.body ? previewId : undefined}
     >
       <ConversationAvatar conv={conv} currentUserId={currentUserId} other={other} status={status} />
