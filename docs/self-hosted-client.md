@@ -265,9 +265,11 @@ forms without weakening CVNet (SaaS) defaults:
 - **Age policy (`AGE_POLICY`):**
   - `enabled` (mandatory on CVNet/SaaS): Registration enforces the 16+ checkbox
     and regional jurisdiction checks; Settings offers DOB verification.
-  - `disabled` (self-hosted default): Registration omits the 16+ checkbox,
-    residency certification, and age-policy fetch; **Settings › Account** displays
-    an informational notice instead of DOB inputs. Servers return
+  - `disabled` (self-hosted default): The registration form omits the 16+
+    checkbox, residency certification, age-policy fetch, and the age-verification
+    step after signup. First-time Google or Apple signup does not follow this
+    setting yet. **Settings › Account** displays an informational notice instead
+    of DOB inputs. Servers return
     `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
 - **Service invite code (`serviceInviteRequired`):** When advertised by a
   self-hosted server, registration displays a required **Service Invite Code**

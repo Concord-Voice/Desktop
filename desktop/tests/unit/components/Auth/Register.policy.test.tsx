@@ -221,14 +221,21 @@ describe('Register self-hosted policies', () => {
         return { ...resolvedOptions.call(this), timeZone: 'Australia/Sydney' };
       });
     setSelfHostedDescriptor({ emailPolicy: 'required', agePolicy, serviceInviteRequired: false });
-    // The default policy rates AU as Level 2, which blocks signup. Load an AU Level 1 policy.
-    useJurisdictionGateStore.getState().setPolicy(
-      {
-        ...DEFAULT_AGE_JURISDICTION_POLICY,
-        jurisdictions: [{ code: 'AU', label: 'Australia', level: 1, effective_date: '2025-12-10' }],
-      },
-      null
-    );
+    if (agePolicy === 'enabled') {
+      // The default policy rates AU as Level 2, which blocks signup, so serve AU at Level 1.
+      useJurisdictionGateStore.getState().setPolicy(
+        {
+          ...DEFAULT_AGE_JURISDICTION_POLICY,
+          jurisdictions: [
+            { code: 'AU', label: 'Australia', level: 1, effective_date: '2025-12-10' },
+          ],
+        },
+        null
+      );
+    } else {
+      // A gate left by an abandoned attempt, which this signup must clear.
+      useJurisdictionGateStore.getState().recordSignupObligation(1, true);
+    }
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 201,
