@@ -518,7 +518,6 @@ fieldset.server-settings-actions {
   min-width: 0;
   gap: 4px;
 }
-.member-list-toolbar select,
 .member-sort-direction,
 .member-filter-clear,
 .settings-member-search {
@@ -531,7 +530,9 @@ fieldset.server-settings-actions {
   max-width: 100%;
   font: inherit;
 }
-.member-list-toolbar select,
+.member-list-toolbar select {
+  width: 160px;
+}
 .member-filter-clear,
 .member-sort-direction {
   cursor: pointer;

@@ -122,27 +122,18 @@
 }
 
 .settings-tier-slider {
-  -webkit-appearance: none;
-  appearance: none;
   position: relative;
   z-index: 1;
   width: 100%;
   height: 6px;
   margin: 7px 0; /* center the 6px track within the 20px wrapper */
-  background: var(--bg-tertiary);
   border-radius: 3px;
-  outline: none;
 }
 
 .settings-tier-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: var(--accent-fill);
-  cursor: pointer;
-  border: 3px solid var(--bg-primary);
+  border-width: 3px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 

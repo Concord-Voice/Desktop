@@ -105,10 +105,6 @@
   border-bottom: 1px solid var(--border-color);
 }
 
-.search-panel-toggle input[type='checkbox'] {
-  accent-color: var(--accent-color);
-}
-
 .search-panel-results {
   flex: 1;
   overflow-y: auto;

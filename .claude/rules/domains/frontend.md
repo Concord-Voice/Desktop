@@ -458,7 +458,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
    that need no gate: `ui/Modal`, whose stack check already stands down under the challenge, and
    a Tab trap branch that acts only while focus is on its own first or last control, since a key
    in a dialog in front never has focus there (`ImageLightbox`, which does gate its branch for
-   focus on `<body>`). The challenge also puts focus back on
+   focus on `<body>`). `selectPickerGuard` owns no overlay: it acts only on keys typed in an
+   `<option>` and cancels none. The challenge also puts focus back on
    a code input when a proof fails.
 9. **Render the overlay on every path that can await it.** A request can raise the challenge and
    then wait on it. `App`'s session-restore branch awaits post-login hydration, so it renders
@@ -2510,6 +2511,11 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
   on the control's own fill, so on an accent-filled selected state it needs a `--bg-*` band deeper
   than its `outline-offset` to put its inner edge on a measured surface (`--on-accent` misses 3:1
   against the accent in 7 blocks).
+- **Form controls are native elements themed once, in `styles/controls.css`** (select, checkbox,
+  radio, slider, time, number, progress). Its selectors are `:where()`, so any component class wins.
+  Component CSS sets only size and position; `accent-color` or `appearance: auto` anywhere fails
+  `tests/unit/styles/controls.test.ts`. An open select list is part of the page, and
+  `utils/ui/selectPickerGuard.ts` keeps its keys and its dismissing click from the page behind it.
 - BEM naming for complex components
 - Prettier: 100 char width, single quotes, trailing commas, 2-space indent
 

@@ -107,7 +107,7 @@ const DisplaySection: React.FC = () => {
             }}
             aria-label="UI Scale"
             aria-describedby={zoomBridge ? limitHintId : undefined}
-            className="ui-scale-slider"
+            className="settings-slider ui-scale-slider"
           />
           <span className="ui-scale-value">{toPercent(sliderValue)}%</span>
           <button
@@ -343,6 +343,7 @@ const TTSSection: React.FC = () => {
             </span>
           </div>
           <CustomSelect
+            ariaLabel="Voice"
             className="settings-select"
             options={[
               { value: '', label: 'System Default' },
