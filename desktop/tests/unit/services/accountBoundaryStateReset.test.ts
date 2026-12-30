@@ -230,7 +230,7 @@ describe('account-boundary renderer state cleanup and encryption', () => {
 
   describe('encrypted drafts at rest', () => {
     it('keeps drafts memory-only while E2EE is locked', async () => {
-      const secret = 'E2EE-ONLY: meet at 22:00';
+      const secret = 'E2EE-ONLY: meet at 22:00'; // pragma: allowlist secret
       useDraftMessageStore.getState().setDraft('dm-1', { text: secret, updatedAt: Date.now() });
       await flushDraftPersistence();
 
@@ -239,11 +239,11 @@ describe('account-boundary renderer state cleanup and encryption', () => {
     });
 
     it('encrypts drafts when E2EE is unlocked and restores them for the same unlocked account', async () => {
-      const password = 'DraftTestPassword123!@#';
+      const password = 'DraftTestPassword123!@#'; // pragma: allowlist secret
       const regKeys = await generateRegistrationKeys(password);
       await e2eeService.initialize(password, regKeys.wrappedPrivateKey, regKeys.keyDerivationSalt);
 
-      const secret = 'E2EE-ONLY: meet at the safehouse 22:00';
+      const secret = 'E2EE-ONLY: meet at the safehouse 22:00'; // pragma: allowlist secret
       const now = Date.now();
       useDraftMessageStore.getState().setDraft('dm-1', { text: secret, updatedAt: now });
       useDraftMessageStore
@@ -322,7 +322,7 @@ describe('account-boundary renderer state cleanup and encryption', () => {
     });
 
     it('merges restored drafts with a draft typed while rehydration is awaiting decryption', async () => {
-      const password = 'DraftMergePassword123!@#';
+      const password = 'DraftMergePassword123!@#'; // pragma: allowlist secret
       const regKeys = await generateRegistrationKeys(password);
       await e2eeService.initialize(password, regKeys.wrappedPrivateKey, regKeys.keyDerivationSalt);
 
@@ -352,6 +352,117 @@ describe('account-boundary renderer state cleanup and encryption', () => {
 
       expect(useDraftMessageStore.getState().getDraft('old-ch')?.text).toBe('persisted');
       expect(useDraftMessageStore.getState().getDraft('new-ch')?.text).toBe('typed-live');
+    });
+
+    describe('draft changes before the stored drafts are loaded', () => {
+      const STORAGE_KEY = 'concord:draft-messages';
+      const savedAt = Date.now();
+
+      // Earlier tests leave the encryption service mocked. These need the real one.
+      beforeEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      /** Save drafts, then start a new unlocked session with empty memory and the same stored entry. */
+      async function startNextSessionWithSavedDrafts(...ids: string[]): Promise<void> {
+        const password = 'DraftUnlockPassword123!@#'; // pragma: allowlist secret
+        const regKeys = await generateRegistrationKeys(password);
+        await e2eeService.initialize(
+          password,
+          regKeys.wrappedPrivateKey,
+          regKeys.keyDerivationSalt
+        );
+        for (const id of ids) {
+          useDraftMessageStore.getState().setDraft(id, { text: `saved ${id}`, updatedAt: savedAt });
+        }
+        await flushDraftPersistence();
+        const stored = localStorage.getItem(STORAGE_KEY);
+        expect(stored).not.toBeNull();
+        useDraftMessageStore.getState().clearAllDrafts();
+        localStorage.setItem(STORAGE_KEY, stored!);
+      }
+
+      async function readStoredDrafts(): Promise<Record<string, { text: string }>> {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return {};
+        const { ciphertext } = JSON.parse(raw) as { ciphertext: string };
+        const payload = await e2eeService.decryptPreferences<{
+          drafts: Record<string, { text: string }>;
+        }>(ciphertext);
+        return payload.drafts;
+      }
+
+      it('keeps saved drafts when setDraft runs first', async () => {
+        await startNextSessionWithSavedDrafts('old-ch');
+
+        useDraftMessageStore.getState().setDraft('new-ch', { text: 'typed', updatedAt: savedAt });
+        await flushDraftPersistence();
+        expect(Object.keys(await readStoredDrafts()).sort()).toEqual(['new-ch', 'old-ch']);
+
+        await rehydrateEncryptedDrafts();
+        expect(useDraftMessageStore.getState().getDraft('old-ch')?.text).toBe('saved old-ch');
+        expect(useDraftMessageStore.getState().getDraft('new-ch')?.text).toBe('typed');
+      });
+
+      it('keeps saved drafts when clearDraft for another channel runs first', async () => {
+        await startNextSessionWithSavedDrafts('old-ch');
+
+        useDraftMessageStore.getState().clearDraft('other-ch');
+        await flushDraftPersistence();
+        expect(Object.keys(await readStoredDrafts())).toEqual(['old-ch']);
+
+        await rehydrateEncryptedDrafts();
+        expect(useDraftMessageStore.getState().getDraft('old-ch')?.text).toBe('saved old-ch');
+      });
+
+      it('does not bring back a draft that was cleared before or during the load', async () => {
+        await startNextSessionWithSavedDrafts('before', 'during', 'kept');
+
+        useDraftMessageStore.getState().clearDraft('before');
+        const load = rehydrateEncryptedDrafts();
+        useDraftMessageStore.getState().clearDraft('during');
+        await load;
+        await flushDraftPersistence();
+
+        expect(Object.keys(useDraftMessageStore.getState().drafts)).toEqual(['kept']);
+        expect(Object.keys(await readStoredDrafts())).toEqual(['kept']);
+      });
+
+      it('saves drafts typed while locked, together with the stored ones, after the load', async () => {
+        await startNextSessionWithSavedDrafts('old-ch');
+        const unlocked = vi.spyOn(e2eeService, 'isInitialized', 'get').mockReturnValue(false);
+        useDraftMessageStore.getState().setDraft('locked', { text: 'typed', updatedAt: savedAt });
+        unlocked.mockRestore();
+
+        await rehydrateEncryptedDrafts();
+        await flushDraftPersistence();
+
+        expect(Object.keys(await readStoredDrafts()).sort()).toEqual(['locked', 'old-ch']);
+      });
+
+      it('leaves the stored entry alone when it cannot be read', async () => {
+        await startNextSessionWithSavedDrafts('old-ch');
+        const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+          throw new Error('storage unavailable');
+        });
+        useDraftMessageStore.getState().setDraft('new-ch', { text: 'typed', updatedAt: savedAt });
+        await flushDraftPersistence();
+        getItem.mockRestore();
+
+        expect(Object.keys(await readStoredDrafts())).toEqual(['old-ch']);
+      });
+
+      it('drops a load that finishes after an account reset', async () => {
+        await startNextSessionWithSavedDrafts('old-ch');
+
+        useDraftMessageStore.getState().setDraft('new-ch', { text: 'typed', updatedAt: savedAt });
+        const pending = flushDraftPersistence();
+        gracefulReset();
+        await pending;
+
+        expect(useDraftMessageStore.getState().drafts).toEqual({});
+        expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+      });
     });
   });
 

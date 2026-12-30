@@ -59,7 +59,7 @@ Full analysis was performed during Phase 1A architecture decisions (internal).
 | **osPermissionStore**           | OS-level permission states (mic, camera, screen)             | ❌                   | 2A    |
 | **permissionStore**             | RBAC permission state for current server/channel             | ❌                   | 2A    |
 | **channelScrollStore**          | Per-channel/DM reading-position anchor (message id + offset) | ❌                   | 2B    |
-| **draftMessageStore**           | Per-channel unsent message drafts                            | ❌                   | 2B    |
+| **draftMessageStore**           | Per-channel unsent message drafts (encrypted at rest)        | ✅                   | 2B    |
 | **keyboardShortcutStore**       | Keyboard shortcut configuration and state                    | ✅                   | 2B    |
 | **notificationNavigationStore** | Notification click navigation targets                        | ❌                   | 2B    |
 | **savedGifsStore**              | User's saved/favourite GIFs (Klipy integration)              | ✅                   | 2B    |
