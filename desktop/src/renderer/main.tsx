@@ -18,9 +18,11 @@ import './services/voice/machineAudioCapability';
 // `machineAudioCapability` above -- the push can arrive before any bridge exists to
 // claim it.
 import './services/voice/screenAudioInterrupts';
+import { installSelectPickerGuard } from './utils/ui/selectPickerGuard';
 import { install as installLogBuffer } from './services/system/logBufferService';
 import { gracefulReset, nuclearReset } from './services/system/resetService';
 import './styles/index.css';
+import './styles/controls.css';
 // Pride scheme rainbow flourishes — scoped to [data-scheme='pride'], imported
 // after index.css so its overrides win source-order ties (experiment/theme).
 import './styles/pride-flourishes.css';
@@ -34,6 +36,9 @@ configureRefreshFailureReset({ gracefulReset, nuclearReset });
 // (#158) include the maximal recent-log context. The buffer shadow-wraps
 // console.{log,warn,error}; originals still fire, so DevTools is unaffected.
 installLogBuffer();
+
+// Before any component adds its own key or click listeners, so it always runs first.
+installSelectPickerGuard();
 
 // Apply persisted theme before React renders to prevent flash
 try {

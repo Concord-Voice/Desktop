@@ -1,4 +1,5 @@
 import ToggleSwitch from './ToggleSwitch';
+import { usePendingPrivacyCopy } from './usePendingPrivacyCopy';
 import { usePrivacyStore, DMPrivacyLevel } from '../../stores/ui/privacyStore';
 
 const DM_LABEL_ID = 'dm-privacy-label';
@@ -49,9 +50,13 @@ const DMPrivacyControls = ({
 }: DMPrivacyControlsProps) => {
   const privacySettings = usePrivacyStore((s) => s.settings);
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
+  const pending = usePendingPrivacyCopy();
+
+  // As in FriendRequestPrivacyControls: mark nothing as selected until the server answers.
+  const activeLevel = isLoaded ? localDmLevel : -1;
 
   return (
-    <>
+    <div className="settings-group">
       {/* Native <fieldset> (implicit role="group") per S6819 — see
           FriendRequestPrivacyControls for the shared rationale. */}
       {/* Native <fieldset> rather than <div role="group"> (S6819). No <legend>:
@@ -66,8 +71,9 @@ const DMPrivacyControls = ({
             <button
               type="button"
               key={label}
-              className={`settings-tier-label ${localDmLevel === i ? 'active' : ''}`}
-              aria-pressed={localDmLevel === i}
+              className={`settings-tier-label ${activeLevel === i ? 'active' : ''}`}
+              aria-pressed={activeLevel === i}
+              disabled={!isLoaded}
               onClick={() => setDmPrivacyLevel(i as DMPrivacyLevel)}
             >
               {label}
@@ -79,7 +85,7 @@ const DMPrivacyControls = ({
             {[0, 1, 2, 3].map((level) => (
               <span
                 key={`dm-tick-${level}`}
-                className={`settings-tier-tick ${localDmLevel === level ? 'active' : ''}`}
+                className={`settings-tier-tick ${activeLevel === level ? 'active' : ''}`}
               />
             ))}
           </div>
@@ -90,14 +96,15 @@ const DMPrivacyControls = ({
             max={3}
             step={1}
             value={localDmLevel}
+            disabled={!isLoaded}
             aria-labelledby={DM_LABEL_ID}
-            aria-valuetext={DM_LEVEL_TITLES[localDmLevel]}
+            aria-valuetext={isLoaded ? DM_LEVEL_TITLES[localDmLevel] : pending.title}
             onChange={(e) => setDmPrivacyLevel(Number(e.target.value) as DMPrivacyLevel)}
           />
         </div>
         <div className="settings-tier-description">
-          <span>{DM_LEVEL_TITLES[localDmLevel]}</span>
-          <span>{DM_LEVEL_DESCRIPTIONS[localDmLevel]}</span>
+          <span>{isLoaded ? DM_LEVEL_TITLES[localDmLevel] : pending.title}</span>
+          <span>{isLoaded ? DM_LEVEL_DESCRIPTIONS[localDmLevel] : pending.hint}</span>
         </div>
         {saveError && (
           <span className="settings-row-hint" role="alert">
@@ -118,6 +125,7 @@ const DMPrivacyControls = ({
           </span>
         </div>
         <ToggleSwitch
+          label="Allow Friends-of-Friends"
           checked={isLoaded && computeFofChecked(localDmLevel, privacySettings.dmFriendsOfFriends)}
           onChange={(v) => {
             if (isLoaded && !isFofDisabled(localDmLevel)) {
@@ -127,23 +135,7 @@ const DMPrivacyControls = ({
           disabled={!isLoaded || isFofDisabled(localDmLevel)}
         />
       </div>
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Auto-Accept Friend Requests from Codes</span>
-          <span className="settings-row-hint">
-            Automatically accept when someone uses your friend code
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={isLoaded && privacySettings.autoAcceptFriendCodes}
-          onChange={(v) => {
-            if (isLoaded) updatePrivacy({ autoAcceptFriendCodes: v });
-          }}
-          disabled={!isLoaded}
-        />
-      </div>
-    </>
+    </div>
   );
 };
 
