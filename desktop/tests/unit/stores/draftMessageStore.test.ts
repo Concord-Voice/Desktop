@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  repersistDraftsUnderLiveKey,
   useDraftMessageStore,
   type DraftContent,
 } from '../../../src/renderer/stores/chat/draftMessageStore';
@@ -14,6 +15,13 @@ describe('draftMessageStore', () => {
   it('has correct defaults (empty drafts)', () => {
     const state = useDraftMessageStore.getState();
     expect(state.drafts).toEqual({});
+  });
+
+  it('keeps the stored blob when there is nothing in memory to encrypt again', async () => {
+    const key = 'concord:draft-messages';
+    localStorage.setItem(key, 'stored');
+    await repersistDraftsUnderLiveKey();
+    expect(localStorage.getItem(key)).toBe('stored');
   });
 
   it('setDraft creates a draft', () => {

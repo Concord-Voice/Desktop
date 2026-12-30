@@ -25,6 +25,7 @@ export const STEP_UP_PURPOSES = [
   'mfa_settings.recovery_circle_upsert',
   'privacy.purge_fence_disable',
   'privacy.account_erase',
+  'account.password_change',
   'account.sso_unlink',
   'account.sso_trust_enable',
   'ownership.transfer_confirm',
