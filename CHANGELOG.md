@@ -32,13 +32,16 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Added
+
+- **Onboarding:** After you first register on Concord Voice, you can create a server, join one with an invite, or choose **Not now** to go to your direct messages. Errors in the create and join forms are now announced by screen readers ([#61](https://github.com/Concord-Voice/Desktop/issues/61)).
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
 
 ### Added
 
-- **Onboarding:** After you first register on Concord Voice, you can create a server, join one with an invite, or choose **Not now** to go to your direct messages. Errors in the create and join forms are now announced by screen readers ([#61](https://github.com/Concord-Voice/Desktop/issues/61)).
 - **Self-hosting:** Honored server-advertised `emailPolicy` (`required`/`optional`/`disabled`), `agePolicy` (`enabled`/`disabled`), `serviceInviteRequired`, and `localRecoveryModes` across registration, login, session gating, account recovery (`POST /api/v1/auth/recovery/verify-local`), and Settings age controls, including direct no-email registration and username-only sign-in ([Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116)).
 - **Auth:** Upgraded client-side age-claim signing to canonical `age-claim/v2` (with automatic `v1` fallback for older servers), wired `POST /api/v1/age/resync` with `429 Retry-After` handling and Model A precedence truth, enriched `ageStatusStore` provenance metadata, and added the **Age Verification Status** card with manual resync in Account Settings (#598).
 - **Auth:** Added client-side jurisdiction obligation estimation (`Intl` timezone + BCP-47 locale heuristics, zero raw-location persistence or network transmission), negative-certification UI for VPN/ambiguous/unknown jurisdictions, and fail-closed Level 0/1/2 registration and onboarding gates with a lazy-loaded Level 1 age-verification step (#585).
