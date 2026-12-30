@@ -57,6 +57,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
 - **Profiles:** The close button on the direct message profile now always stays reachable.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
+- **Voice:** The slowly turning glow behind an empty voice channel no longer shows its straight edges in a very tall or very wide window.
 
 ### Security
 
