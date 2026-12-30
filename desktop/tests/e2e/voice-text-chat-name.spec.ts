@@ -131,3 +131,33 @@ for (const source of ['setting', 'OS']) {
     }
   );
 }
+
+test('a parent sized by its content settles', { tag: '@renderer-only' }, async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const load = (path: string) => import(/* @vite-ignore */ path);
+    const [react, client, { default: ScrollingName }] = await Promise.all([
+      load('/@id/react'),
+      load('/@id/react-dom/client'),
+      load('/src/renderer/components/common/ScrollingName.tsx'),
+    ]);
+    const h = react.createElement ?? react.default.createElement;
+    const host = document.body.appendChild(document.createElement('div'));
+    const errors: string[] = [];
+    const onUncaughtError = (error: unknown) => errors.push(String(error));
+    (client.createRoot ?? client.default.createRoot)(host, { onUncaughtError }).render(
+      h(
+        'div',
+        { style: { display: 'inline-block' } },
+        h(
+          'div',
+          { style: { display: 'flex', width: '60%' } },
+          h(ScrollingName, { name: 'Weekly standup room Text Chat' })
+        )
+      )
+    );
+    await new Promise((done) => setTimeout(done, 300));
+    return { errors, mounted: host.querySelectorAll('.scrolling-name').length };
+  });
+  expect(result).toEqual({ errors: [], mounted: 1 });
+});

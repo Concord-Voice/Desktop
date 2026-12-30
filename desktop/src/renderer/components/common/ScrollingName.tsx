@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import './ScrollingName.css';
 
 const PIXELS_PER_SECOND = 40;
-// Both match ScrollingName.css: the gap after each copy, and the share of the loop spent moving.
+// Both match ScrollingName.css: the gap before the copy, and the share of the loop spent moving.
 const GAP_PX = 32;
 const MOVING_SHARE = 0.85;
 
