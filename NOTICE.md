@@ -389,7 +389,7 @@ bundle (desktop):
 | Package | Version | License | Repository |
 |---|---|---|---|
 | @hono/node-server | 2.1.8 | MIT | https://github.com/honojs/node-server |
-| @modelcontextprotocol/sdk | 1.32.2 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/sdk | 1.32.3 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts |
 | ajv-formats | 3.0.1 | MIT | https://github.com/ajv-validator/ajv-formats |
 | ajv | 8.20.0 | MIT | https://github.com/ajv-validator/ajv |
