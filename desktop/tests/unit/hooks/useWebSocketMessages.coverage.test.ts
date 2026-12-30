@@ -1447,6 +1447,25 @@ describe('useWebSocketMessages — coverage boost', () => {
       );
     });
 
+    it.each([
+      ['admin', 'admin'],
+      ['other', 'member'],
+    ])('stores role %s as %s', (role, expected) => {
+      useServerStore.getState().setActiveServer('server-1');
+      const { handler } = setupHandler('member_joined');
+
+      act(() => {
+        handler({
+          type: 'member_joined',
+          data: { server_id: 'server-1', user_id: 'user-3', username: 'newmember', role },
+        });
+      });
+
+      expect(useMemberStore.getState().members.find((m) => m.user_id === 'user-3')?.role).toBe(
+        expected
+      );
+    });
+
     it('ignores member_joined for non-active server', () => {
       useServerStore.getState().setActiveServer('server-1');
       const { handler } = setupHandler('member_joined');

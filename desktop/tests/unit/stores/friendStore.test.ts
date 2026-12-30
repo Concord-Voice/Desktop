@@ -335,6 +335,19 @@ describe('friendStore', () => {
       expect(useFriendStore.getState().friends[0].status).toBe('online');
     });
 
+    it('treats an unknown status from the API as not provided', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/friends`, () => {
+          return HttpResponse.json({
+            friends: [{ id: 'f-1', user_id: 'user-2', username: 'bob', status: 'online other' }],
+          });
+        })
+      );
+
+      await useFriendStore.getState().fetchFriends();
+      expect(useFriendStore.getState().friends[0].status).toBe('offline');
+    });
+
     it('sets error on API failure', async () => {
       server.use(
         http.get(`${API_BASE}/api/v1/friends`, () => {
