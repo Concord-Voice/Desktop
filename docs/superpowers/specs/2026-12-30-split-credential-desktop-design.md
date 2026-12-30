@@ -13,14 +13,14 @@ Two rules shape everything below:
 
 ## 2. Modules
 
-| Module                                | Job                                                                                                               |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `utils/crypto/splitCredential.ts`     | descriptor, derivation, legacy proof, decoy, upgrade challenge and proof. No network, no storage.                 |
-| `services/auth/credentialSettings.ts` | asks for the settings, validates the answer, claims the realm                                                     |
-| `services/auth/credentialSession.ts`  | sign-in with the new fields, upgrade, automatic second sign-in                                                    |
-| `services/auth/passwordProof.ts`      | turns a typed password into `auth` for a confirmation, and makes a new credential for every flow that sets one    |
-| `main/credentialRealms.ts`            | the realm of each server address, one file for all connections                                                    |
-| `main/accountMemory.ts`               | what this device knows about each account: split mark and public key                                              |
+| Module                                | Job                                                                                                            |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `utils/crypto/splitCredential.ts`     | descriptor, derivation, legacy proof, decoy, upgrade challenge and proof. No network, no storage.              |
+| `services/auth/credentialSettings.ts` | asks for the settings, validates the answer, claims the realm                                                  |
+| `services/auth/credentialSession.ts`  | sign-in with the new fields, upgrade, automatic second sign-in                                                 |
+| `services/auth/passwordProof.ts`      | turns a typed password into `auth` for a confirmation, and makes a new credential for every flow that sets one |
+| `main/credentialRealms.ts`            | the realm of each server address, one file for all connections                                                 |
+| `main/accountMemory.ts`               | what this device knows about each account: split mark and public key                                           |
 
 These existing files change with them: `services/e2ee/e2eeService.ts`, `main/tokenManager.ts`, `main/ipc/sso.ts`, `shared/sso.ts`, `components/Auth/Login.tsx`, `Register.tsx`, `AccountRecovery.tsx`, `SSOEagerUnlock.tsx`, `SSOPassphraseSetup.tsx`, `SSOAccountLinkConfirm.tsx`, `stores/auth/userStore.ts`, and each caller of a password confirmation (section 8).
 
@@ -59,23 +59,26 @@ The third condition of the ADR (an authority trust chain that names another real
 
 ## 4. What the app remembers
 
-| Fact                                | Where                                                             | Used for                                            |
-| ----------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------- |
-| split mark                          | `account-memory.json`, beside the realms, by realm and name       | send 32 random bytes in place of the legacy proof   |
-| public key of the account           | same file, by address and name                                    | notice a replaced key during an upgrade             |
-| the typed password                  | renderer memory, until the session or the end of the upgrade      | the old wrap salt arrives only in the offer         |
-| descriptor of the signed-in account | beside the session's encryption keys in `main/tokenManager.ts`    | password confirmations                              |
-| `auth`                              | renderer memory, until sign-in, MFA, upgrade and second sign-in end | the running sign-in                                 |
-| `wrap`, `prefs`                     | the places that hold today's wrapping and preferences keys        | the session                                         |
+| Fact                                | Where                                                               | Used for                                          |
+| ----------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------- |
+| split mark                          | `account-memory.json`, beside the realms, by realm and name         | send 32 random bytes in place of the legacy proof |
+| public key of the account           | same file, by address and name                                      | notice a replaced key during an upgrade           |
+| the typed password                  | renderer memory, until the session or the end of the upgrade        | the old wrap salt arrives only in the offer       |
+| descriptor of the signed-in account | beside the session's encryption keys in `main/tokenManager.ts`      | password confirmations                            |
+| `auth`                              | renderer memory, until sign-in, MFA, upgrade and second sign-in end | the running sign-in                               |
+| `wrap`, `prefs`                     | the places that hold today's wrapping and preferences keys          | the session                                       |
 
 - **Not `localStorage`.** It differs between the web-loaded and the bundled interface, so a change of origin would lose it.
 - `wrap` and `prefs` take the place of today's session keys, with the same exposure: encoded in renderer and main memory for the session, and in the operating system's secure storage with Remember Me.
 - The descriptor shares the owner check, sign-out and replacement of those keys, and `sameE2EEKeys` compares it. A password change replaces it with the keys.
 - **A split mark** is stored only after the account key opened under a `split-auth-wrap-v1` descriptor. A mark that comes from the server's word alone could lock a legacy user out. It belongs to the realm, not to the address: a server that claims a known realm at a new address must not get a legacy proof.
 - **The public key** is stored apart from the mark, whenever an account key opens, a legacy key too. It is derived from the opened private key and never read from the server. A restored legacy session does this at launch from the wrapped key and the wrapping key it already holds, without a server call. Without this, the account that upgrades would never have a remembered key. The key belongs to the address, because a legacy session may not know its realm yet.
-- **Names.** Both are stored under the user id, the email address, the username and the name that was typed. Writing and looking up use the same form: trimmed and in lower case, as the server does it.
-- **A failure is never "not split".** Only `ENOENT` means that nothing is known. After a read error, a validation error or a failed IPC call the app sends random bytes and tells the user why a legacy account cannot sign in now. A failed write is reported and tried again at the next sign-in. After a validation error the user can reset the file in Settings, after a warning.
+- **A legacy key never replaces a remembered one.** A key that opened under a legacy wrap only fills an empty entry. If the entry holds another key, step 2 of section 6 applies. Only a key that opened under a split descriptor replaces an entry. The upgrade stores nothing before its second sign-in.
+- **Who may read and write.** The main process takes the address from the sender's own connection, and the realm from that address's entry. The renderer passes only names, the public key, and whether the key was split.
+- **Names.** Both are stored under the user id, the email address, the username and the name that was typed. Writing and looking up use the same form: trimmed and in lower case, as the server does it. The file holds only the SHA-256 of the realm or address together with the name, because all connections share it.
+- **A failure is never "not split".** Only `ENOENT` means that nothing is known. After a read error, a validation error or a failed IPC call the app sends random bytes and tells the user why a legacy account cannot sign in now. A failed write is reported and tried again at the next sign-in. After a validation error the sign-in message offers to reset the file. That is a main-process question, and "Do not reset" is the default.
 - Sign-out, `gracefulReset`, `nuclearReset` and server answers keep both. "Forget connection" removes the keys of that address, and the marks of its realm unless another saved address has the same realm. The hosted service cannot be forgotten, so its entries stay.
+- **A username can move to another account.** This device then sends random bytes for the new owner, or compares with the wrong key. The email address still works, and the message says so.
 - **A lost mark has a cost.** The app then sends a legacy proof, and a hostile server can use it to guess the password offline, with one salt for all accounts (ADR, "Legacy login proof").
 
 ## 5. Sign-in
@@ -102,7 +105,7 @@ settings -> claim realm -> derive split values and legacy proof (or decoy)
 The server offers a ticket in place of a session when the legacy proof was right.
 
 1. Check that the realm is the claimed one, the next generation is 1, the old key's algorithm is `argon2id`, and its salt has 16 bytes and is not the legacy salt of the settings answer.
-2. Open the old private key with the legacy wrapping key. Derive its public key, and compare it with the public key in the offer and with the remembered one. Look that up by the typed name as well as by `account_id`, because the server supplies the id. Any difference stops the upgrade, says that the account's key is not the one this device knows, and leads to account recovery: an older app can have replaced the key on another device. A key that does not open leads to account recovery, because the server refuses a key replacement for a legacy account.
+2. Open the old private key with the legacy wrapping key. Derive its public key, and compare it with the public key in the offer and with the remembered one. Look that up by the typed name as well as by `account_id`, because the server supplies the id, and look at this address and at every other address with the same realm. Any difference stops the upgrade, says that the account's key is not the one this device knows, and leads to account recovery: an older app can have replaced the key on another device. A key that does not open leads to account recovery, because the server refuses a key replacement for a legacy account.
 3. Make a new descriptor, derive the new values, and wrap the same private-key bytes under `wrap`.
 4. Open the new wrap again and compare its public key, and parse the new descriptor. The upgrade overwrites the only copy under the password, and the server can check only its length.
 5. For each of the five synced documents: decrypt, and encrypt **the same bytes** under `prefs`, without parsing them. Only a failed AES-GCM check sends the version with an empty ciphertext, which keeps the row; that row was already unreadable. Any other error stops the upgrade, because the old key is gone afterwards. If there is no row, send version 0 and empty.
@@ -131,15 +134,15 @@ Without a descriptor the session is from before the update. The app asks for the
 
 One function makes every new credential:
 
-| Operation                    | Realm and generation from                          | Also                                                                                              |
-| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Registration                 | settings; 1                                        | always sends `pending_auth` for the descriptor in the settings answer; see below                  |
-| Provider sign-up             | settings; 1                                        | section 7                                                                                         |
-| Password change              | stored descriptor; must be stored generation + 1   | an unclear answer is checked with the old and the new `auth`                                      |
-| Key replacement              | the authenticated key answer; stored generation + 1 | never for a legacy account; the answer's descriptor must equal the one of this session            |
-| Recovery, with the old key   | the recovery answer, after a claim of its realm    | the recovered private key must match the account's `public_key` before it is wrapped              |
-| Recovery, without the key    | the recovery answer, after a claim of its realm    |                                                                                                   |
-| Upgrade                      | ticket answer; 1                                   | section 6                                                                                         |
+| Operation                  | Realm and generation from                           | Also                                                                                   |
+| -------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Registration               | settings; 1                                         | always sends `pending_auth` for the descriptor in the settings answer; see below       |
+| Provider sign-up           | settings; 1                                         | section 7                                                                              |
+| Password change            | stored descriptor; must be stored generation + 1    | an unclear answer is checked with the old and the new `auth`                           |
+| Key replacement            | the authenticated key answer; stored generation + 1 | never for a legacy account; the answer's descriptor must equal the one of this session |
+| Recovery, with the old key | the recovery answer, after a claim of its realm     | the recovered private key must match the account's `public_key` before it is wrapped   |
+| Recovery, without the key  | the recovery answer, after a claim of its realm     |                                                                                        |
+| Upgrade                    | ticket answer; 1                                    | section 6                                                                              |
 
 - Each one opens its new wrap again before it submits (step 4 of section 6).
 - Password change, key replacement and provider sign-up store the descriptor, mark and public key when their session answer arrives. Registration and both recoveries store nothing: the next sign-in does. A confirmed registration is only a pending row. If it expires and an older app registers the address, a mark would lock this device out.
@@ -167,7 +170,7 @@ Step 1 can merge at any time. Steps 2 to 5 are one pull request that waits for t
 - Settings: 404, 429, wrong cost values, oversized descriptor, unknown field, and a realm in uppercase. None of them derives a key.
 - Realm: every row of the table in section 3, refusal as the default, damaged file and then a second address, failed write, missing channel, busy modal, address taken from the sender, a claim from a restored session.
 - Sign-in: a known split account sends a decoy; an offer after a decoy stops; both derivations run every time; server switch in the middle; MFA in the middle; no protocol error offers the key reset; a session answer with `argon2id` or another salt, with and without MFA.
-- Memory: the mark only after a split key opened; the public key also from a restored legacy session, which then upgrades and stops at another key; every name and another spelling of it; a known realm at a new address; damaged file, read error, failed write and failed IPC call; kept by sign-out; "Forget connection" with and without a second address of the realm; nothing stored by a registration.
+- Memory: the mark only after a split key opened; the public key also from a restored legacy session, which then upgrades and stops at another key, with the first key still stored; a key found at another address of the realm; an IPC call that names another connection; every name and another spelling of it; a known realm at a new address; damaged file, read error, failed write and failed IPC call; kept by sign-out; "Forget connection" with and without a second address of the realm; nothing stored by a registration.
 - Upgrade: public key mismatch with the offer and with the remembered key, wrong realm, generation 2, each document form, a document that is not JSON, lost answer then identical bytes, retries used up, conflict, a second settings answer with another descriptor, MFA on the second sign-in.
 - Provider accounts: linking a legacy and a split account, sign-up, a legacy key on a marked account, unlock of a split key with a refused claim, an offer for another user id.
 - Confirmations: no descriptor on an old and on a new server.
