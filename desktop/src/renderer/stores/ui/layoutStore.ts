@@ -37,7 +37,7 @@ export const LEGACY_COLLAPSED_WIDTH = 56;
  * A panel is either an icon rail (SIDEBAR_MIN_WIDTH to SIDEBAR_RAIL_MAX_WIDTH) or a text
  * panel (SIDEBAR_COMPACT_BREAKPOINT and up). No width between the two is valid: rail icons
  * scale with the rail, so a wider rail gets oversized tiles, and a narrower text panel
- * clips its headers. A drag snaps to the nearer edge; a stored width becomes a rail.
+ * has no room for its header controls. A drag snaps to the nearer edge; a stored width becomes a rail.
  */
 export const SIDEBAR_RAIL_MAX_WIDTH = 72;
 export const SIDEBAR_COMPACT_BREAKPOINT = 124;

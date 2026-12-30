@@ -14,9 +14,9 @@ A panel is an icon rail (44px to 72px) or a text panel (124px and up). It never 
 
 | Decision | Reason |
 |---|---|
-| Rail cell = panel width less 13px, with no upper clamp | The space on each side stays about 6px at every rail width. All rail icons and avatars scale from the cell. |
+| Rail cell = panel width less 13px, with no upper clamp | The space on each side stays about 6px at every rail width. The main icons and avatars scale from the cell; small badges and the draft mark do not. |
 | Rail maximum 72px | Above about 75px the icons look oversized. |
-| Text minimum 124px (was 135px) | It is the narrowest width at which the panel headers fit. |
+| Text minimum 124px (was 135px) | The header controls fit. Long titles, the connection status, the boost state and message times are cut or hidden before they reach the pin or the next control. |
 | A drag between 72px and 124px snaps to the nearer edge | The change to icons happens at about 98px. |
 | An arrow key that lands in the gap crosses it | The nearer edge would hold the panel in place. |
 | A stored width in the gap becomes 72px | Earlier versions showed all of these widths as icons. |

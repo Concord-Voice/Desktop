@@ -166,7 +166,12 @@
 .conversation-time {
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
-  flex-shrink: 0;
+  /* In a narrow panel the time gives way before the name does. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conversation-bottom-row {

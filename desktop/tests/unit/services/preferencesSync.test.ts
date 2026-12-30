@@ -800,6 +800,55 @@ describe('preferencesSyncService', () => {
       });
     });
 
+    it('turns a remote width between the rail and the text panel into a rail without a push', async () => {
+      const dock = { width: 90, pinned: true };
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: {
+          channelPanelPinned: true,
+          channelPanelWidth: 240,
+          memberPanelMode: 'collapsed',
+          memberPanelWidth: 260,
+          friendsPanelMode: 'collapsed',
+          serverBarHeight: 48,
+          folderBarHeight: 32,
+          serverFolders: [],
+          serverOrder: [],
+          sidebarProfiles: {
+            dm: { left: dock, right: dock },
+            server: { left: dock, right: dock },
+          },
+          sidebarLayoutsDecoupled: true,
+        },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({
+            preferences: { encrypted_data: 'encrypted', version: 1 },
+          })
+        )
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        preferencesSyncService.startWatching();
+        await vi.advanceTimersByTimeAsync(0);
+        await preferencesSyncService.fetchAndApply();
+        await vi.advanceTimersByTimeAsync(3500);
+      } finally {
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+
+      const rail = { width: SIDEBAR_RAIL_MAX_WIDTH, pinned: true };
+      expect(useLayoutStore.getState().sidebarProfiles).toEqual({
+        dm: { left: rail, right: rail },
+        server: { left: rail, right: rail },
+      });
+      expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
+    });
+
     it('routes remote profiles through the Interface Lock guarded store action', async () => {
       const retained = useLayoutStore.getState().sidebarProfiles;
       useLayoutStore.setState({ interfaceLocked: true });

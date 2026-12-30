@@ -191,6 +191,11 @@
   background: transparent;
 }
 
+/* No buttons share this row in a text panel, so the pin sits at the edge, clear of the title. */
+.dock-shell__surface[data-presentation='standard'] .dock-shell__header--actions-only {
+  right: calc(4px * var(--sp, 1));
+}
+
 /* #2653: no SIDE padding on the compact row. The pin's focus ring is drawn OUTSIDE its box
    (`outline: 2px` at `outline-offset: 2px`, below), so it needs 4px clear on each side — but
    at SIDEBAR_MIN_WIDTH the row's content box is 43px against a 31px `--rail-cell`, and a 6px
@@ -286,8 +291,8 @@
    SIDEBAR_RAIL_MAX_WIDTH, and a clamp below that leaves empty space beside the
    icons instead of a constant --rail-gutter. Declared once here; the component
    stylesheets only consume. Never multiply these by --sp: a multiplied cell
-   overflows the physical panel. --font-scale composes on badge text only,
-   outside the geometry. */
+   overflows the physical panel. --font-scale composes on badge text
+   and avatar initials only, outside the geometry. */
 
 .dock-shell__surface[data-presentation='compact'] {
   --rail-gutter: 6px;
@@ -348,6 +353,11 @@
   height: var(--rail-icon);
 }
 
+.dock-shell__surface[data-presentation='compact'] .conversation-avatar.group > .lucide {
+  width: calc(var(--rail-avatar) / 2);
+  height: calc(var(--rail-avatar) / 2);
+}
+
 /* A classic 8px scrollbar would take the space of the gutter on one side. */
 .dock-shell__surface[data-presentation='compact']
   :is(.channel-list, .conversation-list, .friends-list, .member-list) {
@@ -381,6 +391,11 @@
 .dock-shell__surface[data-presentation='compact'] .dock-shell__footer .user-avatar-skeleton {
   width: var(--rail-avatar);
   height: var(--rail-avatar);
+}
+
+/* The avatar must follow the pointer like the other rail items, not ease after it. */
+.dock-shell__surface[data-resizing='true'] .user-avatar-btn {
+  transition: none;
 }
 
 .dock-shell__pin {

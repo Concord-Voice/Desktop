@@ -109,19 +109,22 @@ describe('useResizablePanel', () => {
     expect(onWidthCommit).toHaveBeenCalledWith(56);
   });
 
-  it('skips the widths between the icon rail and the text panel while dragging', () => {
+  it.each([
+    ['left', 1],
+    ['right', -1],
+  ] as const)('skips the widths between rail and text while dragging a %s panel', (side, dir) => {
     const onWidthCommit = vi.fn();
     const { result } = renderHook(() =>
-      useResizablePanel({ width: 240, minWidth: 44, maxWidth: 400, side: 'left', onWidthCommit })
+      useResizablePanel({ width: 240, minWidth: 44, maxWidth: 340, side, onWidthCommit })
     );
 
     act(() => {
       result.current.onMouseDown({
-        clientX: 240,
+        clientX: 500,
         preventDefault: vi.fn(),
       } as unknown as React.MouseEvent);
     });
-    for (const [clientX, expected] of [
+    for (const [width, expected] of [
       [110, 124],
       [98, 124],
       [97, 72],
@@ -130,7 +133,9 @@ describe('useResizablePanel', () => {
       [98, 124],
       [80, 72],
     ]) {
-      act(() => window.dispatchEvent(new MouseEvent('mousemove', { clientX })));
+      act(() =>
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 500 + dir * (width - 240) }))
+      );
       expect(result.current.width).toBe(expected);
     }
 

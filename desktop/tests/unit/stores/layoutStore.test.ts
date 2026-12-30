@@ -228,8 +228,8 @@ describe('layoutStore', () => {
     // symbolically, which locks each boundary's direction but not its number.
     //
     // Rail icons scale with the rail, so SIDEBAR_RAIL_MAX_WIDTH (72) caps how large they
-    // get. SIDEBAR_COMPACT_BREAKPOINT (124) is the narrowest text panel whose headers do not
-    // clip. It also decides whether a width projects `expanded` or `collapsed` into the
+    // get. SIDEBAR_COMPACT_BREAKPOINT (124) is the narrowest text panel: its header
+    // controls fit and long titles are cut with an ellipsis. It also decides whether a width projects `expanded` or `collapsed` into the
     // synced preferences blob. LEGACY_COLLAPSED_WIDTH (56) is the pre-migration rail width,
     // deliberately above the resize floor SIDEBAR_MIN_WIDTH (44). Changing any of these is
     // a deliberate act; update this pin in the same commit.

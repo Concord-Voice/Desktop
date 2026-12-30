@@ -123,6 +123,8 @@
 
 .member-list-header {
   padding: 0 calc(8px * var(--sp, 1));
+  /* The floating pin is 22px wide and sits 8px further out than this row. */
+  padding-right: calc(22px - 8px * var(--sp, 1));
   margin-bottom: calc(12px * var(--sp, 1));
 }
 
@@ -132,6 +134,9 @@
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ─── Search ───────────────────────────────────────────────────────────── */

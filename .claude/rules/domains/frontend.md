@@ -2737,11 +2737,11 @@ standard list. Compactness is derived from width and never persisted.
 |---|---|---|
 | `SIDEBAR_COMPACT_BREAKPOINT` | 124 | the standard↔compact presentation boundary, and the narrowest text panel |
 | `SIDEBAR_RAIL_MAX_WIDTH` | 72 | the widest icon rail |
-| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces (`:71`) |
-| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`, `:149–150`) |
+| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces |
+| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`) |
 
 **No width between 72 and 124 is valid.** Rail icons scale with the rail, so a wider rail gets
-oversized tiles, and a narrower text panel clips its headers. While dragging, `snapSidebarWidth`
+oversized tiles, and a narrower text panel has no room for its header controls. While dragging, `snapSidebarWidth`
 moves a width in that gap to the nearer edge (the midpoint is 98). An arrow key that lands in the
 gap crosses to the far edge, because the nearer edge would trap it. `clampSidebarWidth` turns a
 persisted, migrated or synced gap width into 72: earlier versions showed all of them as a rail.
@@ -2751,16 +2751,16 @@ A test that writes a gap width straight into the store loops ("Maximum update de
 
 `LEGACY_COLLAPSED_WIDTH` exists because a migrating user's stored intent was "the old rail", not
 "the new floor" — pointing that migration at `SIDEBAR_MIN_WIDTH` would silently narrow every
-panel a legacy user had collapsed. A second 56 lives at `DockShell.tsx:105`
+panel a legacy user had collapsed. A second 56 lives in `DockShell.tsx`
 (`RAIL_COMPACT_MIN_WIDTH`, the badge/stroke density band boundary); it coincides numerically and
 is a different concept. Do not deduplicate any of these by value.
 
-The breakpoint is the single definition of the boundary: `DockShell` and `preferencesSync.ts:69`
-both key on the import, and the three suites that carry it (`DockShell.test.tsx`,
-`AppLayout.test.tsx`, `preferencesSync.test.ts`) import the constant rather than restating the
-number. **Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` at `:169–174` and the
-`160`/`340` at `:182–194` are legacy panel-width *import* ranges that coincidentally equalled the
-old breakpoint and the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
+The breakpoint is the single definition of the boundary: `DockShell`, `useResizablePanel` and
+`preferencesSync` key on the import. Component and sync suites import the constant;
+`layoutStore.test.ts` pins its value and `useResizablePanel.test.ts` states the literal widths.
+**Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` and `160`/`340` pairs there are
+legacy panel-width *import* ranges that coincidentally equalled the original 180 breakpoint and
+the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
 
 ### Two layers, two mechanisms
 
@@ -2769,7 +2769,7 @@ constant, and must stay that way — `preferencesSync` shares the same constant 
 `dock.width` into the legacy `collapsed`/`expanded` fields of the synced preferences blob, so a
 CSS-only boundary would leave it with nothing to read. *How big things are* once compact is
 chosen is **pure CSS** off `--dock-width`, a custom property `DockShell` publishes on the surface
-(`DockShell.tsx:252`) alongside the inline `width` it already sets.
+alongside the inline `width` it already sets.
 
 Container queries were considered and rejected for the first layer only (they would dissolve the
 shared constant) and are unnecessary for the second (the one-line property suffices). **Do not
@@ -2778,10 +2778,10 @@ decision.
 
 ### The rail geometry block
 
-`AppLayout.css:282–339` is the geometry section; the custom properties themselves —
+The "Compact Rail Geometry" block in `AppLayout.css` is the geometry section; the custom properties themselves —
 `--rail-gutter` / `-cell` / `-icon` / `-icon-md` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
-`-badge-font` — are declared **once**, at `:290–306`. `DirectMessages.css`, `MemberList.css`,
-`ChannelList.css` and the dock chrome only consume them. Add a new rail size by extending that
+`-badge-font` — are declared **once**, there. `DirectMessages.css`, `MemberList.css`, `ChannelList.css`,
+`ServerActionBar.css`, `ServerBoostBar.css`, `UserPanel.css` and the dock chrome only consume them. Add a new rail size by extending that
 block, never by writing a literal into a component stylesheet.
 
 - `--rail-cell: max(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px))`. The
@@ -2797,33 +2797,34 @@ block, never by writing a literal into a component stylesheet.
   property is declared, merely invalid.
 - The static `.dock-shell__surface { --dock-width: 57px }` fallback is **load-bearing**: if the
   inline style ever fails to apply, the cell resolves to 44px rather than zero.
-- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH` (`DockShell.tsx:105`,
-  value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
+- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH`
+  (value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
   constant is named for the band it **opens** because the comparison is `<`: 56 is `compact`, and
   the widest `dense` shell is **55**. Do not rename it to a `…_MAX_WIDTH` form: that asserts an
   inclusive ceiling the comparison does not implement. The band steps the two values
   that cannot scale continuously: count badges 16px/10px → the channel rail's already-proven
   14px/9px, and lucide `stroke-width: 2.25`.
 - **The dense `.lucide` stroke rule is scoped to the seven named rail containers, NOT to the
-  surface** (`AppLayout.css:313–326`). `AttributedPopover` being body-portalled is not
+  surface** (`AppLayout.css`). `AttributedPopover` being body-portalled is not
   sufficient: `FriendsList` renders `ContextMenu`, `MemberProfileCard`, `AddFriendModal` and
   `CategoryManagerPanel` **inline**, so a surface-wide `[data-rail-density='dense'] .lucide`
   thickens all four below shell 56. Do not restore the surface-wide form on the portal argument.
-- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css:97–98`) because that
-  avatar rule also applies outside the compact rail, where the property is not declared.
+- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css`, `UserPanel.css`)
+  because those avatar rules also apply outside the compact rail, where the property is not declared.
 
 **`--sp` never multiplies rail geometry** — a multiplied cell overflows the physical panel.
-`--font-scale` composes on badge *text* only, outside the geometry:
+`--font-scale` composes on badge text and avatar initials only, outside the geometry:
 `calc(var(--rail-badge-font) * var(--font-scale, 1))`.
 
 **Never scales:** focus outlines (2px), the active inset ring (2px inset box-shadow), presence
 dots (10px + 2px ring), the channel group count box (14px/9px — already at the floor in both
-bands), 1px hairline borders, the lip (8×56, `AppLayout.css:380–399`), the resize-handle hit
-area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
+bands), the other channel badges (14px), the DM draft mark (12px), 1px hairline borders, the lip
+(8×56), the resize-handle hit area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
 
 **Constant-gutter contract:** at every rail width from 44 to 72 the cell is the panel width less
 13px, so the space on each side stays 6px. A fixed-size item in a compact rail breaks it: size the
-item from the `--rail-*` properties.
+item from the `--rail-*` properties. Rails also hide their scrollbar, because a classic 8px one would
+take one gutter.
 
 **Badge text follows the text scale.** The DM and Members count badges use
 `calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare `font-size: 10px`. The
@@ -2883,7 +2884,7 @@ recorded for all 34 declaration blocks in the adaptive-dock spec §5.1. **Do not
 
 Channel emoji, friend-category emoji and member-role emoji all win over their fallback icon. For
 channels the discriminator is **CSS, not TSX**: `ChannelItem` renders both nodes unconditionally,
-so `ChannelList.css:839–846` hides `.channel-type-icon` under `:has(.channel-custom-emoji)` and
+so `ChannelList.css` hides `.channel-type-icon` under `:has(.channel-custom-emoji)` and
 lets the emoji through at `--rail-icon-sm`. The accompanying `margin: 0` is required — the base
 `.channel-custom-emoji` carries a `margin-right` that would push the mark off-centre in a centred
 cell. `:has()` is supported in Electron 43's Chromium.
@@ -2913,14 +2914,14 @@ and `null` renders the row twice or never.
 Compact deliberately resolves to `null`: the spec preserves compact behaviour exactly, so the rail
 keeps its own action row and the dock header carries only the pin. `null` rather than `undefined`
 is also what keeps `DockHeader`'s `headerContent === null && !showPinButton` early-return
-reachable (`DockShell.tsx:205–217`) — with `undefined` an interface-locked compact dock renders an
+reachable — with `undefined` an interface-locked compact dock renders an
 empty padded, bordered strip. Separately, a **non-null** `header` is what drops
 `dock-shell__header--actions-only`, the absolutely-positioned overlay that would collide.
 
 The compact header carries `padding: 6px 0` — **no side padding**. The pin's focus ring draws 4px
 outside its box, and at `SIDEBAR_MIN_WIDTH` the row's content box is 43px against a 31px cell, so
 a 6px side gutter leaves exactly 0 and the surface's `overflow: hidden` clips the ring. The gutter
-is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css:194–224`), the
+is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css`), the
 only children that ever wanted it. The `h3` carries `title="Friends"` plus `min-width: 0` and
 ellipsis so the hard truncation at the breakpoint stays recoverable (SC 3.3.2).
 
