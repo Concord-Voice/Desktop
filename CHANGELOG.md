@@ -53,6 +53,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
 - **Chat:** Text you were typing when the app signed you out no longer carries over to the next account that signs in on the same computer.
 - **Auth:** Unlocking your messages after a Google or Apple sign-in now rejects a wrong passphrase. Before, the app opened with keys that could not read anything. If that happened to you, the app asks you to sign in and unlock again at its next start.
+- **Self-hosting:** Signing up on a server with its age policy turned off no longer stops at an age check that the server always refuses.
 - **Account:** Changing your password in Settings works again. It stopped with an error before anything was sent to the server. An account with a second factor is now asked for it, and unsent message drafts stay readable afterwards.
 - **Server Settings:** Save Changes no longer stays off after your first save.
 - **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.

@@ -427,9 +427,11 @@ const Register: React.FC<RegisterProps> = ({
         throw new Error('Registration interrupted because the server changed. Please try again.');
       }
 
+      // A server with the age policy off refuses every age claim, so never gate on one.
+      const obligationLevel = agePolicyEnabled ? jurisdiction.obligationLevel : 0;
       useJurisdictionGateStore
         .getState()
-        .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+        .recordSignupObligation(obligationLevel, obligationLevel >= 1);
       usePendingRegistrationStore.getState().setPending(data, {
         apiBase: requestSelection.apiBase,
         registrationNonce,
