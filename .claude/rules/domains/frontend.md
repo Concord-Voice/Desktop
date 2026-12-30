@@ -2884,7 +2884,7 @@ recorded for all 34 declaration blocks in the adaptive-dock spec §5.1. **Do not
 
 Channel emoji, friend-category emoji and member-role emoji all win over their fallback icon. For
 channels the discriminator is **CSS, not TSX**: `ChannelItem` renders both nodes unconditionally,
-so `ChannelList.css` hides `.channel-type-icon` under `:has(.channel-custom-emoji)` and
+so the `.channel-item--compact:has(.channel-custom-emoji)` rule in `ChannelList.css` hides `.channel-type-icon` and
 lets the emoji through at `--rail-icon-sm`. The accompanying `margin: 0` is required — the base
 `.channel-custom-emoji` carries a `margin-right` that would push the mark off-centre in a centred
 cell. `:has()` is supported in Electron 43's Chromium.

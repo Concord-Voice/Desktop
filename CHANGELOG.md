@@ -32,11 +32,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Side panels collapse to icons at a narrower width, with icons that fit the space.
+Side panels collapse to icons at a narrower width, with icons that fit the space. Long text chat names under your voice channel now stay inside their box.
 
 ### Fixed
 
 - **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
+- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 
 ## [0.6.4] - 2026-12-30
 
