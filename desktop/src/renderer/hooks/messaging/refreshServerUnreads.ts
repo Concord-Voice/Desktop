@@ -5,6 +5,31 @@ import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { hasUnmutedChannel } from '../../stores/ui/notificationPrefsStore';
 
+type UnreadSnapshot = ReturnType<typeof useUnreadStore.getState>;
+
+/** Overlay on a response's counts what changed locally between `start` and `now`. */
+function keepNewerLocalCounts(
+  counts: Map<string, number>,
+  serverId: string,
+  start: UnreadSnapshot,
+  now: UnreadSnapshot
+): void {
+  // A channel read, or a message received, since the request began is newer
+  // than this response: the local value wins, and no local row means "read".
+  for (const [channelId, revision] of now.channelUnreadRevisions) {
+    if (start.channelUnreadRevisions.get(channelId) === revision) continue;
+    const local = now.allUnreadCounts.get(channelId);
+    if (local?.serverId === serverId) counts.set(channelId, local.count);
+    else counts.delete(channelId);
+  }
+  // A row the bulk seed delivered while this request was in flight can be newer
+  // too. Only rows known before the request began are dropped by omission.
+  for (const [channelId, local] of now.allUnreadCounts) {
+    if (local.serverId !== serverId || counts.has(channelId)) continue;
+    if (local !== start.allUnreadCounts.get(channelId)) counts.set(channelId, local.count);
+  }
+}
+
 /**
  * Fetch the active server's per-channel unread counts and reconcile its dot.
  *
@@ -42,20 +67,7 @@ export async function refreshServerUnreads(
   }
 
   const store = useUnreadStore.getState();
-  // A channel read, or a message received, since the request began is newer
-  // than this response: the local value wins, and no local row means "read".
-  for (const [channelId, revision] of store.channelUnreadRevisions) {
-    if (start.channelUnreadRevisions.get(channelId) === revision) continue;
-    const local = store.allUnreadCounts.get(channelId);
-    if (local?.serverId === serverId) counts.set(channelId, local.count);
-    else counts.delete(channelId);
-  }
-  // A row the bulk seed delivered while this request was in flight can be newer
-  // too. Only rows known before the request began are dropped by omission.
-  for (const [channelId, local] of store.allUnreadCounts) {
-    if (local.serverId !== serverId || counts.has(channelId)) continue;
-    if (local !== start.allUnreadCounts.get(channelId)) counts.set(channelId, local.count);
-  }
+  keepNewerLocalCounts(counts, serverId, start, store);
   // The user is viewing the active channel, so it is not unread.
   const activeChannelId = useChannelStore.getState().activeChannelId;
   if (activeChannelId) counts.delete(activeChannelId);
