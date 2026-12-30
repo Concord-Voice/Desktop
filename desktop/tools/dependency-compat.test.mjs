@@ -33,7 +33,7 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
   for (const [location, entry] of Object.entries(lock.packages)) {
     if (!location.includes('node_modules/')) continue;
     const identity = entry.name || location.split('node_modules/').at(-1);
-    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.10'), location);
+    if (identity === 'minimatch') assert.ok(semver.gte(entry.version, '11.0.25'), location);
     if (identity === 'glob') assert.ok(semver.gte(entry.version, '14.0.6'), location);
     const adapter =
       identity === '@concordvoice/glob-compat' || identity === '@concordvoice/minimatch-compat';
@@ -60,10 +60,10 @@ test('each locked consumer resolves its required API and no vulnerable matcher r
       if (legacy) legacyEdges++;
       else {
         modernEdges++;
-        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.6' : '11.0.10'));
+        assert.ok(semver.gte(actual.version, dep === 'glob' ? '14.0.6' : '11.0.25'));
       }
     }
-    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.10'), location);
+    if (actual.name === 'minimatch') assert.ok(semver.gte(actual.version, '11.0.25'), location);
     if (actual.name === 'glob') assert.ok(semver.gte(actual.version, '14.0.6'), location);
     if (
       actual.name === '@concordvoice/glob-compat' ||
@@ -103,12 +103,12 @@ test('native rebuild and packaging consumers resolve tar 8 and preserve archive 
     assert.ok(semver.satisfies(nodeGyp.version, '^13.2.0'), `${name} must support tar 8 input`);
     const nodeGypRequire = createRequire(consumerRequire.resolve('node-gyp/package.json'));
     const tarPackage = nodeGypRequire('tar/package.json');
-    assert.ok(semver.satisfies(tarPackage.version, '^8.1.3'), `${name} must not retain tar 7`);
+    assert.ok(semver.satisfies(tarPackage.version, '^8.2.2'), `${name} must not retain tar 7`);
     tarConsumers.push(nodeGypRequire('tar'));
   }
 
   const builderTar = builderRequire('tar');
-  assert.ok(semver.satisfies(builderRequire('tar/package.json').version, '^8.1.3'));
+  assert.ok(semver.satisfies(builderRequire('tar/package.json').version, '^8.2.2'));
 
   await fixture(async (dir) => {
     const source = path.join(dir, 'source');
