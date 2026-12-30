@@ -6519,8 +6519,8 @@ class VoiceService {
     if (typeof start !== 'function') {
       // CAPABILITY, NOT DEMAND (#2967). A shell below contract 28's additive channel
       // has no `start`, so it loses app audio and keeps its video — never a fall back
-      // to the system mix (C9). `SPA_MIN_CONTRACT` stays 19 precisely so this path
-      // exists rather than the whole remote SPA refusing to load.
+      // to the system mix (C9). This path exists so that a missing channel does not stop
+      // the whole remote SPA from loading.
       //
       // `ownsScreenAudioOutcome: false` and that is deliberate: nothing below this line
       // ran, so no inherited host was superseded and no state was written. The caller's
@@ -7981,8 +7981,8 @@ class VoiceService {
     // `handleStop` "deliberately does NOT exit". Without this line a share the user ended
     // keeps a live tap until the app quits or the next share supersedes it.
     //
-    // FEATURE-DETECTED, not demanded (#2967). `SPA_MIN_CONTRACT` stays 19, so a renderer
-    // can meet a shell without this channel; there it degrades to the pre-PR-3 behaviour
+    // FEATURE-DETECTED, not demanded (#2967). A renderer
+    // that meets a shell without this channel degrades to the pre-PR-3 behaviour
     // — the quit hooks — rather than refusing to load.
     //
     // FIRE AND FORGET, and the `catch` is required rather than tidy: this runs on teardown

@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 51 and still demands only 19', () => {
+  it('ships contract 51 and demands it', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -52,8 +52,9 @@ describe('IPC contract numbers', () => {
     // `connection:list`, `connection:open`, `connection:checkReachability`,
     // `connection:setLabel`, `connection:clearSignIn`, and `connection:forget`;
     // all feature-detected in `useConnectionsCatalog`.
-    // v51 adds the `credential:*` channels of the split login credential.
+    // v51 adds the `credential:*` channels of the split login credential. The renderer does
+    // not sign in with a password without them, so the demand moved from 19 to 51.
     expect(IPC_CONTRACT_VERSION).toBe(51);
-    expect(SPA_MIN_CONTRACT).toBe(19);
+    expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

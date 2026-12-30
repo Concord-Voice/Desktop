@@ -32,7 +32,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Server Settings keeps all Mach perks under Server Boost, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
+## [0.7.0] - 2026-12-30
+
+Your password no longer leaves your device when you sign in. Update every device, because older versions cannot sign in to your account after that. Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Server Settings keeps all Mach perks under Server Boost, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
 
 ### Added
 

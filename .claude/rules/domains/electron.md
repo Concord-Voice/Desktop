@@ -1565,7 +1565,7 @@ It does not raise `SPA_MIN_CONTRACT`: the renderer feature-detects
 ### Call pop-out window (ADR-0053)
 
 The call pop-out is a display-only child window of the connection's own renderer. It does not
-raise `SPA_MIN_CONTRACT`, which stays 19 while `IPC_CONTRACT_VERSION` is 44: the renderer
+raise `SPA_MIN_CONTRACT` (19 at the time, with `IPC_CONTRACT_VERSION` 44): the renderer
 feature-detects `typeof globalThis.electron?.pip?.setAlwaysOnTop === 'function'`, and an older
 shell denies the `window.open` anyway. Capability, not demand. Decision record:
 `docs/adr/0053-call-popout-child-window.md`. Spec:

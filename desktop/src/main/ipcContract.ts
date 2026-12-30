@@ -543,14 +543,16 @@ export interface ConnectionGenerationPush {
  *
  * NOT the same question as `IPC_CONTRACT_VERSION`, and the two must never be
  * synced. That constant is a CAPABILITY — "this shell implements 25". This one
- * is a DEMAND — "the deployed SPA needs at least 19". `deploy-spa.sh` publishes
+ * is a DEMAND — "the deployed SPA needs at least 51". `deploy-spa.sh` publishes
  * THIS value as `SPA_IPC_CONTRACT`, the control plane serves it as
  * `spaIpcContract`, and `spaLoader.ts` drops any shell below it to its bundled
  * renderer. So every point this number sits above the oldest installed shell is
  * a client taken off the remote SPA.
  *
- * WHY IT LAGS BY SIX VERSIONS. Every surface added since v19 is feature-detected
- * or optional-chained on the renderer side — `electron?.forgetDeepLinks?.()`,
+ * WHY IT IS 51. The split login credential needs the `credential:*` channels: without
+ * them the renderer cannot check the identity of a server and does not sign in with a
+ * password. Before that it stayed at 19, because every other surface added since v19 is
+ * feature-detected or optional-chained on the renderer side — `electron?.forgetDeepLinks?.()`,
  * `if (typeof subscribe !== 'function') return`, `if (!getContentProtection)
  * return`. A shell that lacks the channel loses the feature and nothing else.
  * That is what makes the gap free: the headroom is earned by renderer code that
@@ -569,7 +571,7 @@ export interface ConnectionGenerationPush {
  * onto bundled renderers on 2026-08-28 (#2967 bumped the capability 23 -> 25,
  * the deploy published 25 as the demand, and every client fell back).
  */
-export const SPA_MIN_CONTRACT = 19;
+export const SPA_MIN_CONTRACT = 51;
 
 /**
  * Opaque main-process identity for one stored credential lifecycle.
