@@ -119,6 +119,27 @@ it('shows a problem that came after the change', async () => {
   ).toBeInTheDocument();
 }, 30_000);
 
+it('says that nothing changed when the user left the page before the code was asked for', async () => {
+  changePassword.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  render(<KeyedSettings />);
+
+  await submitForm();
+  act(() => useSettingsNavStore.getState().requestFocus('about', 'none'));
+  await finishWith({
+    success: false,
+    error: 'mfa_required',
+    refused: { status: 403, body: { error: 'mfa_required', methods: ['totp'] } },
+  });
+
+  expect(await screen.findByText(/Your password was not changed/, {}, SLOW)).toBeInTheDocument();
+  expect(screen.queryByText("Confirm it's you")).not.toBeInTheDocument();
+}, 30_000);
+
 it('shows nothing to an account that signed in meanwhile', async () => {
   changePassword.mockImplementationOnce(commit);
   render(<KeyedSettings />);

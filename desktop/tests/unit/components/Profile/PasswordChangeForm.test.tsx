@@ -164,18 +164,21 @@ describe('PasswordChangeForm', () => {
   });
 
   it('goes back to the form when the dialog is cancelled', async () => {
-    changePassword.mockResolvedValueOnce(MFA_REQUIRED);
+    changePassword.mockImplementationOnce(async () => {
+      // A browser takes the focus off a button that gets disabled; jsdom leaves it there.
+      (document.activeElement as HTMLElement).blur();
+      return MFA_REQUIRED;
+    });
     render(<PasswordChangeForm />);
 
     await submitForm();
     const dialog = await screen.findByRole('dialog');
-    // A browser takes the focus off a disabled button; jsdom leaves it there.
-    (document.activeElement as HTMLElement).blur();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     expect(screen.queryByText(DIALOG)).not.toBeInTheDocument();
     expect(changePassword).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('New Password')).toHaveValue(NEW);
+    await waitFor(() => expect(screen.getByLabelText('Current Password')).toHaveFocus());
   });
 
   it('does not send the change again after another sign-in', async () => {

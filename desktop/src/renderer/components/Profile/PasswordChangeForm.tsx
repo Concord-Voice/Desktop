@@ -24,6 +24,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import type { PasswordFormErrors } from './profileConstants';
 
 const FAILED_TEXT = 'Failed to change password';
+const LEFT_TEXT = 'Your password was not changed. Enter it again to verify it is you.';
 
 const describeFailure = describeFailureWith(FAILED_TEXT);
 
@@ -51,11 +52,18 @@ const PasswordChangeForm: React.FC = () => {
   );
   const failure = outcome?.success === false ? outcome.error || FAILED_TEXT : undefined;
 
+  // The status region is in the page before its text, or a screen reader stays silent.
+  const [showSuccess, setShowSuccess] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setShowSuccess(outcome?.success === true));
+    return () => cancelAnimationFrame(frame);
+  }, [outcome]);
+
   useEffect(() => {
     const form = formRef.current;
     return () => {
       // StrictMode replays this on mount with the form still in the document.
-      if (!form?.isConnected) useUserStore.setState({ passwordChangeOutcome: null });
+      if (!form?.isConnected) useUserStore.getState().setPasswordChangeOutcome(null);
     };
   }, []);
 
@@ -72,7 +80,7 @@ const PasswordChangeForm: React.FC = () => {
       setConfirmPassword('');
     }
     if (useUserStore.getState().user?.id !== userId) return;
-    useUserStore.setState({ passwordChangeOutcome: { userId, result } });
+    useUserStore.getState().setPasswordChangeOutcome({ userId, result });
     if (!formRef.current && useSettingsOverlayStore.getState().open === 'app') {
       useSettingsNavStore.getState().requestFocus('security', 'section-password');
     }
@@ -120,7 +128,7 @@ const PasswordChangeForm: React.FC = () => {
 
     setIsPasswordSubmitting(true);
     setPasswordErrors({});
-    useUserStore.setState({ passwordChangeOutcome: null });
+    useUserStore.getState().setPasswordChangeOutcome(null);
 
     const context = captureApiRequestContext();
     const userId = useUserStore.getState().user?.id;
@@ -134,6 +142,8 @@ const PasswordChangeForm: React.FC = () => {
       );
     if (refusal?.kind === 'mfaRequired' && !apiRequestContextIsCurrent(context)) {
       settle({ success: false, error: FIRST_SEND_SESSION_CHANGED }, userId);
+    } else if (refusal?.kind === 'mfaRequired' && !formRef.current) {
+      settle({ success: false, error: LEFT_TEXT }, userId);
     } else if (refusal?.kind === 'mfaRequired') {
       setMfaRequest({ refusal, context, userId, current: currentPassword, next: newPassword });
     } else {
@@ -226,7 +236,7 @@ const PasswordChangeForm: React.FC = () => {
 
         {/* Password Success */}
         <div role="status">
-          {outcome?.success && (
+          {showSuccess && (
             <div className="form-success-banner">
               <span>Password changed successfully!</span>
             </div>

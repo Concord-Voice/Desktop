@@ -102,6 +102,7 @@ interface UserState {
 
   fetchUser: (guard?: HydrationLifecycleGuard) => Promise<void>;
   setUser: (user: UserProfile) => void;
+  setPasswordChangeOutcome: (outcome: UserState['passwordChangeOutcome']) => void;
   clearUser: () => void;
   logout: () => Promise<void>;
   updateProfile: (updates: UpdateProfileData) => Promise<void>;
@@ -1071,10 +1072,12 @@ export const useUserStore = wrapStore(
           set({ user, isLoading: false, error: null });
         },
 
+        setPasswordChangeOutcome: (passwordChangeOutcome) => set({ passwordChangeOutcome }),
+
         clearUser: () => {
           cancelActiveUserFetch();
           cancelActivePasswordChange();
-          set({ user: null, isLoading: false, error: null });
+          set({ user: null, isLoading: false, error: null, passwordChangeOutcome: null });
         },
 
         logout: async () => {
@@ -1383,7 +1386,7 @@ export const useUserStore = wrapStore(
 
             // Drafts that this launch has not loaded yet need the old key.
             await rehydrateEncryptedDrafts({ isCurrent });
-            assertPasswordChangeCurrent(isCurrent);
+            if (!isCurrent()) return failClosedToReauth(isCurrent, nuclearReset);
 
             // Re-initialize E2EE with the new password. The password POST above already
             // committed, so a teardown during the derivation (E2EEInitTeardownError, #2337)

@@ -76,7 +76,7 @@ vi.mock('@/renderer/stores/auth/authStore', () => ({
 vi.mock('@/renderer/stores/auth/userStore', () => ({
   useUserStore: Object.assign(
     vi.fn((s) => s({ logout: vi.fn() })),
-    { setState: vi.fn() }
+    { getState: vi.fn(() => ({ setPasswordChangeOutcome: vi.fn() })) }
   ),
 }));
 // One state object for every render. A fresh `vi.fn()` per render gave the
