@@ -32,7 +32,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
+## [0.6.4] - 2026-12-30
+
+This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
 
 ### Added
 
@@ -41,8 +43,8 @@ Server admins and moderators can find members, manage roles and open profiles fr
 - **Auth:** Added client-side jurisdiction obligation estimation (`Intl` timezone + BCP-47 locale heuristics, zero raw-location persistence or network transmission), negative-certification UI for VPN/ambiguous/unknown jurisdictions, and fail-closed Level 0/1/2 registration and onboarding gates with a lazy-loaded Level 1 age-verification step (#585).
 - **Connections:** Added a shared Connections manager for **Settings › Connections** and pre-login self-hosted setup with locally saved profiles (`profile-meta.json`, mode `0o600`), bounded once-per-service credential-free reachability checks with backoff and jitter, honest 7-state status pills separated from persistence badges, **Join Concord Voice** preserving self-hosted sessions, **Clear sign-in** vs native-confirmed **Forget** (revoking approvals), and IPC contract v50 (`SPA_MIN_CONTRACT` stays `19`) ([#88](https://github.com/Concord-Voice/Desktop/issues/88)).
 - **Auth:** Added the SSO age-assurance provider abstraction, main-process band evaluator and raw-token discard pipeline, single-use `sso:consumePendingAgeAssurance` IPC handoff (contract v48; `SPA_MIN_CONTRACT` unchanged at 19), and post-E2EE-unlock submission with clean fallback to DOB attestation. (#50)
-- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v49 (`SPA_MIN_CONTRACT` stays `19`) ([#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
-- **Chat** — View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
+- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v49 (`SPA_MIN_CONTRACT` stays `19`) ([Self-Hosted#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
+- **Chat:** View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
 - **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
 - **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
 
@@ -62,9 +64,10 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Security
 
+- **Build tools:** Updated the archive and file-matching tools used to build Desktop to address new vulnerabilities in tar and minimatch.
 - **Electron:** Updated Electron to 45.8.2, which includes the security fixes in Chromium 156.0.8078.159.
 - **Step-up Verification:** Added `dm.expiration`, `dm.group_delete`, `messages.edit`, and `dm.message_edit` to the step-up purpose catalog (both `STEP_UP_PURPOSES` and `PASSWORD_STEP_UP_PURPOSES`, matching the control-plane mirror), extended `DangerousActionStepUpDialog` with optional own-rule password-token minting, and wired step-up confirmation flows for DM expiration transitions, permanent group DM deletion, and post-grace message edits.
-- **Self-hosting:** Bound cold session restore to its validated, approved service origin across main, preload, and renderer before E2EE restore and hydration, failing closed on missing, invalid, unapproved, or mismatched origins, holding authenticated content effects until E2EE unlock completes, and fencing superseded restores against concurrent sign-in, logout, or server switches ([#17](https://github.com/Concord-Voice/Security/issues/17)).
+- **Self-hosting:** Bound cold session restore to its validated, approved service origin across main, preload, and renderer before E2EE restore and hydration, failing closed on missing, invalid, unapproved, or mismatched origins, holding authenticated content effects until E2EE unlock completes, and fencing superseded restores against concurrent sign-in, logout, or server switches.
 - **Main & IPC:** Switched session permissions to an explicit allowlist, restricted HID access to active FIDO2 WebAuthn ceremonies, enforced loopback-only cleartext HTTP and provisional probe address pinning, required OAuth `state` and request caps on SSO loopback listeners, gated billing external opens on recent user input and rate limits, capped SPA loader response bodies, strengthened deep-link and token-refresh sender checks, and added a packaged `app.asar` CSP loopback check.
 - **Updater:** Sanitized and bounded update log lines and daily log files, throttled download-progress log writes, mapped updater UI and IPC errors to fixed first-party copy, added a pre-install `sha512` check on macOS, and restricted post-update backup and log cleanup to realpath-contained app-owned paths.
 - **Renderer:** Coalesced and server-gated WebSocket role refetches, bounded log sanitization and voice ack errors, validated pending registration IDs and friend codes, enforced `apiPath` on dynamic DM, friend, pin, channel, invite, and registration routes, fenced async DM and friend store writers across account switches, cleared recent emoji history on logout reset, validated DM voice invite caller avatar URLs, and removed an unused legacy recovery component.
@@ -203,7 +206,6 @@ Supersonic personal file uploads now support up to 1 GiB, boosted servers automa
 - **Voice:** Kept the audio/video sync check working in two-person calls on media servers running mediasoup 3.34, which report their bandwidth probe stream like a second participant.
 - **Airspace:** A search page that returns no servers but still has more results now keeps the **Load more** button instead of showing "No listed servers match your filters". A failed search no longer leaves a **Load more** that would continue the previous search.
 - **Airspace:** The Airspace button, the **Explore Airspace** choice and the Airspace tab in Server Settings now appear only on servers that report `airspaceSupported`. Servers without the directory no longer offer a page that cannot load.
->>>>>>> origin/main
 
 ## [0.5.1] - 2026-12-21
 
