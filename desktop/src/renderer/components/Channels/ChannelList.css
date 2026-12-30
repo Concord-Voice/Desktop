@@ -120,14 +120,10 @@
   letter-spacing: 0;
 }
 
-.channel-group-header__avatar.voice-disconnect-avatar--disconnected {
-  outline: 1.5px dashed var(--text-warning-strong);
-  outline-offset: 0;
-  z-index: 1;
-}
-
-.channel-group-header__avatar .voice-disconnect-avatar__overlay {
-  color: var(--text-warning-strong);
+/* No overlap after a disconnected avatar, so the next one never cuts off its icon. */
+.channel-group-header__avatar.voice-disconnect-avatar--disconnected
+  + .channel-group-header__avatar {
+  margin-left: 0;
 }
 
 .channel-group-header__avatar-overflow {
@@ -767,18 +763,6 @@
 
 .voice-channel-participant__icon--muted {
   color: var(--danger);
-}
-
-.voice-channel-participant__icon--disconnected {
-  color: var(--text-warning-strong);
-}
-
-.voice-channel-participant-name--disconnected {
-  display: inline-flex;
-  align-items: center;
-  overflow: visible;
-  min-width: 0;
-  max-width: 100%;
 }
 
 /* ── Drag-and-drop ── */

@@ -49,7 +49,7 @@ import Modal from '../ui/Modal';
 import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { AttributedPopover } from '../Layout/AttributedPopover';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from '../Voice/VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import {
   resolveDMCallParticipants,
@@ -193,7 +193,6 @@ interface ConversationItemViewProps {
   callLabel: string | null;
   callParticipantCount: number;
   disconnectedCount: number;
-  allDisconnected: boolean;
   selected: boolean;
   onSelect: () => void;
   onContextMenu: (event: React.MouseEvent) => void;
@@ -402,20 +401,15 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
 };
 
 const ConversationCallBadge: React.FC<
-  Pick<ConversationItemViewProps, 'conv' | 'callParticipantCount' | 'callLabel' | 'allDisconnected'>
-> = ({ conv, callParticipantCount, callLabel, allDisconnected }) => {
+  Pick<ConversationItemViewProps, 'conv' | 'callParticipantCount' | 'callLabel'>
+> = ({ conv, callParticipantCount, callLabel }) => {
   const badgeClasses = [
     'conversation-in-call-badge',
     conv.isGroup && callParticipantCount > 0 ? 'group' : '',
-    allDisconnected ? 'conversation-in-call-badge--disconnected' : '',
   ]
     .filter(Boolean)
     .join(' ');
-  const icon = allDisconnected ? (
-    <WifiOff size={12} aria-hidden="true" />
-  ) : (
-    <Volume2 size={12} aria-hidden="true" />
-  );
+  const icon = <Volume2 size={12} aria-hidden="true" />;
 
   if (conv.isGroup && callParticipantCount > 0) {
     return (
@@ -462,7 +456,7 @@ const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> 
         <button
           key={p.userId}
           type="button"
-          className={`conversation-call-participant${p.isDisconnected ? ' conversation-call-participant--disconnected' : ''}`}
+          className="conversation-call-participant"
           title={tooltip}
           onClick={(event) => onParticipantClick(event, p)}
         >
@@ -475,11 +469,10 @@ const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> 
               disconnected={p.isDisconnected}
             />
           </span>
-          <VoiceDisconnectNameChip
+          <VoiceDisconnectName
             displayName={p.displayName}
             disconnected={p.isDisconnected}
             isLocal={p.userId === currentUserId}
-            compact
             className="conversation-call-participant__name"
           />
         </button>
@@ -504,7 +497,6 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
   boundedUnread,
   callLabel,
   callParticipantCount,
-  allDisconnected,
   selected,
   preview,
   lastTime,
@@ -567,7 +559,6 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
               conv={conv}
               callParticipantCount={callParticipantCount}
               callLabel={callLabel}
-              allDisconnected={allDisconnected}
             />
             {hasDraft && (
               <span className="conversation-draft-indicator" title="Draft message">
@@ -604,7 +595,6 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   const callParticipants = conv.isPersonal ? [] : resolveDMCallParticipants(conv, activeCall);
   const callParticipantCount = callParticipants.length;
   const disconnectedCount = callParticipants.filter((p) => p.isDisconnected).length;
-  const allDisconnected = callParticipantCount > 0 && disconnectedCount === callParticipantCount;
 
   const name = getConversationName(conv, currentUserId);
   const other = conv.isGroup
@@ -652,7 +642,6 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
     callLabel,
     callParticipantCount,
     disconnectedCount,
-    allDisconnected,
     selected,
     onSelect,
     onContextMenu,

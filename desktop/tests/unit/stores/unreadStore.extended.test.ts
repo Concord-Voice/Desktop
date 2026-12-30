@@ -48,11 +48,15 @@ describe('unreadStore — extended coverage', () => {
       expect(useUnreadStore.getState().mentionCounts.has('channel-1')).toBe(false);
     });
 
-    it('returns same state when clearing channel with no unreads or mentions', () => {
+    it('records the read but keeps every count when the channel has no unreads or mentions', () => {
       const stateBefore = useUnreadStore.getState();
       useUnreadStore.getState().clearUnread('nonexistent');
       const stateAfter = useUnreadStore.getState();
-      expect(stateAfter).toBe(stateBefore);
+      expect(stateAfter.unreadCounts).toBe(stateBefore.unreadCounts);
+      expect(stateAfter.allUnreadCounts).toBe(stateBefore.allUnreadCounts);
+      expect(stateAfter.mentionCounts).toBe(stateBefore.mentionCounts);
+      // A response already in flight may still carry this channel (#13).
+      expect(stateAfter.channelUnreadDirty.has('nonexistent')).toBe(true);
     });
   });
 

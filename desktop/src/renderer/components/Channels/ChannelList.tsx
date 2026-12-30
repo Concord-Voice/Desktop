@@ -1401,7 +1401,8 @@ const ChannelList: React.FC<ChannelListProps> = ({
           key={channel.id}
           channel={channel}
           isActive={isActive}
-          unread={unread}
+          // Outside the voice channel its text chat has no row, so its count goes here.
+          unread={showLinkedText ? unread : unread + linkedTextUnread}
           compact={compact}
           isMuted={channelMuted}
           isGrouped={isGrouped}

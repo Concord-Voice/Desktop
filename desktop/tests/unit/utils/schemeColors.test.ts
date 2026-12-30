@@ -349,6 +349,21 @@ describe('schemeColors', () => {
       expect(typeof result.customStyles).toBe('object');
     });
 
+    it.each([
+      ['dark', '#f59e0b'],
+      ['light', '#92400e'],
+    ])('carries the %s warning colour in a custom scope', (themeMode, expected) => {
+      const { customStyles } = resolveUserThemeScope(
+        JSON.stringify({
+          scheme: 'custom',
+          themeMode,
+          accentPrimary: '#aabbcc',
+          accentSecondary: '#112233',
+        })
+      );
+      expect(customStyles).toHaveProperty('--text-warning-strong', expected);
+    });
+
     it('returns fallback for custom scheme without accent colors', () => {
       const result = resolveUserThemeScope(JSON.stringify({ scheme: 'custom' }));
       expect(result.scheme).toBe('concord');
