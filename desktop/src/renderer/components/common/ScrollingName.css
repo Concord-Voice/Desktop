@@ -33,11 +33,9 @@
   overflow: visible;
 }
 
+/* The control around the name pauses it, so its icon and padding count too. */
 :root:not([data-reduce-animations='true'])
-  .scrolling-name--overflowing:hover
-  .scrolling-name__track,
-:root:not([data-reduce-animations='true'])
-  :focus-visible
+  :is(:hover, :focus-visible)
   > .scrolling-name--overflowing
   .scrolling-name__track {
   animation-play-state: paused;

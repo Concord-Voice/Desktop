@@ -88,7 +88,10 @@ test(
     await mount(page, LONG);
     await expect(page.locator(`${box}__copy`)).toBeVisible();
     await expect.poll(() => shift(page), { timeout: 10_000 }).toBeLessThan(-5);
-    await page.locator(box).first().hover();
+    // The icon, not the name: the whole row pauses it.
+    await page
+      .locator('#sidebar-host .channel-item--voice-text')
+      .hover({ position: { x: 4, y: 4 } });
     const paused = await shift(page);
     await page.waitForTimeout(300);
     expect(await shift(page)).toBe(paused);
