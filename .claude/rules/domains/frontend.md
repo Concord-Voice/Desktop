@@ -3889,8 +3889,9 @@ is visible; never swallow one into a `console.error`.
 
 ## Continuation-token adoption
 
-`POST /users/me/password` and `PUT /users/me/keys` advance the credential epoch, so the
-credentials that authorized the request are dead as it commits. Both may return a
+`POST /users/me/password`, `PUT /users/me/keys` and `POST /users/me/email/confirm` advance
+the credential epoch, so the credentials that authorized the request are dead as it
+commits. Each may return a
 best-effort continuation pair — `access_token`, `refresh_token`, `session_id` — minted under
 the new epoch; adopting it is the only thing that keeps the session alive. The fields are
 optional by contract and their absence is a **security outcome**, never a transport error.
@@ -3898,14 +3899,20 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
 `persistE2EESessionKeys` after `storeRefreshToken`) are in
 [`.claude/rules/domains/electron.md`](electron.md) § Token Storage.
 
-- **Absent fields route to `failClosedToReauth` with `success: false` — never a retry, never
-  a silent 401.** ChangePassword sends `pair === null` *and* a declined adoption CAS through
-  `failClosedToReauth` (`stores/auth/userStore.ts:233-244`), which returns `{ success: false }`
-  (`:243`). Returning `success: true` would flash a green "Password changed successfully!"
+- **Absent ChangePassword fields route to `failClosedToReauth` with `success: false` — never a
+  retry, never a silent 401.** ChangePassword sends `pair === null` and a failed publish through
+  `failClosedToReauth` (`stores/auth/userStore.ts`), which returns `{ success: false }`. A
+  declined adoption CAS returns the re-auth result directly instead (see below). Returning `success: true` would flash a green "Password changed successfully!"
   immediately before an involuntary bounce to Login. Do NOT retry the request: `PUT
   /users/me/keys` is rate-limited 3/min/user and `POST /users/me/password` 5/min/user
   (`internal/api/router.go`), so a retry burns a third of the key-replacement budget per
   attempt.
+- **The email change path uses `keepSessionAfterEmailChange`
+  (`utils/auth/adoptContinuation.ts`).** A null pair or a failed publish calls `nuclearReset()`
+  and then stages `loginNotice`, only while `authGeneration` is still the one this flow owns. A
+  superseded adoption tears nothing down. `AuthFlow` moves the `mfa-setup` step to
+  `hosted-login`, so the notice shows during sign-up too. This path and ChangePassword share
+  `adoptContinuationPair`.
 - **The Login / ReplaceMyKeys path uses component-local `setErrors`, NOT
   `authStore.loginNotice`.** `loginNotice` is consumed by a `useState` initializer
   (`components/Auth/Login.tsx:387-390`) plus a **mount-only** effect (`:396-400`), and Login
@@ -3917,12 +3924,11 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
   owns a focus trap, so leaving it open strands the user away from the sign-in form they now
   have to use. Do NOT *also* stage `loginNotice`; a later fresh mount would replay it stale.
 - **A store action that changes `accessToken` or `sessionId` can synchronously CANCEL an
-  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts:179-201`) installs
+  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts`) installs
   an `authStore` subscription that cancels the active change whenever the watched session id
   differs (or, before a session id exists, the access token), and Zustand notifies subscribers
   **synchronously inside `set`**. Continuation adoption legitimately changes both, so it
-  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write
-  (`:341-343`) — otherwise the watcher observes the successor session and cancels the very
+  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write — otherwise the watcher observes the successor session and cancels the very
   operation that just re-secured itself. Any new credential-mutating path reachable from
   inside a password-change lifecycle MUST re-point the watch first, or it will do the same.
 
