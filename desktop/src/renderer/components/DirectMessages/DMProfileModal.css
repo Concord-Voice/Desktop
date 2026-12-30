@@ -81,9 +81,13 @@
   flex: 1;
 }
 
+/* Sits between the banner and the body, not inside the body: the body scrolls,
+   and a scroll container clips anything pulled above its top edge. */
 .dm-profile-modal-header {
   margin-top: -40px;
+  padding: 0 24px;
   display: flex;
+  flex-shrink: 0;
 }
 
 .dm-profile-modal-avatar {
