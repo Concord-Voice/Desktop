@@ -110,9 +110,11 @@ import {
   primaries,
   recordFor,
   setForeground,
+  updateServiceDescriptor,
   type ConnectionRecord,
   type ServiceRecord,
 } from './connectionRegistry';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { assertDefaultSessionIsSaas } from './connectionSession';
 import { writeConnectionsFile, type ConnectionsFileEntry } from './connectionsFile';
 import { trackMainFrameNavigation } from './ipc/connectionSender';
@@ -419,6 +421,21 @@ export function persistAddedConnections(added: readonly ConnectionsFileEntry[]):
   return writeConnectionsFile(state.root, state.entries);
 }
 
+/** Remove one service from `connections.json` (no-op if not present or not yet seeded). */
+export function removePersistedConnection(serviceId: ServiceId): Promise<void> {
+  const state = persisted;
+  if (!state) return Promise.resolve();
+  const next = state.entries.filter((e) => e.serviceId !== serviceId);
+  if (next.length === state.entries.length) return Promise.resolve();
+  state.entries = next;
+  return writeConnectionsFile(state.root, state.entries);
+}
+
+/** Read-only snapshot of persisted `connections.json` entries (empty if not yet seeded). */
+export function getPersistedConnectionsSnapshot(): readonly ConnectionsFileEntry[] {
+  return persisted ? persisted.entries : [];
+}
+
 /** A valid OS deep link arrived before this window's restore chose a view (#86 C8). */
 let saasForegroundRequested = false;
 /** This window's restore has chosen its first view; reset with every new window. */
@@ -481,10 +498,57 @@ function entryToForeground(entries: readonly ConnectionsFileEntry[]): Connection
  * snapshot would drop them here and then overwrite `connections.json` without them.
  * With no shell window (a quit during the saas load) nothing is opened.
  */
+export type PersistedConnectionGate = (
+  origin: string
+) => Promise<
+  | { readonly status: 'ok'; readonly descriptor?: ServiceDescriptorSnapshot }
+  | { readonly status: 'refused'; readonly reason: string }
+>;
+
+async function restoreSinglePersistedEntry(
+  win: Electron.BaseWindow,
+  entry: ConnectionsFileEntry,
+  url: string,
+  register: (origin: string) => ServiceRecord | null,
+  verifyBeforeRestore: PersistedConnectionGate | undefined,
+  beforeAttach: Promise<void> | undefined,
+  signalAttached: () => void
+): Promise<void> {
+  try {
+    let descriptor: ServiceDescriptorSnapshot | undefined;
+    if (verifyBeforeRestore) {
+      const gate = await verifyBeforeRestore(entry.origin);
+      if (shellWindow() !== win) return;
+      if (gate.status !== 'ok') {
+        console.warn(`[shellWindow] connection not restored (${gate.reason})`);
+        return;
+      }
+      descriptor = gate.descriptor;
+    }
+    const service = register(entry.origin);
+    if (service?.serviceId !== entry.serviceId) return;
+    if (descriptor) updateServiceDescriptor(service.serviceId, descriptor);
+    const result = await openPreparedConnectionView(
+      service.serviceId,
+      url,
+      loadUrl,
+      beforeAttach,
+      signalAttached
+    );
+    if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
+  } catch {
+    // Fixed text: a refusal names no origin. The caller does not await this restore.
+    console.warn('[shellWindow] connection not restored (view could not be opened)');
+  } finally {
+    signalAttached();
+  }
+}
+
 export async function restorePersistedConnections(
   userDataRoot: string,
   startupEntries: readonly ConnectionsFileEntry[],
-  register: (origin: string) => ServiceRecord | null
+  register: (origin: string) => ServiceRecord | null,
+  verifyBeforeRestore?: PersistedConnectionGate
 ): Promise<void> {
   const win = shellWindow();
   if (win === null) return;
@@ -501,8 +565,6 @@ export async function restorePersistedConnections(
     ) {
       continue;
     }
-    const service = register(entry.origin);
-    if (service?.serviceId !== entry.serviceId) continue;
     const beforeAttach = lastAttached;
     let signalAttached!: () => void;
     const attached = new Promise<void>((resolve) => {
@@ -510,15 +572,15 @@ export async function restorePersistedConnections(
     });
     lastAttached = beforeAttach ? beforeAttach.then(() => attached) : attached;
     loads.push(
-      openPreparedConnectionView(service.serviceId, url, loadUrl, beforeAttach, signalAttached)
-        .then((result) => {
-          if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
-        })
-        .catch(() => {
-          // Fixed text: a refusal names no origin. The caller does not await this restore.
-          console.warn('[shellWindow] connection not restored (view could not be opened)');
-        })
-        .finally(signalAttached)
+      restoreSinglePersistedEntry(
+        win,
+        entry,
+        url,
+        register,
+        verifyBeforeRestore,
+        beforeAttach,
+        signalAttached
+      )
     );
   }
   if (lastAttached) await lastAttached;
@@ -529,7 +591,9 @@ export async function restorePersistedConnections(
   if (wantSaas && showConnection(SAAS_SERVICE_ID, false)) {
     recordForeground(SAAS_SERVICE_ID); // the view the link took the user to (C8)
   } else if (!explicitlyActivated && first) {
-    showConnection(first.serviceId, false);
+    if (!showConnection(first.serviceId, false)) {
+      showConnection(SAAS_SERVICE_ID, false);
+    }
   }
   await Promise.all(loads);
 }

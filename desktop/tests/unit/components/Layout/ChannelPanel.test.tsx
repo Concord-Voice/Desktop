@@ -37,7 +37,7 @@ describe('ChannelPanel', () => {
           right: { width: 260, pinned: true },
         },
         server: {
-          left: { width: 120, pinned: true },
+          left: { width: 56, pinned: true },
           right: { width: 306, pinned: true },
         },
       },

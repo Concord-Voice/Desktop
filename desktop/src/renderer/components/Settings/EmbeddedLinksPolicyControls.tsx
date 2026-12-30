@@ -185,7 +185,7 @@ export const EmbeddedLinksPolicyControls = () => {
   };
 
   return (
-    <div className="embedded-links-controls">
+    <div className="settings-group embedded-links-controls">
       <PolicySyncFeedback />
 
       <fieldset className="settings-tier-slider-container" aria-label="Embedded Links">

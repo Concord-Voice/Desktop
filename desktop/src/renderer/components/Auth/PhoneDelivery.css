@@ -32,14 +32,6 @@
   outline-offset: 2px;
 }
 
-.phone-delivery-route input[type='radio'] {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  margin: 0;
-  accent-color: var(--accent-color);
-}
-
 .phone-delivery-routes:disabled .phone-delivery-route {
   color: var(--text-secondary);
   cursor: default;

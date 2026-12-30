@@ -177,6 +177,8 @@
 }
 
 .server-back-btn {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
   padding: 12px 24px;
   background: transparent;
@@ -185,6 +187,8 @@
   color: var(--text-secondary);
   font-size: calc(14px * var(--font-scale, 1));
   font-weight: 600;
+  text-align: center;
+  text-decoration: none;
   cursor: pointer;
   transition-property: background, color, border-color, opacity;
   transition-duration: 0.2s;

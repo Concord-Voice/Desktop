@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '../../../test-utils';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { readCss, ruleBody } from '../../../helpers/cssRules';
 import AirspaceServerCard from '@/renderer/components/Airspace/AirspaceServerCard';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
@@ -78,5 +79,12 @@ describe('AirspaceServerCard', () => {
     render(<AirspaceServerCard listing={baseListing} />);
 
     expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
+  });
+
+  it('positions the icon so it paints above the positioned banner', () => {
+    // jsdom has no layout, so this only guards the declaration that fixes the paint order.
+    const css = readCss('src/renderer/components/Airspace/AirspaceServerCard.css');
+    expect(ruleBody(css, '.airspace-card__banner')).toMatch(/position:\s*relative\s*;/);
+    expect(ruleBody(css, '.airspace-card__icon')).toMatch(/position:\s*relative\s*;/);
   });
 });

@@ -1,7 +1,12 @@
 // The web client: the same renderer, built for a browser into dist/web.
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
-import { manualChunks, resolveAlias, sharedPlugins } from './scripts/vite-shared';
+import {
+  concordMediaWasmPlugin,
+  manualChunks,
+  resolveAlias,
+  sharedPlugins,
+} from './scripts/vite-shared';
 import { webBuildInfo } from './scripts/web-build-info';
 import { renderHostedHeaders } from './scripts/web-headers';
 
@@ -31,6 +36,9 @@ export default defineConfig({
   base: './',
   css: { postcss: {} }, // load no PostCSS config from a workspace above the repository
   plugins: [...sharedPlugins(), webStaticFilesPlugin],
+  worker: {
+    plugins: () => [concordMediaWasmPlugin()],
+  },
   resolve: { alias: resolveAlias },
   build: {
     outDir: path.resolve(__dirname, 'dist/web'),

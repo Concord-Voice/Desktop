@@ -9,6 +9,7 @@ export type SettingsSection =
   | 'privacy'
   | 'account'
   | 'security'
+  | 'connections'
   | 'notifications'
   | 'voice'
   | 'accessibility'

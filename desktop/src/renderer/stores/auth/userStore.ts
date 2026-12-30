@@ -8,7 +8,11 @@ import { getWebSocketService } from '../../services/messaging/websocketService';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { clientConfigService } from '../../services/system/clientConfigService';
-import { useClientConfigStore } from '../ui/clientConfigStore';
+import {
+  isEmailVerificationGateSatisfied,
+  selectEffectiveRegistrationPolicy,
+  useClientConfigStore,
+} from '../ui/clientConfigStore';
 import {
   LINK_PREVIEW_POLICY_ENDPOINT,
   LINK_PREVIEW_POLICY_RESPONSE_KEY,
@@ -58,6 +62,7 @@ export interface UserProfile {
   id: string;
   username: string;
   email?: string;
+  has_email?: boolean;
   email_verified?: boolean;
   mfa_setup_required?: boolean;
   display_name?: string;
@@ -963,8 +968,13 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
 
 function syncUserAuthFlags(user: UserProfile | undefined): void {
   if (!user) return;
-  if (typeof user.email_verified === 'boolean') {
-    useAuthStore.getState().setEmailVerified(user.email_verified);
+  const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
+  if (
+    typeof user.email_verified === 'boolean' ||
+    user.has_email === false ||
+    emailPolicy === 'disabled'
+  ) {
+    useAuthStore.getState().setEmailVerified(isEmailVerificationGateSatisfied(user, emailPolicy));
   }
   if (typeof user.mfa_setup_required === 'boolean') {
     useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);

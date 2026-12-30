@@ -15,7 +15,12 @@
  * observe a free slot.
  */
 export type ModalKind =
-  'billing' | 'capture' | 'save-dialog' | 'security-key' | 'self-hosted-approval';
+  | 'billing'
+  | 'capture'
+  | 'connection-forget'
+  | 'save-dialog'
+  | 'security-key'
+  | 'self-hosted-approval';
 
 interface Hold {
   readonly kind: ModalKind;

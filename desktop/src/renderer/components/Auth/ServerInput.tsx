@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { normalizeSelfHostedEndpoint } from '../../../shared/selfHostedEndpoint';
+import type { CompatibilityRefusalReason } from '../../../shared/serviceCompatibility';
 import './ServerInput.css';
 
 interface ServerInputProps {
@@ -69,12 +71,31 @@ const APPROVAL_PENDING_TEXT =
 export const STATIC_COPY = {
   emptyUrl: 'Please enter a server URL',
   invalidUrl: 'Invalid server URL',
+  invalidPort: 'Enter a valid port between 1 and 65535',
+  portConflict:
+    'The server address and port field specify different ports. Clear one or make them match.',
   httpsRequired: 'HTTPS is required for security (except localhost)',
   bridgeMissing: 'Self-hosted server discovery is unavailable in this app version.',
   checking: 'Checking server…',
   approvalPending: APPROVAL_PENDING_TEXT,
   probingSlow: `${APPROVAL_PENDING_TEXT} Still checking… this can take a few seconds.`,
+  noUpdateAvailable:
+    'No newer official Concord Voice update is available yet. Your other connections remain available.',
+  updateCheckFailed: 'Could not check for updates right now. Try again later.',
 } as const;
+
+const COMPATIBILITY_COPY: Record<CompatibilityRefusalReason, string> = {
+  server_too_old:
+    'This service uses an older protocol version that this client no longer supports.',
+  protocol_unsupported: 'This service requires a newer protocol version.',
+  desktop_version_too_old: 'This service requires a newer version of Concord Voice.',
+  ipc_contract_too_old: 'This service requires a newer desktop shell.',
+  spa_version_too_old: 'This service requires a newer app interface.',
+  invalid_compatibility_floor: 'This service advertised an invalid compatibility requirement.',
+  client_version_unverifiable: 'Concord could not verify this client version for that service.',
+};
+
+const DOWNLOAD_URL = 'https://concordvoice.com/download';
 
 // Same null-prototype rationale as REFUSAL_COPY: a `code` of `toString` would otherwise
 // resolve to Object.prototype.toString and render the literal `[object Undefined]`.
@@ -88,19 +109,32 @@ export const FAIL_COPY: Record<string, HostCopy | undefined> = Object.assign(
     unreachable: HOST_COPY.unreachable,
     client_config_failed: HOST_COPY.schemaFailure,
     capabilities_failed: HOST_COPY.schemaFailure,
+    descriptor_failed: HOST_COPY.schemaFailure,
+    descriptor_invalid: HOST_COPY.schemaFailure,
+    unsupported_descriptor: (h: string) =>
+      `${h} uses a newer service descriptor that this version of Concord Voice does not support yet.`,
+    port_conflict: () => STATIC_COPY.portConflict,
+    invalid_port: () => STATIC_COPY.invalidPort,
     approval_not_saved: () => `Concord couldn't save your choice. Try again.`,
   }
 );
 
 type ConnectState =
   | { k: 'idle' }
-  | { k: 'invalid'; text: string }
+  | { k: 'invalid'; text: string; field: 'url' | 'port' | 'both' }
   | { k: 'probing' }
   | { k: 'probing-visible' }
   | { k: 'probing-slow' }
   | { k: 'approval-pending' }
   | { k: 'declined'; host: string }
   | { k: 'not-approved'; host: string }
+  | { k: 'identity-mismatch'; host: string }
+  | {
+      k: 'incompatible';
+      host: string;
+      reasons: readonly CompatibilityRefusalReason[];
+      updateNote?: string;
+    }
   | { k: 'refused'; text: string }
   | { k: 'failed'; text: string };
 
@@ -112,6 +146,7 @@ const STATUS_REGION_ID = 'server-url-status';
 
 const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
   const [serverUrl, setServerUrl] = useState('');
+  const [serverPort, setServerPort] = useState('');
   const [state, setState] = useState<ConnectState>({ k: 'idle' });
   const inputRef = useRef<HTMLInputElement>(null);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -122,51 +157,121 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
   };
   useEffect(() => clearTimers, []);
 
-  const handleConnect = async () => {
+  useEffect(() => {
+    if (state.k !== 'incompatible') return;
+    const cleanups: (() => void)[] = [];
+    if (globalThis.electron?.onUpdateNotAvailable) {
+      cleanups.push(
+        globalThis.electron.onUpdateNotAvailable(() => {
+          setState((s) =>
+            s.k === 'incompatible' ? { ...s, updateNote: STATIC_COPY.noUpdateAvailable } : s
+          );
+        })
+      );
+    }
+    if (globalThis.electron?.onUpdateError) {
+      cleanups.push(
+        globalThis.electron.onUpdateError(() => {
+          setState((s) =>
+            s.k === 'incompatible' ? { ...s, updateNote: STATIC_COPY.updateCheckFailed } : s
+          );
+        })
+      );
+    }
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [state.k]);
+
+  const invalidFieldForEndpointError = (code: string): 'url' | 'port' | 'both' => {
+    if (code === 'invalid_port') return 'port';
+    if (code === 'port_conflict') return 'both';
+    return 'url';
+  };
+
+  const buildProbePayload = (apiBase: string, replaceIdentity: boolean) => {
+    const trimmedPort = serverPort.trim();
+    if (!trimmedPort && !replaceIdentity) return apiBase;
+    return {
+      url: apiBase,
+      ...(trimmedPort ? { port: trimmedPort } : {}),
+      ...(replaceIdentity ? { replaceIdentity: true } : {}),
+    };
+  };
+
+  const handleProbeOutcome = (
+    result:
+      | Awaited<ReturnType<NonNullable<typeof globalThis.electron>['selfHosted']['probeServer']>>
+      | undefined,
+    host: string
+  ) => {
+    if (!result) {
+      setState({ k: 'failed', text: STATIC_COPY.bridgeMissing });
+      return;
+    }
+    if (result.status === 'ok') {
+      onConnect(result.apiBase);
+      return;
+    }
+    // #86 Task 7B (contract v35): main opened the approved server in its own
+    // connection and activated it. This view is never re-homed, so it only settles.
+    if (result.status === 'opened-in-connection') {
+      setState({ k: 'idle' });
+      return;
+    }
+    if (result.status === 'incompatible') {
+      setState({ k: 'incompatible', host, reasons: result.reasons });
+      return;
+    }
+    if (result.code === 'address_not_allowed') {
+      // Never render `message` raw here — it is an enum token, not user-facing copy.
+      setState({ k: 'refused', text: REFUSAL_COPY[result.message] ?? GENERIC_REFUSAL });
+      return;
+    }
+    if (result.code === 'service_identity_mismatch') {
+      setState({ k: 'identity-mismatch', host });
+      return;
+    }
+    if (result.code === 'approval_declined') {
+      setState({ k: 'declined', host });
+      return;
+    }
+    // Tier 2 is the approvable case, so this is recoverable, not terminal. Main sends
+    // an empty message; the renderer owns the copy.
+    if (result.code === 'origin_not_approved') {
+      setState({ k: 'not-approved', host });
+      return;
+    }
+    const fail = FAIL_COPY[result.code];
+    setState({ k: 'failed', text: (fail ?? HOST_COPY.genericFail)(host) });
+  };
+
+  const handleConnect = async (replaceIdentity = false) => {
     clearTimers();
 
     if (!serverUrl) {
-      setState({ k: 'invalid', text: STATIC_COPY.emptyUrl });
+      setState({ k: 'invalid', text: STATIC_COPY.emptyUrl, field: 'url' });
       return;
     }
 
-    // Prepend only when there is no scheme AT ALL. Matching on `http://`/`https://`
-    // alone turned `ftp://host` into `https://ftp://host` — host `ftp`, path
-    // `//host` — silently probing a different server than the user typed, and
-    // leaving the protocol check below unreachable. The `://` is required so a
-    // bare `localhost:8080` is still treated as host:port and gets the prefix.
-    const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(serverUrl);
-    const fullUrl = hasScheme ? serverUrl : `https://${serverUrl}`;
-
-    let parsed: URL;
-    try {
-      parsed = new URL(fullUrl);
-    } catch {
-      setState({ k: 'invalid', text: STATIC_COPY.invalidUrl });
-      return;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      setState({ k: 'invalid', text: STATIC_COPY.invalidUrl });
+    const normalized = normalizeSelfHostedEndpoint({ url: serverUrl, port: serverPort });
+    if (!normalized.ok) {
+      const invalidCopy: Record<string, string> = {
+        invalid_port: STATIC_COPY.invalidPort,
+        port_conflict: STATIC_COPY.portConflict,
+        https_required: STATIC_COPY.httpsRequired,
+      };
+      setState({
+        k: 'invalid',
+        text: invalidCopy[normalized.code] ?? STATIC_COPY.invalidUrl,
+        field: invalidFieldForEndpointError(normalized.code),
+      });
       return;
     }
 
-    const host = parsed.hostname;
-    // B2: compare the parsed host, not the URL string — the old
-    // `fullUrl.includes('localhost')` substring check let
-    // `http://localhost.attacker.example` through this gate. This closes THIS gate;
-    // it is not a claim that every comparison in the file is exact. A prefix test has
-    // the same defect as the substring one (`startsWith('127.')` admits
-    // `127.example.com`), so 127/8 is matched as a full dotted quad.
-    // The accepted set mirrors main's authority (`isHttpAllowedHost`,
-    // src/main/selfHostedProbe.ts): `localhost`, any 127/8 literal, and the IPv6
-    // loopback — which `URL` canonicalises and keeps bracketed. Omitting `[::1]`
-    // blocked IPv6 self-hosters the main process supports.
-    const isLoopback =
-      host === 'localhost' || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]';
-    if (parsed.protocol === 'http:' && !isLoopback) {
-      setState({ k: 'invalid', text: STATIC_COPY.httpsRequired });
-      return;
-    }
+    const host = normalized.hasExplicitPort
+      ? `${normalized.hostname}:${normalized.effectivePort}`
+      : normalized.hostname;
 
     setState({ k: 'probing' });
     // Elapsed-time escalation only: PR-1 adds no event, so the renderer cannot know a
@@ -181,12 +286,6 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
         () => setState((s) => (s.k === 'probing-visible' ? { k: 'approval-pending' } : s)),
         APPROVAL_PENDING_MS
       ),
-      // Only `approval-pending` can be current at 4000ms: all three timers arm in the same
-      // tick (one push, arguments evaluated left to right), the 3000ms one moves
-      // probing-visible on unconditionally, nothing else can transition while busy (input
-      // readOnly, both buttons guarded, Enter gated on !busy), and a settled probe clears
-      // the timers. A `probing-visible` arm here would be a permanently-uncovered branch
-      // implying a transition the machine does not have.
       setTimeout(
         () => setState((s) => (s.k === 'approval-pending' ? { k: 'probing-slow' } : s)),
         PROBING_SLOW_MS
@@ -194,42 +293,29 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     );
 
     try {
-      const result = await globalThis.electron?.selfHosted?.probeServer(fullUrl);
+      const probePayload = buildProbePayload(normalized.apiBase, replaceIdentity);
+      const result = await globalThis.electron?.selfHosted?.probeServer(probePayload);
       clearTimers();
-      if (!result) {
-        setState({ k: 'failed', text: STATIC_COPY.bridgeMissing });
-        return;
-      }
-      if (result.status === 'ok') {
-        onConnect(result.apiBase);
-        return;
-      }
-      // #86 Task 7B (contract v35): main opened the approved server in its own
-      // connection and activated it. This view is never re-homed, so it only settles.
-      if (result.status === 'opened-in-connection') {
-        setState({ k: 'idle' });
-        return;
-      }
-      if (result.code === 'address_not_allowed') {
-        // Never render `message` raw here — it is an enum token, not user-facing copy.
-        setState({ k: 'refused', text: REFUSAL_COPY[result.message] ?? GENERIC_REFUSAL });
-        return;
-      }
-      if (result.code === 'approval_declined') {
-        setState({ k: 'declined', host });
-        return;
-      }
-      // Tier 2 is the approvable case, so this is recoverable, not terminal. Main sends
-      // an empty message; the renderer owns the copy.
-      if (result.code === 'origin_not_approved') {
-        setState({ k: 'not-approved', host });
-        return;
-      }
-      const fail = FAIL_COPY[result.code];
-      setState({ k: 'failed', text: (fail ?? HOST_COPY.genericFail)(host) });
+      handleProbeOutcome(result, host);
     } catch {
       clearTimers();
       setState({ k: 'failed', text: HOST_COPY.unreachable(host) });
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    if (!globalThis.electron?.checkForUpdates) {
+      setState((s) =>
+        s.k === 'incompatible' ? { ...s, updateNote: STATIC_COPY.updateCheckFailed } : s
+      );
+      return;
+    }
+    try {
+      await globalThis.electron.checkForUpdates();
+    } catch {
+      setState((s) =>
+        s.k === 'incompatible' ? { ...s, updateNote: STATIC_COPY.updateCheckFailed } : s
+      );
     }
   };
 
@@ -244,7 +330,13 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
     state.k === 'probing-visible' ||
     state.k === 'probing-slow' ||
     state.k === 'approval-pending';
-  const hasErrorBorder = state.k === 'invalid' || state.k === 'refused' || state.k === 'failed';
+  const probeHasError =
+    state.k === 'refused' ||
+    state.k === 'failed' ||
+    state.k === 'identity-mismatch' ||
+    state.k === 'incompatible';
+  const urlHasError = probeHasError || (state.k === 'invalid' && state.field !== 'port');
+  const portHasError = state.k === 'invalid' && (state.field === 'port' || state.field === 'both');
 
   const message = (() => {
     switch (state.k) {
@@ -260,6 +352,20 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
         return { glyph: 'ℹ', className: 'input-note', text: HOST_COPY.declined(state.host) };
       case 'not-approved':
         return { glyph: 'ℹ', className: 'input-note', text: HOST_COPY.notApproved(state.host) };
+      case 'identity-mismatch':
+        return {
+          glyph: '⚠',
+          className: 'input-error',
+          text: `${state.host} presented a different service identity than previously approved on this device. No credentials were sent.`,
+        };
+      case 'incompatible':
+        return {
+          glyph: '⚠',
+          className: 'input-error',
+          text: `${state.host}: ${state.reasons.map((r) => COMPATIBILITY_COPY[r]).join(' ')}${
+            state.updateNote ? ` ${state.updateNote}` : ''
+          }`,
+        };
       case 'refused':
         return { glyph: '⛔', className: 'input-error', text: state.text };
       case 'failed':
@@ -297,11 +403,11 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
               id="server-url"
               ref={inputRef}
               type="text"
-              className={`server-url-input ${hasErrorBorder ? 'error' : ''}`}
-              placeholder="https://concord.myserver.com"
+              className={`server-url-input ${urlHasError ? 'error' : ''}`}
+              placeholder="voice.example.com, voice.home.arpa, 192.168.1.20, or [fd00::20]"
               value={serverUrl}
               readOnly={busy}
-              aria-invalid={hasErrorBorder || undefined}
+              aria-invalid={urlHasError || undefined}
               aria-describedby={STATUS_REGION_ID}
               onChange={(e) => {
                 setServerUrl(e.target.value);
@@ -311,6 +417,28 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
                 if (e.key === 'Enter' && serverUrl && !busy) void handleConnect();
               }}
               autoFocus
+            />
+            <label htmlFor="server-port" className="input-label">
+              Port (optional, defaults to 443)
+            </label>
+            <input
+              id="server-port"
+              type="text"
+              inputMode="numeric"
+              maxLength={5}
+              className={`server-url-input ${portHasError ? 'error' : ''}`}
+              placeholder="443"
+              value={serverPort}
+              readOnly={busy}
+              aria-invalid={portHasError || undefined}
+              aria-describedby={STATUS_REGION_ID}
+              onChange={(e) => {
+                setServerPort(e.target.value);
+                if (state.k !== 'idle' && !busy) setState({ k: 'idle' });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && serverUrl && !busy) void handleConnect();
+              }}
             />
             {/* One live region with swapped content — three siblings would duplicate or
                 drop announcements. */}
@@ -334,13 +462,6 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
           </div>
 
           {/* Connect Button */}
-          {/* `busy` is aria-disabled + an activation guard, never the native `disabled`
-              attribute: disabling the button the keyboard user just activated blurs it and
-              drops focus to <body> for the whole probe — including the modal ceremony —
-              and the refused/failed outcomes never restore it. Same shape as the
-              FontSection dyslexic hard-lock (internal-reference § Application
-              font). The at-rest empty-URL case stays a real `disabled`: nothing has
-              focus to lose there. */}
           <button
             className="server-connect-btn"
             onClick={() => {
@@ -353,6 +474,40 @@ const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
           >
             {busy ? 'Connecting…' : 'Connect to Server'}
           </button>
+
+          {state.k === 'incompatible' && (
+            <>
+              <button
+                type="button"
+                className="server-back-btn"
+                onClick={() => {
+                  void handleCheckForUpdates();
+                }}
+              >
+                Check for Updates
+              </button>
+              <a
+                className="server-back-btn"
+                href={DOWNLOAD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Download from concordvoice.com
+              </a>
+            </>
+          )}
+
+          {state.k === 'identity-mismatch' && (
+            <button
+              type="button"
+              className="server-back-btn"
+              onClick={() => {
+                void handleConnect(true);
+              }}
+            >
+              Review &amp; Replace Server Approval
+            </button>
+          )}
 
           {/* Back Button */}
           <button

@@ -426,9 +426,7 @@ test.describe('Activity History lifecycle', () => {
     await expect(
       initialFeed.getByRole('heading', { name: 'Activity History is off' })
     ).toBeVisible();
-    await expect(
-      initialFeed.getByRole('heading', { name: 'Activity History', level: 3 })
-    ).toBeFocused();
+    await expect(initialFeed.getByRole('heading', { name: 'Timeline', level: 3 })).toBeFocused();
     await settingsNav(page).getByRole('button', { name: 'Rich Presence', exact: true }).click();
     await expect(card).toBeVisible();
 

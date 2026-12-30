@@ -2357,8 +2357,8 @@ body {
   padding: calc(12px * var(--sp, 1)) calc(20px * var(--sp, 1));
 }
 
-/* Inputs */
-.login-form input,
+/* Inputs. The themed checkbox (controls.css) would take this padding and stretch. */
+.login-form input:not(:where([type='checkbox'], [type='radio'])),
 .form-input,
 .server-url-input,
 .message-edit-input {

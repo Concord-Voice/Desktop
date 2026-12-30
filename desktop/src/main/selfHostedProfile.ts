@@ -1,7 +1,12 @@
 import { app } from 'electron';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { appendApprovalRecord, findApprovalRecord, readApprovalsFile } from './selfHostedApprovals';
+import {
+  appendApprovalRecord,
+  findApprovalRecord,
+  readApprovalsFile,
+  removeApprovalRecords,
+} from './selfHostedApprovals';
 import { classifyAddress } from './egressPolicy';
 import { firstPartyApiOrigin } from './firstPartyOrigin';
 import type { ServiceId } from '../shared/connectionIdentity';
@@ -102,21 +107,108 @@ export function clearPendingApproval(): void {
   pendingCeremony = null;
 }
 
+export interface ApprovalIdentityMetadata {
+  readonly advertisedServiceId?: string | null;
+  readonly displayName?: string | null;
+  /** Must be explicitly true to overwrite or clear a previously pinned non-null service ID. */
+  readonly allowIdentityReplacement?: boolean;
+}
+
 /** THE ONLY minting authority for validatedSelfHostedOrigins. Writes file + set. */
-export function commitSelfHostedApproval(apiBase: string, address: string): boolean {
+export function commitSelfHostedApproval(
+  apiBase: string,
+  address: string,
+  metadata?: ApprovalIdentityMetadata
+): boolean {
   const origin = originForApiBase(apiBase);
   if (origin === SAAS_API_ORIGIN) return true; // SaaS is never a self-hosted grant; no-op success
   const tierAtApproval = approvableTierForAddress(address);
   if (tierAtApproval === null) return false; // never approvable; mint nothing
+  const existing = findApprovalRecord(origin);
+  const existingPinnedId = existing?.advertisedServiceId ?? null;
+  const advertisedServiceId =
+    metadata?.advertisedServiceId !== undefined ? metadata.advertisedServiceId : existingPinnedId;
+  // Defense-in-depth anti-downgrade guard (Self-Hosted#112 Phase 4 security review):
+  // never overwrite or clear a pinned non-null service ID unless the explicit
+  // replacement ceremony opted in.
+  if (
+    existingPinnedId !== null &&
+    advertisedServiceId !== existingPinnedId &&
+    metadata?.allowIdentityReplacement !== true
+  ) {
+    return false;
+  }
+  const displayName =
+    metadata?.displayName !== undefined ? metadata.displayName : (existing?.displayName ?? null);
   const saved = appendApprovalRecord({
     origin,
     approvedAt: new Date().toISOString(),
     lastSeenAddress: address, // display-only; NEVER an input to isDialPermitted
     tierAtApproval,
+    ...(advertisedServiceId !== undefined ? { advertisedServiceId } : {}),
+    ...(displayName !== undefined ? { displayName } : {}),
   });
   if (!saved) return false; // do NOT optimistically update the set on a failed write
   validatedSelfHostedOrigins.add(origin);
   return true;
+}
+
+export type ServiceIdentityVerification =
+  | { readonly status: 'matched'; readonly pinnedServiceId: string | null }
+  | { readonly status: 'ratchet-eligible'; readonly newServiceId: string }
+  | {
+      readonly status: 'mismatch';
+      readonly pinnedServiceId: string;
+      readonly observedServiceId: string | null;
+    };
+
+/**
+ * Verifies an observed descriptor service.id against the origin's pinned approval.
+ * Anti-downgrade invariant: once an origin pins a non-null UUID, BOTH a different
+ * UUID (`uuid1 -> uuid2`) AND a missing/legacy ID (`uuid1 -> null`) fail closed.
+ */
+export function verifyApprovedServiceIdentity(
+  apiBase: string,
+  observedServiceId: string | null
+): ServiceIdentityVerification {
+  const origin = originForApiBase(apiBase);
+  if (origin === SAAS_API_ORIGIN) return { status: 'matched', pinnedServiceId: null };
+  const record = findApprovalRecord(origin);
+  const pinned = record?.advertisedServiceId ?? null;
+  if (pinned !== null) {
+    if (observedServiceId === pinned) {
+      return { status: 'matched', pinnedServiceId: pinned };
+    }
+    return { status: 'mismatch', pinnedServiceId: pinned, observedServiceId };
+  }
+  if (observedServiceId !== null) {
+    return { status: 'ratchet-eligible', newServiceId: observedServiceId };
+  }
+  return { status: 'matched', pinnedServiceId: null };
+}
+
+/**
+ * Ratchet an already-approved origin from legacy (`null`) to its first observed
+ * public `service.id` without altering its consented `tierAtApproval`.
+ */
+export function ratchetApprovedServiceIdentity(
+  apiBase: string,
+  advertisedServiceId: string,
+  displayName?: string | null
+): boolean {
+  const origin = originForApiBase(apiBase);
+  if (origin === SAAS_API_ORIGIN) return true;
+  const existing = findApprovalRecord(origin);
+  if (!existing) return false;
+  if (existing.advertisedServiceId) return existing.advertisedServiceId === advertisedServiceId;
+  return appendApprovalRecord({
+    origin,
+    approvedAt: new Date().toISOString(),
+    lastSeenAddress: existing.lastSeenAddress,
+    tierAtApproval: existing.tierAtApproval,
+    advertisedServiceId,
+    ...(displayName !== undefined ? { displayName } : {}),
+  });
 }
 
 /** Populate the hot-path set once at startup from the durable store. */
@@ -160,6 +252,19 @@ export function isTier2DialApproved(apiBase: string): boolean {
   // widens the predicate for exactly one origin for exactly one probe.
   const origin = originForApiBase(apiBase);
   return pendingCeremony?.origin === origin && pendingCeremony.tier === 'tier2';
+}
+
+/** Revoke all durable and in-memory approval grants for a self-hosted origin. */
+export function revokeSelfHostedApproval(apiBase: string): boolean {
+  const origin = originForApiBase(apiBase);
+  if (origin === SAAS_API_ORIGIN) return false;
+  const removed = removeApprovalRecords(origin);
+  if (!removed) return false;
+  validatedSelfHostedOrigins.delete(origin);
+  if (pendingCeremony?.origin === origin) {
+    pendingCeremony = null;
+  }
+  return true;
 }
 
 export function _resetSelfHostedProfileForTesting(): void {

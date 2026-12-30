@@ -1,5 +1,17 @@
 import { z } from 'zod';
 import { createStore } from '../../utils/runtime/createStore';
+import {
+  AgePolicySchema,
+  defaultLocalRecoveryModes,
+  EmailPolicySchema,
+  LocalRecoveryModeSchema,
+  type AgePolicy,
+  type EmailPolicy,
+  type LocalRecoveryMode,
+  type ServiceDescriptorSnapshot,
+} from '../../../shared/serviceDescriptor';
+
+export type { AgePolicy, EmailPolicy, LocalRecoveryMode };
 
 // Mirrors the backend ClientConfigResponse from services/control-plane/internal/clientconfig/handlers.go
 
@@ -86,6 +98,18 @@ export const ServerCapabilitiesSchema = z.object({
     oauthProviders: z.array(z.string()),
     // A bad optional disclosure must disable only phone, preserving email and OAuth.
     phoneMfa: phoneMfaSchema.optional().catch(undefined),
+    emailVerificationRequired: z.boolean().optional(),
+    serviceInviteRequired: z.boolean().optional(),
+    emailPolicy: EmailPolicySchema.optional().catch(undefined),
+    agePolicy: AgePolicySchema.optional().catch(undefined),
+    localRecoveryModes: z
+      .array(z.string().max(32))
+      .max(8)
+      .transform((modes) =>
+        modes.filter((m): m is LocalRecoveryMode => LocalRecoveryModeSchema.safeParse(m).success)
+      )
+      .optional()
+      .catch(undefined),
     mfaRequiredAtSignup: z.boolean().optional(),
     passkeysSupported: z.boolean().optional(),
     termsUrl: disclosureUrl.optional(),
@@ -224,6 +248,12 @@ interface ClientConfig {
 
 interface ClientConfigState extends ClientConfig {
   serverCapabilities: ServerCapabilities | null;
+  serviceDescriptor: ServiceDescriptorSnapshot | null;
+  descriptorMinDesktopVersion: string;
+  descriptorFetchedAt: number | null;
+  minIpcContract: number;
+  minSpaVersion: string;
+  protocolIncompatible: boolean;
   /** From the last payload that parsed. A failed poll nulls `serverCapabilities`
    *  but the operator's limit still holds, so only a server switch clears this. */
   customizedSettings: ServerCapabilities['customizedSettings'];
@@ -239,6 +269,18 @@ interface ClientConfigState extends ClientConfig {
   acceptedConfigRevision: number;
   beginConfigRequest: () => number;
   setConfig: (config: ClientConfig, requestRevision: number) => void;
+  applyDescriptorFallbackConfig: (fallback: {
+    featureFlags: FeatureFlags;
+    mediaPlaneUrl: string;
+    turn: TURNConfig;
+  }) => void;
+  setServiceDescriptor: (descriptor: ServiceDescriptorSnapshot | null) => void;
+  setCompatibilityFloors: (floors: {
+    minDesktopVersion?: string;
+    minIpcContract: number;
+    minSpaVersion: string;
+    protocolIncompatible: boolean;
+  }) => void;
   setServerCapabilities: (capabilities: ServerCapabilities | null) => void;
   setActivityHistoryCapability: (capability: ActivityHistoryCapabilityState) => void;
   setChunkedUploadCapability: (capability: ChunkedUploadCapabilityState) => void;
@@ -254,6 +296,12 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   spaUrl: '',
   spaIpcContract: 0,
   serverCapabilities: null,
+  serviceDescriptor: null,
+  descriptorMinDesktopVersion: '',
+  descriptorFetchedAt: null,
+  minIpcContract: 0,
+  minSpaVersion: '',
+  protocolIncompatible: false,
   customizedSettings: undefined,
   maxGroupDMMembers: undefined,
   activityHistoryCapability: { status: 'loading' },
@@ -269,6 +317,25 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
   },
   setConfig: (config, requestRevision) =>
     set({ ...config, lastFetchedAt: Date.now(), acceptedConfigRevision: requestRevision }),
+  applyDescriptorFallbackConfig: (fallback) => {
+    const cur = get();
+    if (cur.lastFetchedAt !== null) return;
+    set({
+      featureFlags:
+        Object.keys(cur.featureFlags).length === 0 ? fallback.featureFlags : cur.featureFlags,
+      mediaPlaneUrl: cur.mediaPlaneUrl || fallback.mediaPlaneUrl,
+      turn: cur.turn.host || cur.turn.realm ? cur.turn : fallback.turn,
+    });
+  },
+  setServiceDescriptor: (serviceDescriptor) => set({ serviceDescriptor }),
+  setCompatibilityFloors: (floors) =>
+    set({
+      descriptorMinDesktopVersion: floors.minDesktopVersion ?? '',
+      minIpcContract: floors.minIpcContract,
+      minSpaVersion: floors.minSpaVersion,
+      protocolIncompatible: floors.protocolIncompatible,
+      descriptorFetchedAt: Date.now(),
+    }),
   setServerCapabilities: (serverCapabilities) =>
     set(
       serverCapabilities
@@ -291,6 +358,12 @@ export const useClientConfigStore = createStore<ClientConfigState>()((set, get) 
       spaUrl: '',
       spaIpcContract: 0,
       serverCapabilities: null,
+      serviceDescriptor: null,
+      descriptorMinDesktopVersion: '',
+      descriptorFetchedAt: null,
+      minIpcContract: 0,
+      minSpaVersion: '',
+      protocolIncompatible: false,
       customizedSettings: undefined,
       maxGroupDMMembers: undefined,
       activityHistoryCapability: { status: 'loading' },
@@ -409,6 +482,77 @@ export function useLegalUrls(): {
     privacyPolicyUrl: privacyPolicyUrl ?? DEFAULT_PRIVACY_POLICY_URL,
     mobilePolicyUrl: mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL,
   };
+}
+
+export interface EffectiveRegistrationPolicy {
+  emailPolicy: EmailPolicy;
+  agePolicy: AgePolicy;
+  serviceInviteRequired: boolean;
+  localRecoveryModes: readonly LocalRecoveryMode[];
+  isSelfHosted: boolean;
+  hasServerTermsUrl: boolean;
+  hasServerPrivacyPolicyUrl: boolean;
+}
+
+export function selectEffectiveRegistrationPolicy(state: {
+  serverCapabilities: ServerCapabilities | null;
+  serviceDescriptor: ServiceDescriptorSnapshot | null;
+}): EffectiveRegistrationPolicy {
+  const capAuth = state.serverCapabilities?.auth;
+  const reg = state.serviceDescriptor?.registration;
+  const isSelfHosted =
+    state.serviceDescriptor?.service.instanceType === 'self-hosted' ||
+    state.serviceDescriptor?.capabilities.entitlementMode === 'self-hosted-unlocked';
+  const emailVerificationRequired =
+    capAuth?.emailVerificationRequired ?? reg?.emailVerificationRequired ?? true;
+  const fallbackEmailPolicy: EmailPolicy = emailVerificationRequired ? 'required' : 'optional';
+  const emailPolicy: EmailPolicy = isSelfHosted
+    ? (capAuth?.emailPolicy ?? reg?.emailPolicy ?? fallbackEmailPolicy)
+    : 'required';
+  const agePolicy: AgePolicy = isSelfHosted
+    ? (capAuth?.agePolicy ?? reg?.agePolicy ?? 'enabled')
+    : 'enabled';
+  const serviceInviteRequired =
+    capAuth?.serviceInviteRequired ?? reg?.serviceInviteRequired ?? false;
+  const rawModes = capAuth?.localRecoveryModes;
+  const resolvedModes =
+    rawModes !== undefined
+      ? rawModes
+      : (reg?.localRecoveryModes ?? defaultLocalRecoveryModes(emailPolicy, isSelfHosted));
+  const localRecoveryModes = isSelfHosted
+    ? resolvedModes
+    : resolvedModes.filter((m) => m !== 'admin_token');
+  const hasServerTermsUrl = Boolean(capAuth?.termsUrl || reg?.termsUrl);
+  const hasServerPrivacyPolicyUrl = Boolean(capAuth?.privacyPolicyUrl || reg?.privacyPolicyUrl);
+  return {
+    emailPolicy,
+    agePolicy,
+    serviceInviteRequired,
+    localRecoveryModes,
+    isSelfHosted,
+    hasServerTermsUrl,
+    hasServerPrivacyPolicyUrl,
+  };
+}
+
+export function useRegistrationPolicy(): EffectiveRegistrationPolicy {
+  const serverCapabilities = useClientConfigStore((s) => s.serverCapabilities);
+  const serviceDescriptor = useClientConfigStore((s) => s.serviceDescriptor);
+  return selectEffectiveRegistrationPolicy({ serverCapabilities, serviceDescriptor });
+}
+
+export function isEmailVerificationGateSatisfied(
+  user: { email_verified?: boolean; has_email?: boolean; email?: string } | null | undefined,
+  emailPolicy: EmailPolicy
+): boolean {
+  if (!user) return false;
+  if (emailPolicy === 'disabled') return true;
+  const userHasEmail =
+    typeof user.has_email === 'boolean'
+      ? user.has_email
+      : Boolean(typeof user.email === 'string' && user.email.trim());
+  if (emailPolicy === 'optional' && !userHasEmail) return true;
+  return user.email_verified !== false;
 }
 
 /** The per-file attachment limit a self-hosted operator set for everyone, or

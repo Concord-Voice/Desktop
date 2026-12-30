@@ -1,6 +1,11 @@
 ---
 description: End-to-end encryption and cryptographic code constraints
 paths:
+  - "native/concord-media/**"
+  - "native/concord-media-ffi/**"
+  - "native/concord-media-wasm/**"
+  - "native/Cargo.toml"
+  - "desktop/src/renderer/workers/e2eeWorker.ts"
   - "desktop/src/renderer/services/e2ee/**"
   # The account-key authority verifier runs in the main process (trust decisions
   # stay out of the renderer), so it is outside services/e2ee and named here.
@@ -73,7 +78,7 @@ paths:
 
 - No MD5, SHA-1 (for integrity), DES, RC4, ECB mode
 - No custom cryptographic algorithms
-- No third-party crypto libraries without explicit approval
+- No third-party crypto libraries without explicit approval — **explicitly approved for `native/concord-media` (Issue #149):** pure-Rust RustCrypto crates `aes-gcm` (0.11.x, `aes`/`alloc`/`zeroize`, `getrandom` disabled in core), `hkdf` (0.13.x), `sha2` (0.11.x, `zeroize`), `zeroize` (1.9.x, `derive`), and `getrandom` (0.4.x).
 - No key sizes below project minimums (AES-256, RSA-4096, P-384)
 - No `any` type in crypto code paths
 - No non-null assertions (`!`) in crypto code
@@ -787,6 +792,22 @@ keys) exists only in the lease holder's document. It is destroyed before main gr
 document: a `moved` revocation runs `voiceService.emergencyCleanup()`, which reaches
 `teardownSharedE2EEState`, and only then releases the lease. A holder that does not release
 within the handoff timeout is crashed, so process death destroys it.
+
+**Native Rust core, frozen C ABI & Worker WASM (`native/concord-media*`, Issue #149):**
+The cross-platform pure-Rust v6 core (`native/concord-media`, `#![forbid(unsafe_code)]`),
+panic-safe C11 staticlib (`native/concord-media-ffi/include/concord_media_v6.h`), and
+zero-dependency `wasm32-unknown-unknown` `cdylib` (`native/concord-media-wasm`) implement the
+exact same v6 wire contract for schemes `1..5` (reserving `HEVC = 6` as `CM_DROP_UNSUPPORTED`
+until `#77` lands). TypeScript (`mediaEncryption.ts`), Rust, C11, and WASM are verified
+reciprocally against `desktop/tests/fixtures/concord-media-v6-vectors.json`. Electron's
+`RTCRtpScriptTransform` Worker (`e2eeWorker.ts`) runs `WasmMediaEncryption` built from source
+via `npm run build:wasm` (`virtual:concord-media-wasm`, 0 bytes in `index.html` initial bundle);
+`mediaEncryption.ts` remains for legacy `createEncodedStreams` and parity tests. See
+`docs/design/concord-media-wasm-tradeoffs.md` for measured 1080p60/4K latency and custody
+trade-offs. C ABI callers pass raw 16-byte `sender_uuid16`, formatted internally as canonical
+36-byte lowercase RFC-4122 ASCII for HKDF `info`; `opt_session_salt` must be `NULL` / `0` in
+v6; `key_version == 0` is rejected with `CM_ERR_INVALID_ARG` in both core and ABI; and
+`cm_ctx_zeroize` / `cm_wasm_ctx_zeroize` wipe keys and tombstone the handle (`CM_ERR_DESTROYED`).
 
 ### Attachment crypto v2/v3 (chunked)
 

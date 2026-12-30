@@ -108,7 +108,7 @@
       "workspace": "desktop",
       "package": "node-gyp",
       "pinned": "13.2.0",
-      "reason": "This version supports tar 8 header extraction. Both Desktop and Electron Rebuild use it. Only this release was admitted before seven days. Review the nested override when Electron Rebuild supports node-gyp 13.",
+      "reason": "This version supports tar 8 header extraction. Both Desktop and Electron Rebuild use it. This was the only release that change admitted before seven days. Review the nested override when Electron Rebuild supports node-gyp 13.",
       "authority": "Desktop native build and packaging compatibility tests",
       "recorded": "2026-12-12",
       "review_by": "2027-01-12"

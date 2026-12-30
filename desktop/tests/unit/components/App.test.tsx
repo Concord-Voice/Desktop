@@ -15,6 +15,7 @@ import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
 import { extractInviteCodes } from '@/renderer/utils/messaging/inviteUrl';
+import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 const mockDirectMessagesView = vi.hoisted(() => ({ shouldThrow: false }));
@@ -95,7 +96,11 @@ vi.mock('@/renderer/components/Auth/SSOEagerUnlock', () => ({
   ),
 }));
 vi.mock('@/renderer/services/system/clientConfigService', () => ({
-  clientConfigService: { start: vi.fn(), stop: vi.fn() },
+  clientConfigService: {
+    start: vi.fn(),
+    stop: vi.fn(),
+    resetAndRefreshRuntimeServer: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
   detectCodecCapabilities: vi.fn().mockResolvedValue({}),
@@ -319,6 +324,71 @@ describe('App', () => {
     expect(screen.queryByTestId('auth-flow')).not.toBeInTheDocument();
   });
 
+  it('Desktop#61: shows the community choice after a first registration, and only then', async () => {
+    useAuthStore.getState().setAccessToken('mock-token');
+    useAuthStore.setState({ emailVerified: true, communityEntryPending: true });
+    const first = render(<App />);
+    expect(
+      await screen.findByRole('dialog', { name: 'Create or join a community' })
+    ).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'Not now' }).click());
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    first.unmount();
+
+    globalThis.location.hash = '';
+    render(<App />);
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: 'Create or join a community' })
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['closing it brings the choice', false],
+    ['joining replaces the choice', true],
+  ])('Desktop#61: a held invite opens before the community choice, and %s', async (_n, joins) => {
+    let inviteHandler: ((payload: { code: string }) => void) | undefined;
+    Object.assign(globalThis.electron ?? {}, {
+      onInviteReceived: vi.fn((handler: (payload: { code: string }) => void) => {
+        inviteHandler = handler;
+        return vi.fn();
+      }),
+    });
+    useInviteStore.setState({
+      getInviteInfo: vi.fn().mockResolvedValue({ valid: true, server_name: 'New Place' }),
+      joinServer: vi.fn().mockResolvedValue({
+        status: 'joined',
+        response: {
+          server: { id: '11111111-1111-4111-8111-111111111111', name: 'New Place' },
+          role: 'member',
+        },
+      }),
+    });
+    render(<App />);
+    act(() => inviteHandler?.({ code: 'GHJKMNPQ' }));
+    act(() => {
+      authenticateUser();
+      useAuthStore.getState().setCommunityEntryPending(true);
+    });
+
+    expect(await screen.findByRole('dialog', { name: 'Join a Server' })).toBeInTheDocument();
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    const choice = { name: 'Create or join a community' };
+    expect(screen.queryByRole('dialog', choice)).not.toBeInTheDocument();
+
+    if (joins) {
+      const join = screen.getByRole('button', { name: 'Join Server' });
+      await waitFor(() => expect(join).toBeEnabled());
+      act(() => join.click());
+      expect(await screen.findByTestId('main-view', {}, { timeout: 3000 })).toBeInTheDocument();
+      expect(useAuthStore.getState().communityEntryPending).toBe(false);
+      expect(screen.queryByRole('dialog', choice)).not.toBeInTheDocument();
+    } else {
+      act(() => screen.getByRole('button', { name: 'Cancel' }).click());
+      expect(await screen.findByRole('dialog', choice)).toBeInTheDocument();
+    }
+  });
+
   it('redirects unverified users back to auth flow', () => {
     useAuthStore.getState().setAccessToken('mock-token');
     useAuthStore.setState({ emailVerified: false });
@@ -389,6 +459,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -431,6 +502,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -445,7 +517,11 @@ describe('App', () => {
     });
     // E2EE initialized from the memory-restored keys, AND post-login state
     // hydrated — not the old authenticated-but-empty half-restore.
-    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(e2eeKeys);
+    expect(mockInitializeFromStoredKeys).toHaveBeenCalledWith(
+      e2eeKeys,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
+      undefined
+    );
     await waitFor(() => expect(mockHydratePostLogin).toHaveBeenCalledTimes(1));
   });
 
@@ -462,6 +538,7 @@ describe('App', () => {
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: false,
       credentialOwner: 41,
       pendingE2EEUnlock: false,
@@ -494,9 +571,11 @@ describe('App', () => {
   });
 
   it('gates a restored credential with pending E2EE custody before hydration', async () => {
+    const fetchConversations = vi.spyOn(useDMStore.getState(), 'fetchConversations');
     const restoreSession = vi.fn().mockResolvedValue({
       status: 'restored',
       accessToken: 'restored-token',
+      apiBase: getApiBase(),
       rememberMe: true,
       credentialOwner: 41,
       pendingE2EEUnlock: true,
@@ -510,10 +589,23 @@ describe('App', () => {
     });
     expect(mockInitializeFromStoredKeys).not.toHaveBeenCalled();
     expect(mockHydratePostLogin).not.toHaveBeenCalled();
+    expect(fetchConversations).not.toHaveBeenCalled();
     expect(useE2EEStore.getState()).toMatchObject({
       needsSSOUnlock: true,
       ssoCredentialOwner: 41,
     });
+    fetchConversations.mockRestore();
+  });
+
+  it('clears isRestoring when restoreSession rejects instead of hanging', async () => {
+    const restoreSession = vi.fn().mockRejectedValue(new Error('ipc refused'));
+    Object.assign(globalThis.electron ?? {}, { restoreSession });
+
+    render(<App />);
+
+    await waitFor(() => expect(mockGracefulReset).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('auth-flow')).toBeInTheDocument());
+    expect(useAuthStore.getState().accessToken).toBeNull();
   });
 
   // ── App structure ──
