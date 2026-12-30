@@ -25,8 +25,8 @@ import { describe, expect, it } from 'vitest';
  * pride-flourishes.css halo group instead.
  */
 const KNOWN_TEXT_FREE_FILLS = new Set([
+  ":where(input[type='range'])::-webkit-slider-thumb",
   '.about-update-progress-fill',
-  '.add-friend-toggle input:checked + .add-friend-toggle-track',
   '.channel-drag-ghost',
   '.force-update-progress-fill',
   // Role-hierarchy drop indicator (#2359): a 2px rule drawn between rows during a
@@ -39,24 +39,16 @@ const KNOWN_TEXT_FREE_FILLS = new Set([
   // color and the grabbed-section outline — decorative/text-free, no text on an accent fill.
   ".friend-category-drag-handle[aria-pressed='true']",
   '.friend-category-grabbed',
-  '.image-crop-zoom-slider::-webkit-slider-thumb',
   '.media-controls-range::-webkit-slider-thumb',
   '.participant-volume-row-slider::-webkit-slider-thumb',
   '.permission-toggle.active',
   '.radio-inner',
   '.server-active-pill',
-  '.settings-slider::-webkit-slider-thumb',
-  '.settings-tier-slider::-webkit-slider-thumb',
   '.settings-tier-tick.active',
   '.settings-toggle input:checked + .settings-toggle-track',
-  '.settings-volume-slider::-webkit-slider-thumb',
   '.sync-toggle.active',
   '.update-banner__progress',
-  // "Include pinned messages" and the kick/ban purge opt-in (#3458): native
-  // checkboxes tinted with accent-color. The box carries no text; the label is a
-  // sibling element on the dialog background.
-  ".member-purge-optin input[type='checkbox']",
-  '.purge-modal__option input',
+  ':where(progress)::-webkit-progress-value',
 ]);
 
 // Recursively collect every .css file under `dir`.

@@ -239,7 +239,7 @@ const ActivityHistoryConsentModal: React.FC<ActivityHistoryConsentModalProps> = 
         <div className="activity-history-consent__actions">
           <button
             type="button"
-            className="secondary-button"
+            className="btn btn-secondary"
             disabled={currentSubmission.submitting}
             onClick={handleClose}
           >
@@ -247,7 +247,7 @@ const ActivityHistoryConsentModal: React.FC<ActivityHistoryConsentModalProps> = 
           </button>
           <button
             type="button"
-            className="primary-button"
+            className="btn btn-primary"
             disabled={!acknowledged || currentSubmission.submitting}
             onClick={() => handleSettledPromise(handleSubmit())}
           >

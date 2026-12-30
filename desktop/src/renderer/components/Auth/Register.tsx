@@ -13,6 +13,7 @@ import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { errorMessage } from '../../utils/runtime/redactError';
 import {
@@ -297,6 +298,9 @@ const Register: React.FC<RegisterProps> = ({
     setIsSubmitting(true);
 
     try {
+      const requestSelection = captureRuntimeServerSelection();
+      await requireSupportedVersion(requestSelection);
+
       // #2394: claim the pre-credential E2EE staging lane before we generate
       // anything. An SSO attempt the user abandoned leaves a reservation
       // resident in the main process, and the generic staging writer refuses
@@ -321,8 +325,10 @@ const Register: React.FC<RegisterProps> = ({
 
       console.debug('Keys generated, registering with server...');
 
-      const requestSelection = captureRuntimeServerSelection();
       const machineId = await ensureMachineId(requestSelection.apiBase);
+      if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+        throw new Error('Registration interrupted because the server changed. Please try again.');
+      }
 
       // Register with backend
       const response = await fetch(`${requestSelection.apiBase}/api/v1/auth/register`, {

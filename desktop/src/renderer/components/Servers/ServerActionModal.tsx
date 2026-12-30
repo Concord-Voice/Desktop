@@ -10,6 +10,9 @@ interface ServerActionModalProps {
   onCreateServer: () => void;
   onJoinServer: () => void;
   onExploreAirspace?: () => void;
+  title?: string;
+  /** Adds a "Not now" button. Closing without a choice calls this instead of `onClose`. */
+  onNotNow?: () => void;
 }
 
 const ServerActionModal: React.FC<ServerActionModalProps> = ({
@@ -18,10 +21,12 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
   onCreateServer,
   onJoinServer,
   onExploreAirspace,
+  title = 'Add a Server',
+  onNotNow,
 }) => {
   const airspaceUnsupported = useAirspaceUnsupported();
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Add a Server" width="small">
+    <Modal isOpen={isOpen} onClose={onNotNow ?? onClose} title={title} width="small">
       <div className="server-action-choices">
         <button
           className="server-action-choice"
@@ -140,6 +145,11 @@ const ServerActionModal: React.FC<ServerActionModalProps> = ({
           </button>
         )}
       </div>
+      {onNotNow && (
+        <button type="button" className="server-action-not-now" onClick={onNotNow}>
+          Not now
+        </button>
+      )}
     </Modal>
   );
 };

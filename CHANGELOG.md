@@ -32,6 +32,31 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Server Settings keeps all Mach perks under Server Boost, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
+
+### Added
+
+- **Onboarding:** After you first register on Concord Voice, you can create a server, join one with an invite, or choose **Not now** to go to your direct messages. Errors in the create and join forms are now announced by screen readers ([#61](https://github.com/Concord-Voice/Desktop/issues/61)).
+
+### Changed
+
+- **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
+- **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
+- **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
+
+### Fixed
+
+- **Server Settings:** Save Changes no longer stays off after your first save.
+- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
+- **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
+- **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
+- **Profiles:** The close button on the direct message profile now always stays reachable.
+- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
+
+### Security
+
+- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.

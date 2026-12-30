@@ -3,6 +3,10 @@ import { vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import vectorsOctets from '../../../../../docs/design/trusted-recovery-v2-vectors.json';
+
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
+  requireSupportedVersion: async () => {},
+}));
 const { recovery_jti_digest_octets, ...vectorsContext } = vectorsOctets.context;
 const vectors = {
   ...vectorsOctets,

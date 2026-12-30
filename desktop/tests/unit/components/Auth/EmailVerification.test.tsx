@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '../../../test-utils';
 import EmailVerification from '@/renderer/components/Auth/EmailVerification';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import {
   resetRuntimeServerBase,
@@ -137,6 +138,31 @@ describe('EmailVerification', () => {
     });
 
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ['hosted', undefined, true],
+    ['self-hosted', 'self-hosted', false],
+  ])('Desktop#61: a %s registration sets communityEntryPending', async (_n, type, expected) => {
+    useClientConfigStore.setState({
+      serviceDescriptor: type
+        ? ({ service: { instanceType: type }, capabilities: {} } as never)
+        : null,
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: () =>
+        Promise.resolve({ access_token: 'tok', refresh_token: 'refresh', session_id: 'sess-1' }),
+    });
+
+    render(<EmailVerification onSuccess={mockOnSuccess} />);
+    screen.getAllByRole('textbox').forEach((input, i) => {
+      fireEvent.change(input, { target: { value: String(i + 1) } });
+    });
+
+    await waitFor(() => expect(mockOnSuccess).toHaveBeenCalledOnce());
+    expect(useAuthStore.getState().communityEntryPending).toBe(expected);
+    useClientConfigStore.setState({ serviceDescriptor: null });
   });
 
   it('sets accessToken and emailVerified in auth store on success', async () => {

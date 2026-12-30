@@ -4,6 +4,10 @@ import Login from '@/renderer/components/Auth/Login';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
+  requireSupportedVersion: async () => {},
+}));
+
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
