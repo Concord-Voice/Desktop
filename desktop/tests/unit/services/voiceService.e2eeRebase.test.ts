@@ -872,7 +872,7 @@ describe('voiceService encoded transform path selection', () => {
       replaceTrack: vi.fn().mockResolvedValue(undefined),
       createEncodedStreams: vi.fn(),
     };
-    const producer = { id: 'producer-1' };
+    const producer = { id: 'producer-1', observer: { on: vi.fn() } };
     let published = false;
     const transport = {
       close: vi.fn(),

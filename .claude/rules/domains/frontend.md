@@ -670,6 +670,17 @@ An early peer `user-joined` can arrive before the authoritative `join-room` rost
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
 
+**Pausing a video producer must not disable its track or stop its RTP.** The local camera and
+screen tiles show the same `MediaStreamTrack` that is published. mediasoup-client disables that track
+on `pause()` by default, so solo mode turned both previews black when the other person left.
+`produceEncrypted` sets `disableTrackOnPause: false` for video, and `syncSentVideoTrack` sends a
+disabled copy of the track while the producer is paused: black frames for the server, a live local
+tile. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
+share: after such a gap the server did not forward the stream again to a viewer who was still
+connected. Call `syncSentVideoTrack` after `producer.replaceTrack`, and publish video only through
+`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`). Audio
+keeps the default, because a muted microphone must have a disabled track.
+
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
 consume, local transport consume, E2EE setup, and resume. After async boundaries, an invalidated
@@ -1248,8 +1259,8 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   and **unmuting while deafened also undeafens** (`undeafenForUnmute`), so the click and the UI
   agree; a server-deafened user's unmute is refused. A deafen pauses the mic through
   `enforceDeafenedMicOff` even when `toggleMute` could not act or failed, and a server-deafen
-  pauses it even without a server-mute. A client-paused producer sends silence (mediasoup-client
-  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. A mute pressed before
+  pauses it even without a server-mute. A client-paused mic sends silence (audio keeps mediasoup-client's
+  `disableTrackOnPause` default of true), so only a `resume()` leaks audio. A mute pressed before
   the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
@@ -1898,8 +1909,9 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the stored
-`scalabilityMode` says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
+unreachable. **With SVC on, a VP9 screen is always `L1T3` (temporal layers only), whatever the
+stored `scalabilityMode` says.** Keep this for the `motion` content type too: its encoder does start with
+several spatial layers, but a later change to screen content on the same producer stops it. libvpx refuses a screen-content VP9 stream with more than one spatial layer
 ("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
 no JavaScript error appears, and viewers get a black picture with working sound. Measured in
 Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`

@@ -1136,6 +1136,8 @@ class VoiceService {
   // down. Queue reset lets a successor call start immediately; generation checks
   // keep continuations already attached to an old tail from touching it (#2187).
   private videoReproduceGeneration = 0;
+  /** The disabled track copy that each paused video producer sends. */
+  private readonly pausedVideoTracks = new Map<mediasoupTypes.Producer, MediaStreamTrack>();
   private readonly videoReproduceSourceGenerations: Record<VideoReproduceSource, number> = {
     camera: 0,
     screen: 0,
@@ -2821,6 +2823,7 @@ class VoiceService {
       const track = stream.getVideoTracks()[0];
 
       await producer.replaceTrack({ track });
+      this.syncSentVideoTrack(producer);
       if (!this.isCurrentVideoProducer(token, 'camera', producer)) {
         this.stopMediaStream(stream);
         return;
@@ -2842,7 +2845,10 @@ class VoiceService {
         console.warn('liveReplaceCameraTrack failed:', errorMessage(err));
       }
     } finally {
-      if (this.isCurrentVideoProducer(token, 'camera', producer)) {
+      if (
+        this.isCurrentVideoProducer(token, 'camera', producer) &&
+        !useVoiceStore.getState().isSoloBandwidthSaving
+      ) {
         producer.resume();
       }
     }
@@ -3344,6 +3350,7 @@ class VoiceService {
 
     this.applyDegradationPreference(newProducer);
     this.producers.set('screen', newProducer);
+    this.pauseNewVideoWhenSolo('screen');
 
     // Re-wire track ended handler
     track.onended = () => {
@@ -6248,6 +6255,7 @@ class VoiceService {
 
     this.applyDegradationPreference(producer);
     this.producers.set('camera', producer);
+    this.pauseNewVideoWhenSolo('camera');
 
     // Start the session-stats monitor from the video path too, so the WebRTC HW
     // B-signal is learned in no-mic (video/screen-only) sessions (#2187 item 1). Idempotent.
@@ -6956,6 +6964,7 @@ class VoiceService {
       this.currentScreenOptions = options;
       this.currentScreenAudioCapable = stream.getAudioTracks().length > 0;
       this.producers.set('screen', producer);
+      this.pauseNewVideoWhenSolo('screen');
       committed = true;
       this.applyDegradationPreference(producer);
 
@@ -8185,6 +8194,7 @@ class VoiceService {
     const oldStream = this.localScreenStream;
     try {
       await producer.replaceTrack({ track });
+      this.syncSentVideoTrack(producer);
     } catch (err) {
       // replaceTrack rejects when the codec cannot accept the new track. Fall back to
       // close-and-reproduce, per the committed design -- keeping the old source shared
@@ -8393,6 +8403,11 @@ class VoiceService {
     this.soloNotificationTimer = setTimeout(() => {
       useVoiceStore.getState().setSoloBandwidthNotification(true);
     }, 60_000);
+  }
+
+  /** Video published while alone starts paused, on the client and on the server. */
+  private pauseNewVideoWhenSolo(source: 'camera' | 'screen'): void {
+    if (useVoiceStore.getState().isSoloBandwidthSaving) this.pauseLocalProducer(source);
   }
 
   private exitSoloBandwidthSaving(): void {
@@ -12446,7 +12461,7 @@ class VoiceService {
    * onRtpSender runs synchronously before createOffer() and before the server-side
    * produce event, so an attachment failure cannot publish a plaintext frame.
    */
-  private produceEncrypted(
+  private async produceEncrypted(
     transport: mediasoupTypes.Transport,
     options: mediasoupTypes.ProducerOptions,
     micStream?: MediaStream
@@ -12455,8 +12470,14 @@ class VoiceService {
     const codecFamily =
       options.track?.kind === 'audio' ? 'opus' : codecFamilyFromMimeType(options.codec?.mimeType);
 
-    return transport.produce({
+    const isVideo = options.track?.kind === 'video';
+
+    const producer = await transport.produce({
       ...options,
+      // The local tiles show the published video track, so a pause must not disable it.
+      // syncSentVideoTrack sends black frames instead. The microphone keeps the default:
+      // a muted mic must have a disabled track.
+      ...(isVideo && { disableTrackOnPause: false }),
       onRtpSender: (sender) => {
         try {
           this.applyEncryptTransform(sender, codecFamily, source, micStream);
@@ -12474,6 +12495,36 @@ class VoiceService {
           throw err;
         }
       },
+    });
+    if (isVideo) {
+      for (const event of ['pause', 'resume', 'close'] as const) {
+        producer.observer.on(event, () => this.syncSentVideoTrack(producer));
+      }
+    }
+    return producer;
+  }
+
+  /**
+   * While a video producer is paused, send a disabled copy of its track: black frames for
+   * the server, a live picture in the local tile. Do not stop the RTP instead (zeroRtpOnPause
+   * or an inactive encoding): the server then does not forward the stream to a viewer who is
+   * still connected after the resume. Call this again after `producer.replaceTrack`.
+   */
+  private syncSentVideoTrack(producer: mediasoupTypes.Producer): void {
+    const previous = this.pausedVideoTracks.get(producer);
+    this.pausedVideoTracks.delete(producer);
+    // A copy keeps the camera or the capture running until it is stopped.
+    previous?.stop();
+    if (producer.closed || !producer.track) return;
+
+    let track = producer.track;
+    if (producer.paused) {
+      track = track.clone();
+      track.enabled = false;
+      this.pausedVideoTracks.set(producer, track);
+    }
+    producer.rtpSender?.replaceTrack(track).catch((err: unknown) => {
+      console.warn('[video] Could not switch the sent track:', errorMessage(err));
     });
   }
 
