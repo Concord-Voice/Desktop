@@ -236,6 +236,58 @@ export function migrateLegacySidebarState(candidate: unknown): SidebarProfiles {
   return resolveLegacySidebarProfiles(candidate, true);
 }
 
+type ServerLayout = Pick<
+  LayoutState,
+  'serverBarHeight' | 'folderBarHeight' | 'serverFolders' | 'serverOrder'
+>;
+
+const clampServerBarHeight = (height: number): number => Math.max(36, Math.min(64, height));
+const clampFolderBarHeight = (height: number): number => Math.max(24, Math.min(48, height));
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+
+const isServerFolder = (
+  value: unknown
+): value is { id: string; name: unknown; serverIds: unknown[] } =>
+  isRecord(value) &&
+  isString(value.id) &&
+  Array.isArray(value.serverIds) &&
+  // Without a name, keep the folder only for the servers it groups.
+  (isString(value.name) || value.serverIds.some(isString));
+
+/** Keep the readable entries. A list with entries but none readable counts as damaged. */
+function readList<T>(value: unknown, isItem: (item: unknown) => item is T): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter(isItem);
+  return items.length > 0 || value.length === 0 ? items : undefined;
+}
+
+/**
+ * Read the server layout from saved or synced data. A field that cannot be read is left out, so
+ * the caller keeps its own value. Damaged list entries are dropped and bar heights are clamped.
+ */
+export function readServerLayout(candidate: unknown): Partial<ServerLayout> {
+  const source = isRecord(candidate) ? candidate : {};
+  const layout: Partial<ServerLayout> = {};
+  if (Number.isFinite(source.serverBarHeight)) {
+    layout.serverBarHeight = clampServerBarHeight(source.serverBarHeight as number);
+  }
+  if (Number.isFinite(source.folderBarHeight)) {
+    layout.folderBarHeight = clampFolderBarHeight(source.folderBarHeight as number);
+  }
+  const folders = readList(source.serverFolders, isServerFolder);
+  if (folders) {
+    layout.serverFolders = folders.map((folder) => ({
+      ...folder,
+      name: isString(folder.name) ? folder.name : 'Folder',
+      serverIds: folder.serverIds.filter(isString),
+    }));
+  }
+  const order = readList(source.serverOrder, isString);
+  if (order) layout.serverOrder = order;
+  return layout;
+}
+
 interface LayoutState {
   sidebarProfiles: SidebarProfiles;
   sidebarLayoutsDecoupled: boolean;
@@ -369,10 +421,10 @@ export const useLayoutStore = wrapStore(
               }),
 
             setServerBarHeight: (height: number) =>
-              set({ serverBarHeight: Math.max(36, Math.min(64, height)) }),
+              set({ serverBarHeight: clampServerBarHeight(height) }),
 
             setFolderBarHeight: (height: number) =>
-              set({ folderBarHeight: Math.max(24, Math.min(48, height)) }),
+              set({ folderBarHeight: clampFolderBarHeight(height) }),
 
             clearUserContent: () => set({ serverFolders: [], serverOrder: [] }),
 
@@ -458,7 +510,11 @@ export const useLayoutStore = wrapStore(
               const state = isRecord(persistedState) ? persistedState : {};
               return {
                 ...currentState,
-                ...omitObsoleteSidebarFields(state),
+                ...readServerLayout(state),
+                interfaceLocked:
+                  typeof state.interfaceLocked === 'boolean'
+                    ? state.interfaceLocked
+                    : currentState.interfaceLocked,
                 sidebarProfiles: normalizeSidebarProfiles(state.sidebarProfiles),
                 sidebarLayoutsDecoupled:
                   typeof state.sidebarLayoutsDecoupled === 'boolean'
