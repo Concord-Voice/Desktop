@@ -52,10 +52,8 @@ export function useImageContrastBackdrop(
   enabled = true
 ): { backdrop: CachedBackdrop; onImageLoad: (img: HTMLImageElement) => void } {
   const [computed, setComputed] = useState<{ src: string; value: CachedBackdrop } | null>(null);
-  const backdrop: CachedBackdrop =
-    !enabled || !src
-      ? null
-      : (backdropCache.get(src) ?? (computed?.src === src ? computed.value : null));
+  const own = computed?.src === src ? computed?.value : null;
+  const backdrop: CachedBackdrop = enabled && src ? (backdropCache.get(src) ?? own ?? null) : null;
 
   const onImageLoad = useCallback(
     (img: HTMLImageElement) => {

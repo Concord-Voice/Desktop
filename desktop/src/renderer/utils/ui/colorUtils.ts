@@ -211,10 +211,13 @@ export function isValidPalette(c: unknown): c is CustomColors {
   );
 }
 
+function luminanceContrast(a: number, b: number): number {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 /** WCAG 2.1 contrast ratio between two hex colours. */
 export function contrastRatio(a: string, b: string): number {
-  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
+  return luminanceContrast(relativeLuminance(a), relativeLuminance(b));
 }
 
 export const LIGHT_NEUTRAL_BACKDROP = '#f0f2f5';
@@ -250,18 +253,16 @@ export function analyzeRgbaForNeutralBackdrop(
     visible += alpha;
     const luminance = rgbLuminance(data[i], data[i + 1], data[i + 2]);
     for (const side of [light, dark]) {
-      const [hi, lo] =
-        luminance > side.luminance ? [luminance, side.luminance] : [side.luminance, luminance];
-      const ratio = (hi + 0.05) / (lo + 0.05);
+      const ratio = luminanceContrast(luminance, side.luminance);
       side.total += ratio * alpha;
       if (ratio < MIN_GRAPHIC_CONTRAST) side.failing += alpha;
     }
   }
   if (visible === 0 || transparent < pixelCount * MIN_TRANSPARENT_SHARE) return null;
   if (Math.min(light.failing, dark.failing) > visible * MAX_LOW_CONTRAST_SHARE) return null;
-  const lightWins =
-    light.failing === dark.failing ? light.total >= dark.total : light.failing < dark.failing;
-  return lightWins ? LIGHT_NEUTRAL_BACKDROP : DARK_NEUTRAL_BACKDROP;
+  // Fewer failing pixels wins; on a tie, the higher overall contrast does.
+  const lead = dark.failing - light.failing || light.total - dark.total;
+  return lead >= 0 ? LIGHT_NEUTRAL_BACKDROP : DARK_NEUTRAL_BACKDROP;
 }
 
 /**
