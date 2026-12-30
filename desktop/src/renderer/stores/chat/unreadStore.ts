@@ -58,7 +58,8 @@ interface UnreadState {
   // Channel ID -> { serverId, unread count } across EVERY server, unlike
   // `unreadCounts` which holds only the active server's channels. Seeded from
   // the bulk /servers/unread-status `channels` field and maintained live by the
-  // WS handler. Mute-UNAWARE by construction: the seed cannot filter by mute
+  // WS handler; the owning per-server response replaces its server's rows, and
+  // `setUnreadCount` records a count left behind. Mute-UNAWARE by construction: the seed cannot filter by mute
   // (no server-side mute resolution exists) so consumers filter at read time
   // with isChannelMutedInMaps (#2403).
   allUnreadCounts: Map<string, { serverId: string; count: number }>;
@@ -68,10 +69,14 @@ interface UnreadState {
   // Channels mutated locally since `beginChannelUnreadSeed`. The fence that
   // stops an in-flight bulk seed from overwriting fresher local state.
   channelUnreadDirty: Set<string>;
-  // Channel ID -> identity of its latest local read or arrival. Unlike the
-  // dirty set it outlives the bulk seed window, so a per-server response can
-  // tell which channels changed after its own request began (#13).
-  channelUnreadRevisions: Map<string, symbol>;
+  // Channel ID -> identity of its latest local change, and of its latest read.
+  // Unlike the dirty set it outlives the bulk seed window, so any response can
+  // tell what happened to a channel after its own request began (#13).
+  channelUnreadRevisions: Map<string, { read: symbol | undefined }>;
+  // Server ID -> request whose response its `allUnreadCounts` rows came from. A
+  // response to an earlier request must not erase them, whatever order the bulk
+  // and per-server responses land in (#13).
+  serverDetailRequests: Map<string, number>;
 
   // Server-dot decisions made while the bulk seed is in flight. The channel
   // fence alone cannot stop server_ids from resurrecting a read server (#3773).
@@ -91,7 +96,12 @@ interface UnreadState {
   serverUnreadSeedPending: boolean;
   // Shared identity and request-time membership, invalidated by clearAll and
   // replaced by a successor seed even when it belongs to another hook instance.
-  channelUnreadSeedRequest: { id: symbol; serverIds: Set<string> } | null;
+  channelUnreadSeedRequest: {
+    id: symbol;
+    serverIds: Set<string>;
+    order: number;
+    start: LocalUnreads;
+  } | null;
 
   // Channel or DM conversation ID -> mention count (subset of unreadCounts where user was @mentioned)
   mentionCounts: Map<string, number>;
@@ -100,10 +110,10 @@ interface UnreadState {
   serverUnreadSet: Set<string>;
 
   // Subset of serverUnreadSet whose membership was decided by a mute-AWARE
-  // source (unread_notify, the per-channel fetch, the mute-toggle recompute,
-  // the DND-off refresh, and complete merged detail for pending channel reads —
-  // all resolve channel-wins mutes before marking). Other bulk seed decisions
-  // remain mute-UNAWARE (see the KNOWN CEILING in useServerChannelSubscriptions).
+  // source (unread_notify with a channel, the per-channel fetch, the mute-toggle
+  // recompute, the DND-off refresh, and complete bulk channel detail — all
+  // resolve channel-wins mutes before marking). A dot taken from `server_ids`
+  // alone, for a server without complete detail, stays mute-UNAWARE.
   // Consumers that suppress dots for muted servers (ServerBar) must trust a
   // precise entry outright — it already means "has an unmuted unread", so a
   // channel explicitly unmuted under a muted server still shows its dot — and
@@ -128,8 +138,13 @@ interface UnreadState {
   // Replaces the per-channel map for `serverId` (the active server). Pass the
   // owning server id so the mute-toggle recompute can tell whether the counts
   // are still current; omit only from non-server-scoped call sites.
-  // With a server id, that server's cross-server rows are replaced too.
-  setInitialUnreads: (counts: Map<string, number>, serverId?: string | null) => void;
+  // With a server id, that server's cross-server rows are replaced too, on the
+  // authority of the request numbered `order` (the newest one by default).
+  setInitialUnreads: (
+    counts: Map<string, number>,
+    serverId?: string | null,
+    order?: number
+  ) => void;
   // Pass the owning server so a later read can resolve whose dot to clear.
   setUnreadCount: (channelId: string, count: number, serverId?: string | null) => void;
   incrementUnread: (channelId: string) => void;
@@ -178,11 +193,36 @@ interface UnreadState {
   // The channel-wins flag is a subset of precise, so it is dropped in lockstep.
   demoteServerPrecise: (serverId: string) => void;
   clearServerUnread: (serverId: string) => void;
-  // Re-derive the dot from complete channel detail and the current mutes. Call
-  // only for a server in allUnreadCompleteServerIds.
-  reconcileServerUnread: (serverId: string) => void;
+  // Re-derive each dot from complete channel detail and the current mutes. Call
+  // only for servers in allUnreadCompleteServerIds.
+  reconcileServerUnreads: (serverIds: string[]) => void;
   markServerMention: (serverId: string) => void;
   clearServerMention: (serverId: string) => void;
+}
+
+type LocalUnreads = Pick<UnreadState, 'allUnreadCounts' | 'channelUnreadRevisions'>;
+
+let lastUnreadRequest = 0;
+/** Number an unread request, before it is sent, so responses can be ordered. */
+export const nextUnreadRequest = () => (lastUnreadRequest += 1);
+
+/**
+ * Combine a response's count for one channel with what changed locally since its
+ * request began. After a read (or a count set on leaving), only the local value
+ * is right. After arrivals alone, the local base may be missing or stale (before
+ * the first seed, or after DND dropped notifies), so the response wins unless it
+ * holds fewer messages than arrived since (#13).
+ */
+export function mergeLocalUnread(
+  channelId: string,
+  responseCount: number,
+  start: LocalUnreads,
+  now: LocalUnreads
+): number {
+  const local = now.allUnreadCounts.get(channelId)?.count ?? 0;
+  const readBefore = start.channelUnreadRevisions.get(channelId)?.read;
+  if (now.channelUnreadRevisions.get(channelId)?.read !== readBefore) return local;
+  return Math.max(responseCount, local - (start.allUnreadCounts.get(channelId)?.count ?? 0));
 }
 
 function recordServerUnreadMutation(state: UnreadState, serverId: string): Set<string> {
@@ -192,13 +232,12 @@ function recordServerUnreadMutation(state: UnreadState, serverId: string): Set<s
   return new Set(state.serverUnreadDirty).add(serverId);
 }
 
-function recordChannelChange(state: UnreadState, channelId: string) {
+function recordChannelChange(state: UnreadState, channelId: string, isRead: boolean) {
   return {
     channelUnreadDirty: new Set(state.channelUnreadDirty).add(channelId),
-    channelUnreadRevisions: new Map(state.channelUnreadRevisions).set(
-      channelId,
-      Symbol('channel-unread')
-    ),
+    channelUnreadRevisions: new Map(state.channelUnreadRevisions).set(channelId, {
+      read: isRead ? Symbol('channel-read') : state.channelUnreadRevisions.get(channelId)?.read,
+    }),
   };
 }
 
@@ -255,16 +294,57 @@ function hasRemainingServerUnread(
 }
 
 function mergedServerUnread(allCounts: UnreadState['allUnreadCounts'], serverId: string) {
+  let muted = false;
   let unread = false;
   let channelWins = false;
   for (const [channelId, entry] of allCounts) {
-    if (entry.serverId !== serverId || entry.count <= 0 || isChannelMuted(channelId, serverId)) {
+    if (entry.serverId !== serverId || entry.count <= 0) continue;
+    if (isChannelMuted(channelId, serverId)) {
+      muted = true;
       continue;
     }
     unread = true;
     channelWins ||= hasChannelMuteOverride(channelId);
   }
-  return { unread, channelWins };
+  return { muted, unread, channelWins };
+}
+
+/** Keep the old identity when nothing changed, so subscribers do not re-render. */
+function unlessEqual(previous: Set<string>, next: Set<string>): Set<string> {
+  return previous.size === next.size && [...next].every((id) => previous.has(id)) ? previous : next;
+}
+
+/** Overlay on the bulk rows in `next` everything known to be newer than its request. */
+function keepNewerThanSeed(
+  next: UnreadState['allUnreadCounts'],
+  state: UnreadState,
+  order: number,
+  start: LocalUnreads
+): void {
+  const hasNewerDetail = (serverId: string) =>
+    (state.serverDetailRequests.get(serverId) ?? 0) > order;
+  for (const [channelId, local] of state.allUnreadCounts) {
+    if (hasNewerDetail(local.serverId)) next.set(channelId, local);
+  }
+  for (const channelId of state.channelUnreadDirty) {
+    const local = state.allUnreadCounts.get(channelId);
+    if (!local) {
+      // Read during the window: it stays absent rather than being re-added.
+      next.delete(channelId);
+    } else if (!hasNewerDetail(local.serverId)) {
+      const count = mergeLocalUnread(channelId, next.get(channelId)?.count ?? 0, start, state);
+      if (count > 0) next.set(channelId, { serverId: local.serverId, count });
+    }
+  }
+}
+
+/** A dot lit during the seed window without naming its channel has no row. */
+function hasServerOnlyMark(state: UnreadState, serverId: string): boolean {
+  return (
+    state.serverUnreadDirty.has(serverId) &&
+    state.serverUnreadSet.has(serverId) &&
+    !state.serverUnreadPreciseSet.has(serverId)
+  );
 }
 
 /** Set each server's dot from its complete merged detail and the current mutes. */
@@ -291,15 +371,16 @@ function deriveServerUnreads(
     } else {
       unread.delete(serverId);
       precise.delete(serverId);
-      mentions = withoutServer(mentions, serverId);
+      // A muted mention is still unread, so unmuting must bring it back.
+      if (!remaining.muted) mentions = withoutServer(mentions, serverId);
     }
     if (remaining.channelWins) channelWins.add(serverId);
     else channelWins.delete(serverId);
   }
   return {
-    serverUnreadSet: unread,
-    serverUnreadPreciseSet: precise,
-    serverUnreadChannelWinsSet: channelWins,
+    serverUnreadSet: unlessEqual(state.serverUnreadSet, unread),
+    serverUnreadPreciseSet: unlessEqual(state.serverUnreadPreciseSet, precise),
+    serverUnreadChannelWinsSet: unlessEqual(state.serverUnreadChannelWinsSet, channelWins),
     serverMentionSet: mentions,
   };
 }
@@ -315,7 +396,8 @@ export const useUnreadStore = wrapStore(
         allUnreadCounts: new Map(),
         allUnreadCompleteServerIds: new Set<string>(),
         channelUnreadDirty: new Set<string>(),
-        channelUnreadRevisions: new Map<string, symbol>(),
+        channelUnreadRevisions: new Map(),
+        serverDetailRequests: new Map<string, number>(),
         serverUnreadDirty: new Set<string>(),
         serverUnreadReadDirty: new Set<string>(),
         serverReadDirty: new Set<string>(),
@@ -329,7 +411,11 @@ export const useUnreadStore = wrapStore(
         serverUnreadChannelWinsSet: new Set(),
         serverMentionSet: new Set(),
 
-        setInitialUnreads: (counts: Map<string, number>, serverId: string | null = null) =>
+        setInitialUnreads: (
+          counts: Map<string, number>,
+          serverId: string | null = null,
+          order: number = nextUnreadRequest()
+        ) =>
           set((state) => {
             const next = {
               unreadCounts: new Map(counts),
@@ -344,7 +430,11 @@ export const useUnreadStore = wrapStore(
               [...state.allUnreadCounts].filter(([, entry]) => entry.serverId !== serverId)
             );
             for (const [channelId, count] of counts) nextAll.set(channelId, { serverId, count });
-            return { ...next, allUnreadCounts: nextAll };
+            return {
+              ...next,
+              allUnreadCounts: nextAll,
+              serverDetailRequests: new Map(state.serverDetailRequests).set(serverId, order),
+            };
           }),
 
         setUnreadCount: (channelId: string, count: number, serverId: string | null = null) =>
@@ -361,7 +451,7 @@ export const useUnreadStore = wrapStore(
             return {
               unreadCounts: next,
               allUnreadCounts: nextAll,
-              ...recordChannelChange(state, channelId),
+              ...recordChannelChange(state, channelId, true),
             };
           }),
 
@@ -392,7 +482,7 @@ export const useUnreadStore = wrapStore(
               // this channel's older count (#13).
               return {
                 recentUnreadTargets: nextRecent,
-                ...recordChannelChange(state, channelId),
+                ...recordChannelChange(state, channelId, true),
               };
             }
             const nextUnread = new Map(state.unreadCounts);
@@ -419,7 +509,7 @@ export const useUnreadStore = wrapStore(
               // A read during a bulk-seed window is the mirror of a bump: the
               // local state is fresher than the snapshot the server is computing,
               // and without this the seed re-adds a channel the user just read.
-              ...recordChannelChange(state, channelId),
+              ...recordChannelChange(state, channelId, true),
               ...(clearOwnedServer ? clearServerIndicators(state, serverId) : {}),
               // Even an incomplete positive owner read must survive until the
               // detailed response supplies the missing completeness proof.
@@ -433,6 +523,7 @@ export const useUnreadStore = wrapStore(
             const nextMention = new Map(state.mentionCounts);
             const nextAll = new Map(state.allUnreadCounts);
             const nextDirty = new Set(state.channelUnreadDirty);
+            const nextRevisions = new Map(state.channelUnreadRevisions);
             const channelIds = new Set([
               ...state.unreadCounts.keys(),
               ...state.allUnreadCounts.keys(),
@@ -446,12 +537,14 @@ export const useUnreadStore = wrapStore(
               nextMention.delete(channelId);
               nextAll.delete(channelId);
               nextDirty.add(channelId);
+              nextRevisions.set(channelId, { read: Symbol('channel-read') });
             }
             return {
               unreadCounts: nextUnread,
               mentionCounts: nextMention,
               allUnreadCounts: nextAll,
               channelUnreadDirty: nextDirty,
+              channelUnreadRevisions: nextRevisions,
               serverReadDirty: state.serverUnreadSeedPending
                 ? new Set(state.serverReadDirty).add(serverId)
                 : state.serverReadDirty,
@@ -465,15 +558,23 @@ export const useUnreadStore = wrapStore(
 
         beginChannelUnreadSeed: (serverIds = new Set<string>()) => {
           const id = Symbol('channel-unread-seed');
-          set({
+          set((state) => ({
             channelUnreadDirty: new Set<string>(),
             serverUnreadDirty: new Set<string>(),
             serverUnreadReadDirty: new Set<string>(),
             serverReadDirty: new Set<string>(),
             serverUnreadSeedPending: true,
-            channelUnreadSeedRequest: { id, serverIds: new Set(serverIds) },
+            channelUnreadSeedRequest: {
+              id,
+              serverIds: new Set(serverIds),
+              order: nextUnreadRequest(),
+              start: {
+                allUnreadCounts: state.allUnreadCounts,
+                channelUnreadRevisions: state.channelUnreadRevisions,
+              },
+            },
             allUnreadCompleteServerIds: new Set<string>(),
-          });
+          }));
           return id;
         },
 
@@ -491,7 +592,12 @@ export const useUnreadStore = wrapStore(
         // `max()` would resurrect a channel the user just read; taking the seed
         // would drop a message that just arrived. Only "who changed" separates
         // them. `beginChannelUnreadSeed` opens the window; anything mutated
-        // inside it keeps its local value and the seed loses that key alone.
+        // inside it goes through `mergeLocalUnread`, which tells the two apart.
+        //
+        // Rows from a per-server response to a request begun after this one are
+        // newer, so they stay (#13). A channel only this snapshot lists is added
+        // all the same: hiding a real unread is worse than a dot that the next
+        // open of that server clears (#3773).
         //
         // Sibling precedent: `setInitialServerUnreads` below takes the same
         // shape for the same reason — the bulk seed is authoritative for
@@ -512,33 +618,27 @@ export const useUnreadStore = wrapStore(
         // delivery gate, which is server-side and out of this PR's scope.
         setInitialChannelUnreads: (rows, preserveDirty, completeServerIds) =>
           set((state) => {
+            const request = state.channelUnreadSeedRequest;
+            const order = request?.order ?? nextUnreadRequest();
             const next = new Map<string, { serverId: string; count: number }>();
             for (const r of rows) {
-              if (
-                preserveDirty &&
-                (state.channelUnreadDirty.has(r.channelId) || state.serverReadDirty.has(r.serverId))
-              )
-                continue;
+              if (preserveDirty && state.serverReadDirty.has(r.serverId)) continue;
               next.set(r.channelId, { serverId: r.serverId, count: r.count });
             }
-            if (preserveDirty) {
-              // Carry every locally-changed entry across verbatim. A channel
-              // read during the window has no entry to carry, which is exactly
-              // right — it stays absent rather than being re-added by the seed.
-              for (const channelId of state.channelUnreadDirty) {
-                const local = state.allUnreadCounts.get(channelId);
-                if (local) next.set(channelId, local);
-              }
-            }
+            if (preserveDirty) keepNewerThanSeed(next, state, order, request?.start ?? state);
             const complete = new Set<string>();
+            const detailRequests = new Map(state.serverDetailRequests);
             for (const serverId of completeServerIds ?? []) {
               // Newly joined servers were absent from the request, and leaving
               // removes request membership even if the same server is rejoined.
-              if (state.channelUnreadSeedRequest?.serverIds.has(serverId)) complete.add(serverId);
+              if (!request?.serverIds.has(serverId)) continue;
+              detailRequests.set(serverId, Math.max(order, detailRequests.get(serverId) ?? 0));
+              if (!hasServerOnlyMark(state, serverId)) complete.add(serverId);
             }
             return {
               allUnreadCounts: next,
               allUnreadCompleteServerIds: complete,
+              serverDetailRequests: detailRequests,
               channelUnreadDirty: new Set<string>(),
             };
           }),
@@ -553,7 +653,7 @@ export const useUnreadStore = wrapStore(
             next.set(channelId, { serverId, count: (prev?.count ?? 0) + 1 });
             return {
               allUnreadCounts: next,
-              ...recordChannelChange(state, channelId),
+              ...recordChannelChange(state, channelId, false),
               recentUnreadTargets: pushRecentUnreadTarget(state.recentUnreadTargets, {
                 type: 'channel',
                 targetId: channelId,
@@ -565,26 +665,22 @@ export const useUnreadStore = wrapStore(
         clearServerChannelUnreads: (serverId: string) =>
           set((state) => {
             const next = new Map(state.allUnreadCounts);
-            let removed = false;
             for (const [channelId, entry] of state.allUnreadCounts) {
-              if (entry.serverId !== serverId) continue;
-              next.delete(channelId);
-              removed = true;
+              if (entry.serverId === serverId) next.delete(channelId);
             }
-            const complete = withoutServer(state.allUnreadCompleteServerIds, serverId);
             const request = state.channelUnreadSeedRequest;
             const nextRequest = request?.serverIds.has(serverId)
               ? { ...request, serverIds: withoutServer(request.serverIds, serverId) }
               : request;
-            if (
-              !removed &&
-              complete === state.allUnreadCompleteServerIds &&
-              nextRequest === request
-            )
-              return state;
             return {
               allUnreadCounts: next,
-              allUnreadCompleteServerIds: complete,
+              allUnreadCompleteServerIds: withoutServer(state.allUnreadCompleteServerIds, serverId),
+              // Retire per-server requests begun before the departure, so a
+              // rejoin does not receive them.
+              serverReadVersions: new Map(state.serverReadVersions).set(
+                serverId,
+                Symbol('server-left')
+              ),
               channelUnreadSeedRequest: nextRequest,
             };
           }),
@@ -600,7 +696,8 @@ export const useUnreadStore = wrapStore(
             allUnreadCounts: new Map(),
             allUnreadCompleteServerIds: new Set<string>(),
             channelUnreadDirty: new Set<string>(),
-            channelUnreadRevisions: new Map<string, symbol>(),
+            channelUnreadRevisions: new Map(),
+            serverDetailRequests: new Map<string, number>(),
             serverUnreadDirty: new Set<string>(),
             serverUnreadReadDirty: new Set<string>(),
             serverReadDirty: new Set<string>(),
@@ -631,9 +728,9 @@ export const useUnreadStore = wrapStore(
             return state;
           }),
 
-        // Ordinary bulk decisions from /servers/unread-status are mute-UNAWARE,
-        // so preserve rather than fabricate precise flags. Complete merged detail
-        // can mute-resolve a pending channel read below. This request and the
+        // `server_ids` from /servers/unread-status is mute-UNAWARE, so preserve
+        // rather than fabricate precise flags for a server without complete
+        // detail. Servers with complete detail are derived below. This request and the
         // active server's per-channel fetch fire
         // independently, so the bulk response can land AFTER a mute-aware path has
         // already promoted a server to precise. Unconditionally clearing here
@@ -701,6 +798,11 @@ export const useUnreadStore = wrapStore(
               precise && channelWins && !state.serverUnreadChannelWinsSet.has(serverId);
             const nextDirty = recordServerUnreadMutation(state, serverId);
             const nextReadDirty = withoutServer(state.serverUnreadReadDirty, serverId);
+            // A mark that names no channel leaves no row, so the rows no longer
+            // tell the whole story and must not be used to clear this dot.
+            const nextComplete = precise
+              ? state.allUnreadCompleteServerIds
+              : withoutServer(state.allUnreadCompleteServerIds, serverId);
             // No-op only when the server is already flagged AND neither its
             // precision nor its channel-wins protection needs upgrading (an
             // approximate entry can be promoted to precise by a later mute-aware
@@ -709,6 +811,7 @@ export const useUnreadStore = wrapStore(
               alreadyUnread &&
               !needsPrecise &&
               !needsChannelWins &&
+              nextComplete === state.allUnreadCompleteServerIds &&
               nextDirty === state.serverUnreadDirty &&
               nextReadDirty === state.serverUnreadReadDirty
             )
@@ -726,6 +829,7 @@ export const useUnreadStore = wrapStore(
               serverUnreadSet: nextUnread,
               serverUnreadPreciseSet: nextPrecise,
               serverUnreadChannelWinsSet: nextChannelWins,
+              allUnreadCompleteServerIds: nextComplete,
               serverUnreadDirty: nextDirty,
               serverUnreadReadDirty: nextReadDirty,
             };
@@ -770,8 +874,8 @@ export const useUnreadStore = wrapStore(
             return next;
           }),
 
-        reconcileServerUnread: (serverId: string) =>
-          set((state) => deriveServerUnreads(state, [serverId])),
+        reconcileServerUnreads: (serverIds: string[]) =>
+          set((state) => deriveServerUnreads(state, serverIds)),
 
         markServerMention: (serverId: string) =>
           set((state) => {

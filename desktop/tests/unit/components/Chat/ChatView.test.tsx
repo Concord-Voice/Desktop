@@ -7,7 +7,13 @@ import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useNotificationPrefsStore } from '@/renderer/stores/ui/notificationPrefsStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { MANAGE_CHANNELS, PIN_MESSAGES } from '@/renderer/utils/policy/permissions';
-import { mockUser, mockChannel, mockMessage, mockMessage2 } from '../../../mocks/fixtures';
+import {
+  mockUser,
+  mockChannel,
+  mockMessage,
+  mockMessage2,
+  mockServer,
+} from '../../../mocks/fixtures';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SearchPanelModule from '@/renderer/components/Chat/SearchPanel';
 
@@ -485,8 +491,11 @@ describe('ChatView', () => {
 
   it('handleUnseenOnLeave sets unread count and marks an unmuted server unread (precise)', () => {
     useNotificationPrefsStore.getState().clearAll();
-    useChannelStore.setState({ activeChannelId: 'channel-1' });
-    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
     render(<ChatView />);
 
     const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
@@ -511,8 +520,11 @@ describe('ChatView', () => {
     // A muted channel's leftover unread must not light the server (#84 P2).
     useNotificationPrefsStore.getState().clearAll();
     useNotificationPrefsStore.getState().setMute('channel', 'channel-1', true, null);
-    useChannelStore.setState({ activeChannelId: 'channel-1' });
-    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
     render(<ChatView />);
 
     const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
@@ -537,8 +549,9 @@ describe('ChatView', () => {
     useChannelStore.setState({
       activeChannelId: 'channel-1',
       channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: { 'server-1': ['channel-1'] },
     });
-    useServerStore.setState({ activeServerId: 'server-1' });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
     render(<ChatView />);
     const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
 
@@ -558,6 +571,39 @@ describe('ChatView', () => {
       useUnreadStore.getState().clearUnread('channel-1');
     });
     expect(useUnreadStore.getState().serverUnreadSet.size).toBe(0);
+  });
+
+  it.each([
+    [
+      'sign-out',
+      () => {
+        // The clears gracefulReset() runs before React unmounts the list.
+        useServerStore.getState().clearServers();
+        useChannelStore.getState().clearChannels();
+        useUnreadStore.getState().clearAll();
+      },
+    ],
+    ['leaving the server', () => useServerStore.getState().removeServer('server-1')],
+    ['losing the channel', () => useChannelStore.getState().removeChannel('channel-1')],
+  ])('writes no unread count back after %s (#13)', (_event, tearDown) => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
+    render(<ChatView />);
+    // The list unmounts after the teardown, with the callback of its last render.
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+    act(tearDown);
+    act(() => onUnseenOnLeave(5));
+
+    const state = useUnreadStore.getState();
+    expect(state.unreadCounts.size).toBe(0);
+    expect(state.allUnreadCounts.size).toBe(0);
+    expect(state.serverUnreadSet.size).toBe(0);
   });
 
   // ── onLatestSeen (read marker while viewing, #2006) ──

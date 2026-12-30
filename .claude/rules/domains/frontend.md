@@ -80,17 +80,26 @@ server's response or a genuinely newer request. Keep this authority independent
 of the bulk seed window, which may complete or be replaced in either order.
 
 Every owning per-server read goes through `hooks/messaging/refreshServerUnreads.ts`
-(the server-switch fetch and the DND-off refresh). Its response replaces that
-server's rows in `allUnreadCounts`, so a channel read on another device cannot
-keep the dot lit. A channel changed locally since the request began
-(`channelUnreadRevisions`) keeps its local value, and a row the bulk seed delivered
-meanwhile is kept. `clearUnread` records a read even when no count is known yet.
+(the server-switch fetch, repeated after a reconnect, and the DND-off refresh). It
+refuses a malformed response, then replaces that server's rows in `allUnreadCounts`,
+so a channel read on another device cannot keep the dot lit. Combine any unread
+response with later local changes through `mergeLocalUnread`: after a read
+(`channelUnreadRevisions`) the local value wins, and after arrivals alone the
+response wins unless it holds fewer messages than arrived since.
+`clearUnread` records a read even when no count is known yet. Number each request
+with `nextUnreadRequest` before sending it. An older response never erases rows from
+a newer one, but a channel that only the older bulk response lists is still added:
+hiding a real unread is worse than a dot that the next open of that server clears.
 
-Complete bulk detail, not `server_ids`, decides a dot, so a server whose only
+Where complete bulk detail exists, it decides a dot instead of `server_ids`, unless a
+newer server-level decision was made during the request. So a server whose only
 unreads are muted stays dark, and a mute change re-derives background servers from
-the same detail. Rows for a server left and rejoined during the request are
-ignored. A writer that marks a channel unread passes the channel's own server to
-`setUnreadCount`; `activeServerId` can already name the next server on unmount.
+the same detail. A mark that names no channel withdraws that server's completeness,
+because no row explains its dot. Bulk rows and `server_ids` for a server joined, or
+left and rejoined, during the request are ignored. A writer that marks a channel
+unread passes the channel's own server to `setUnreadCount`; `activeServerId` can
+already name the next server on unmount. An unmount writer must also check that the
+server and channel still exist, because sign-out and departure clear the stores first.
 
 ### Account-owned Settings saves and visit cleanup
 

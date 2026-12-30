@@ -121,6 +121,35 @@ describe('useDNDTransitionRefresh', () => {
     });
   });
 
+  it.each([
+    ['a text count', [{ channel_id: CHANNEL_A, unread_count: '5' }]],
+    ['no channel id', [{ unread_count: 5 }]],
+    ['a non-list', 7],
+  ])('keeps the known counts when the response has %s (#13)', async (_case, unreads) => {
+    useUnreadStore.getState().setInitialUnreads(new Map([[CHANNEL_B, 2]]), SERVER_ID);
+    useMemberStore.setState({ selfStatus: 'dnd' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    renderHook(() => useDNDTransitionRefresh());
+    mockApiFetch.mockResolvedValueOnce(mockUnreadResponse(unreads as never));
+    act(() => useMemberStore.getState().setSelfStatus('online'));
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect([...useUnreadStore.getState().unreadCounts]).toEqual([[CHANNEL_B, 2]]);
+    warn.mockRestore();
+  });
+
+  it('ignores a response from before the user left and rejoined the server (#13)', async () => {
+    useMemberStore.setState({ selfStatus: 'dnd' });
+    renderHook(() => useDNDTransitionRefresh());
+    let respond!: (value: unknown) => void;
+    mockApiFetch.mockReturnValueOnce(new Promise((resolve) => (respond = resolve)));
+    act(() => useMemberStore.getState().setSelfStatus('online'));
+    act(() => useUnreadStore.getState().clearServerChannelUnreads(SERVER_ID));
+    await act(async () =>
+      respond(mockUnreadResponse([{ channel_id: CHANNEL_A, unread_count: 5 }]))
+    );
+    expect(useUnreadStore.getState().unreadCounts.size).toBe(0);
+  });
+
   it('does not mark the server unread when every refetched unread channel is muted', async () => {
     // #84 acceptance criterion (epic #1029 close audit): per-target mutes now
     // govern the server dot. Pre-seed the flag so we can prove it gets CLEARED

@@ -28,6 +28,7 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
 }));
 
+import { refreshServerUnreads } from '@/renderer/hooks/messaging/refreshServerUnreads';
 import { useServerChannelSubscriptions } from '@/renderer/hooks/messaging/useServerChannelSubscriptions';
 
 function visibleServerUnread(serverId: string): boolean {
@@ -408,8 +409,8 @@ describe('useServerChannelSubscriptions', () => {
     expect(clearServerUnread).not.toHaveBeenCalledWith('server-2');
   });
 
-  // #1 (3562576303): the mute-UNAWARE bulk /servers/unread-status seed races the
-  // active server's per-channel fetch. If it lands AFTER that fetch cleared a
+  // #1 (3562576303): without channel detail, the bulk /servers/unread-status seed
+  // is mute-UNAWARE and races the active server's per-channel fetch. If it lands AFTER that fetch cleared a
   // muted-only active server, it re-adds the server as an approximate unread
   // that isServerUnreadVisible shows permanently. The bulk handler reconciles
   // the active server from its own per-channel counts so the dot goes back dark.
@@ -1469,8 +1470,8 @@ describe('useServerChannelSubscriptions', () => {
         return request.promise;
       });
       renderHook(() => useServerChannelSubscriptions());
-      return async (path: string, data: unknown) => {
-        const resolve = requests.get(path)?.shift();
+      return async (path: string, data: unknown, index = 0) => {
+        const [resolve] = requests.get(path)?.splice(index, 1) ?? [];
         if (!resolve) throw new Error(`No pending request: ${path}`);
         await act(async () => resolve(reply(data)));
       };
@@ -1566,6 +1567,125 @@ describe('useServerChannelSubscriptions', () => {
       expect(visibleServerUnread('server-1')).toBe(true);
       expect(useUnreadStore.getState().allUnreadCounts.has('b1')).toBe(false);
       expect(visibleServerUnread('server-2')).toBe(false);
+    });
+
+    it('counts messages that arrived without a notify when one more arrives mid-request', async () => {
+      const respond = mountHeld();
+      act(() => {
+        useUnreadStore.getState().incrementUnread('a1');
+        useUnreadStore.getState().bumpChannelUnread('a1', 'server-1');
+        useUnreadStore.getState().bumpChannelUnread('b1', 'server-2');
+      });
+      await respond(owned('server-1'), { unreads: [unread('a1', 11)] });
+      await respond(BULK, {
+        server_ids: ['server-1', 'server-2'],
+        channels: [row('a1', 'server-1', 11), row('b1', 'server-2', 7)],
+      });
+      const { unreadCounts, allUnreadCounts } = useUnreadStore.getState();
+      expect(unreadCounts.get('a1')).toBe(11);
+      expect(allUnreadCounts.get('a1')?.count).toBe(11);
+      expect(allUnreadCounts.get('b1')?.count).toBe(7);
+    });
+
+    it('counts only the arrival after a channel or whole-server read mid-request', async () => {
+      const respond = mountHeld();
+      const store = useUnreadStore.getState();
+      act(() => {
+        store.bumpChannelUnread('b1', 'server-2');
+        store.markServerRead('server-2');
+        store.bumpChannelUnread('b1', 'server-2');
+        store.clearUnread('a1');
+        store.bumpChannelUnread('a1', 'server-1');
+      });
+      await respond(owned('server-1'), { unreads: [unread('a1', 9)] });
+      await respond(BULK, {
+        server_ids: ['server-1', 'server-2'],
+        channels: [row('a1', 'server-1', 9), row('b1', 'server-2', 9)],
+      });
+      const { allUnreadCounts } = useUnreadStore.getState();
+      expect(allUnreadCounts.get('a1')?.count).toBe(1);
+      expect(allUnreadCounts.get('b1')?.count).toBe(1);
+    });
+
+    it('does not let an older bulk response erase or lower an owning response', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [unread('a1', 6), unread('a2', 2)] });
+      await respond(BULK, { server_ids: ['server-1'], channels: [row('a1', 'server-1', 1)] });
+      const { allUnreadCounts } = useUnreadStore.getState();
+      expect(allUnreadCounts.get('a1')?.count).toBe(6);
+      expect(allUnreadCounts.get('a2')?.count).toBe(2);
+    });
+
+    it('does not let an older owning response undo a newer one', async () => {
+      const respond = mountHeld();
+      await respond(BULK, { server_ids: [], channels: [] });
+      const older = refreshServerUnreads('server-1', () => false);
+      const newer = refreshServerUnreads('server-1', () => false);
+      // Newest first: the mount's request and `older` both describe the past.
+      await respond(owned('server-1'), { unreads: [unread('a1', 1)] }, 2);
+      await newer;
+      await respond(owned('server-1'), { unreads: [unread('a1', 1), unread('a2', 3)] }, 1);
+      await older;
+      expect([...useUnreadStore.getState().unreadCounts]).toEqual([['a1', 1]]);
+      expect(useUnreadStore.getState().allUnreadCounts.has('a2')).toBe(false);
+    });
+
+    it('fetches the active server again after a reconnect', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [unread('a1', 1)] });
+      await respond(BULK, { server_ids: ['server-1'], channels: [row('a1', 'server-1', 1)] });
+
+      act(() => useChatStore.setState({ isConnected: false }));
+      act(() => useChatStore.setState({ isConnected: true }));
+      // The bulk detail decides on its own, before the owning response lands.
+      await respond(BULK, { server_ids: [], channels: [] });
+      expect(visibleServerUnread('server-1')).toBe(false);
+      await respond(owned('server-1'), { unreads: [unread('a3', 2)] });
+      expect([...useUnreadStore.getState().unreadCounts]).toEqual([['a3', 2]]);
+      expect(visibleServerUnread('server-1')).toBe(true);
+    });
+
+    it.each(['before', 'after'])(
+      'keeps a dot and mention that name no channel through an unrelated mute (notify %s the seed)',
+      async (order) => {
+        const respond = mountHeld();
+        await respond(owned('server-1'), { unreads: [] });
+        const notify = () =>
+          act(() => {
+            useUnreadStore.getState().markServerUnread('server-2');
+            useUnreadStore.getState().markServerMention('server-2');
+          });
+        if (order === 'before') notify();
+        await respond(BULK, { server_ids: [], channels: [] });
+        if (order === 'after') notify();
+        act(() => useNotificationPrefsStore.getState().setMute('channel', 'a9', true, null));
+        expect(visibleServerUnread('server-2')).toBe(true);
+        expect(useUnreadStore.getState().serverMentionSet.has('server-2')).toBe(true);
+      }
+    );
+
+    it('restores the mention of a background server that is muted and unmuted', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [] });
+      await respond(BULK, { server_ids: ['server-2'], channels: [row('b1', 'server-2', 1)] });
+      act(() => useUnreadStore.getState().markServerMention('server-2'));
+      const prefs = useNotificationPrefsStore.getState();
+      act(() => prefs.setMute('server', 'server-2', true, null));
+      expect(visibleServerUnread('server-2')).toBe(false);
+      act(() => prefs.setMute('server', 'server-2', false, null));
+      expect(visibleServerUnread('server-2')).toBe(true);
+      expect(useUnreadStore.getState().serverMentionSet.has('server-2')).toBe(true);
+    });
+
+    it('does not re-render the server list when a mute changes no dot', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [] });
+      await respond(BULK, { server_ids: ['server-2'], channels: [row('b1', 'server-2', 1)] });
+      const before = useUnreadStore.getState();
+      act(() => useUnreadStore.getState().reconcileServerUnreads(['server-2']));
+      const after = useUnreadStore.getState();
+      expect(after.serverUnreadSet).toBe(before.serverUnreadSet);
+      expect(after.serverUnreadPreciseSet).toBe(before.serverUnreadPreciseSet);
     });
   });
 });

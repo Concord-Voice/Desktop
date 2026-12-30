@@ -2,32 +2,47 @@ import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
-import { useUnreadStore } from '../../stores/chat/unreadStore';
+import { mergeLocalUnread, nextUnreadRequest, useUnreadStore } from '../../stores/chat/unreadStore';
 import { hasUnmutedChannel } from '../../stores/ui/notificationPrefsStore';
 
 type UnreadSnapshot = ReturnType<typeof useUnreadStore.getState>;
 
-/** Overlay on a response's counts what changed locally between `start` and `now`. */
-function keepNewerLocalCounts(
-  counts: Map<string, number>,
+/**
+ * Validate the response rows. All or nothing, like the bulk seed: this response
+ * replaces the server's rows, so skipping a bad one would erase that count.
+ */
+function parseUnreads(unreads: unknown): Map<string, number> {
+  const counts = new Map<string, number>();
+  // An absent or null list is a server with nothing unread.
+  for (const entry of (unreads ?? []) as Iterable<unknown>) {
+    const row = entry as { channel_id?: unknown; unread_count?: unknown } | null;
+    if (typeof row?.channel_id !== 'string' || !Number.isSafeInteger(row.unread_count)) {
+      throw new TypeError('malformed unread row');
+    }
+    if ((row.unread_count as number) > 0) counts.set(row.channel_id, row.unread_count as number);
+  }
+  return counts;
+}
+
+/** The server's unread channels: the response, plus what changed locally since. */
+function mergeResponse(
+  response: Map<string, number>,
   serverId: string,
   start: UnreadSnapshot,
-  now: UnreadSnapshot
-): void {
-  // A channel read, or a message received, since the request began is newer
-  // than this response: the local value wins, and no local row means "read".
-  for (const [channelId, revision] of now.channelUnreadRevisions) {
-    if (start.channelUnreadRevisions.get(channelId) === revision) continue;
+  now: UnreadSnapshot,
+  isSuperseded: boolean
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const channelIds = new Set([...response.keys(), ...now.allUnreadCounts.keys()]);
+  for (const channelId of channelIds) {
     const local = now.allUnreadCounts.get(channelId);
-    if (local?.serverId === serverId) counts.set(channelId, local.count);
-    else counts.delete(channelId);
+    if (local && local.serverId !== serverId) continue;
+    const count = isSuperseded
+      ? (local?.count ?? 0)
+      : mergeLocalUnread(channelId, response.get(channelId) ?? 0, start, now);
+    if (count > 0) counts.set(channelId, count);
   }
-  // A row the bulk seed delivered while this request was in flight can be newer
-  // too. Only rows known before the request began are dropped by omission.
-  for (const [channelId, local] of now.allUnreadCounts) {
-    if (local.serverId !== serverId || counts.has(channelId)) continue;
-    if (local !== start.allUnreadCounts.get(channelId)) counts.set(channelId, local.count);
-  }
+  return counts;
 }
 
 /**
@@ -44,6 +59,7 @@ export async function refreshServerUnreads(
   // seed consumes its row fence. Capture this server's read authority and the
   // global reset identity independently of unrelated bulk windows/retries.
   const start = useUnreadStore.getState();
+  const order = nextUnreadRequest();
   const isCurrent = () => {
     const state = useUnreadStore.getState();
     return (
@@ -56,23 +72,19 @@ export async function refreshServerUnreads(
 
   const res = await apiFetch(apiPath`/api/v1/servers/${serverId}/unread`);
   if (!res.ok || !isCurrent()) return;
-  const data = (await res.json()) as {
-    unreads?: Array<{ channel_id: string; unread_count: number }>;
-  };
+  const data = (await res.json()) as { unreads?: unknown } | null;
   if (!isCurrent()) return;
 
-  const counts = new Map<string, number>();
-  for (const entry of data.unreads ?? []) {
-    if (entry.unread_count > 0) counts.set(entry.channel_id, entry.unread_count);
-  }
-
+  const response = parseUnreads(data?.unreads);
   const store = useUnreadStore.getState();
-  keepNewerLocalCounts(counts, serverId, start, store);
+  // A later request already described this server, so its rows are newer.
+  const detailOrder = store.serverDetailRequests.get(serverId) ?? 0;
+  const counts = mergeResponse(response, serverId, start, store, detailOrder > order);
   // The user is viewing the active channel, so it is not unread.
   const activeChannelId = useChannelStore.getState().activeChannelId;
   if (activeChannelId) counts.delete(activeChannelId);
 
-  store.setInitialUnreads(counts, serverId);
+  store.setInitialUnreads(counts, serverId, Math.max(order, detailOrder));
   // A muted channel must not light the server dot (#84 acceptance criterion;
   // epic #1029 close audit). Counts stay seeded, so un-muting reveals the badge
   // without a refetch.

@@ -179,10 +179,11 @@ export function useServerChannelSubscriptions() {
             // apiFetch RESOLVES for a non-2xx, so without this arm every 500,
             // 401 and 429 fell out of the IIFE with no diagnostic at all — the
             // `catch` below only ever saw thrown errors. Since #2403 this is the
-            // badge's ONLY cross-server backfill (the per-server fetch does not
-            // touch allUnreadCounts), so one failure at launch reads to the user
-            // as "nothing unread anywhere" — the defect this endpoint exists to
-            // fix, arriving through the error path.
+            // badge's only backfill for servers the user has not opened (the
+            // per-server fetch fills allUnreadCounts for its own server only),
+            // so one failure at launch reads to the user as "nothing unread" on
+            // every other server — the defect this endpoint exists to fix,
+            // arriving through the error path.
             console.error(
               `[unread] /servers/unread-status failed: ${res.status} — unread state not seeded`
             );
@@ -245,7 +246,8 @@ export function useServerChannelSubscriptions() {
           );
 
           // Reconcile the ACTIVE server against its own per-channel data.
-          // This bulk seed is mute-UNAWARE and races the active server's
+          // Without channel detail this bulk seed is mute-UNAWARE and races the
+          // active server's
           // per-channel fetch: if that fetch already cleared a muted-only
           // active server's dot, the seed can re-add it as an approximate
           // unread, which isServerUnreadVisible then shows permanently (the
@@ -255,10 +257,12 @@ export function useServerChannelSubscriptions() {
           // its dot from them so a mute-only server goes back dark
           // (#84 / epic #1029 close audit, P2 review follow-up).
           const activeId = useServerStore.getState().activeServerId;
-          const { unreadCounts, unreadCountsServerId } = useUnreadStore.getState();
+          const { unreadCounts, unreadCountsServerId, allUnreadCompleteServerIds } =
+            useUnreadStore.getState();
           if (
             activeId &&
             unreadCountsServerId === activeId &&
+            !allUnreadCompleteServerIds.has(activeId) &&
             !locallyChangedServers.has(activeId)
           ) {
             if (hasUnmutedChannel(unreadCounts.keys(), activeId)) {
@@ -292,6 +296,8 @@ export function useServerChannelSubscriptions() {
   const unreadFetchServerRef = useRef<string | null>(null);
 
   useEffect(() => {
+    // Counts can go stale while disconnected, so a reconnect fetches again.
+    if (!isConnected) unreadFetchServerRef.current = null;
     if (!isConnected || !activeServerId) return;
 
     // NOTE: Do NOT eagerly clearServerUnread here. The server dot should
@@ -321,10 +327,8 @@ export function useServerChannelSubscriptions() {
   // the last unmuted unread channel leaves the server icon lit, and un-muting
   // a channel whose count is still seeded never brings the dot back.
   //
-  // Per-channel unread data (unreadCounts) only exists for the ACTIVE server,
-  // which is also the only server whose channels the user can mute (channel
-  // mutes are issued from its channel list), so recomputing here covers the
-  // interactive path. We read unreadCounts/activeServerId via getState so this
+  // `unreadCounts` describes the ACTIVE server only. Background servers are
+  // re-derived from complete `allUnreadCounts` detail where it exists. We read unreadCounts/activeServerId via getState so this
   // fires solely on mute-map changes (server switches + arrivals are already
   // handled above); an empty count map is a no-op, so it never clobbers the
   // fetch-seeded dot before per-channel data has loaded.
@@ -336,15 +340,13 @@ export function useServerChannelSubscriptions() {
       serverUnreadPreciseSet,
       serverUnreadChannelWinsSet,
       allUnreadCompleteServerIds,
-      reconcileServerUnread,
+      reconcileServerUnreads,
     } = useUnreadStore.getState();
 
-    // Complete channel detail answers the mute question for a BACKGROUND server
-    // outright, in both directions (#13). Without it, the demote sweep below is
-    // the best available.
-    for (const serverId of allUnreadCompleteServerIds) {
-      if (serverId !== activeId) reconcileServerUnread(serverId);
-    }
+    // Complete channel detail re-derives a BACKGROUND server's dot in both
+    // directions (#13), from the rows known so far. Arrivals dropped while muted
+    // are not among them. Without it, the demote sweep below is the best available.
+    reconcileServerUnreads([...allUnreadCompleteServerIds].filter((id) => id !== activeId));
 
     // Reconcile the other BACKGROUND servers. The active-server recompute below
     // can only see the active server's per-channel unread data, so a non-active
