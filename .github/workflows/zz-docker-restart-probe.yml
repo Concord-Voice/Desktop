@@ -1,0 +1,16 @@
+# Throwaway diagnosis for the docker.service restart failure. Never merge.
+name: Docker restart probe
+on:
+  push:
+    branches: [claude/docker-restart-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash probe/loop.sh
