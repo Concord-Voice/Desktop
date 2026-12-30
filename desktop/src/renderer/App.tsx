@@ -35,6 +35,7 @@ import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
 import JoinServerModal from './components/Servers/JoinServerModal';
+import CommunityEntryPage from './components/Servers/CommunityEntryPage';
 import AddFriendModal from './components/DirectMessages/AddFriendModal';
 import SSOEagerUnlock from './components/Auth/SSOEagerUnlock';
 import { useAuthStore } from './stores/auth/authStore';
@@ -491,6 +492,7 @@ function App() {
   const emailVerified = useAuthStore((state) => state.emailVerified);
   const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
   const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
+  const communityEntryPending = useAuthStore((state) => state.communityEntryPending);
   const authGeneration = useAuthStore((state) => state.authGeneration);
   const pendingE2EEUnlockGeneration = useAuthStore((state) => state.pendingE2EEUnlockGeneration);
   const needsSSOUnlock = useE2EEStore((state) => state.needsSSOUnlock);
@@ -819,7 +821,19 @@ function App() {
               />
               <Route element={<AuthenticatedLayout />}>
                 <Route path="/app" element={<MainView />} />
-                <Route path="/app/dms" element={<DirectMessagesView />} />
+                {/* Every sign-in lands on /app/dms, so this one guard covers each path out
+                    of a first-time registration. The entry page consumes the flag. */}
+                <Route
+                  path="/app/dms"
+                  element={
+                    communityEntryPending ? (
+                      <Navigate to="/app/welcome" replace />
+                    ) : (
+                      <DirectMessagesView />
+                    )
+                  }
+                />
+                <Route path="/app/welcome" element={<CommunityEntryPage />} />
                 <Route path="/app/airspace" element={<AirspacePage />} />
               </Route>
             </Routes>

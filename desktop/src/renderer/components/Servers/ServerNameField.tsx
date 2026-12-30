@@ -57,7 +57,7 @@ export const ServerFormBanners: React.FC<ServerFormBannersProps> = ({
 }) => (
   <>
     {generalError && (
-      <div className="form-error-banner">
+      <div className="form-error-banner" role="alert">
         <span>{generalError}</span>
       </div>
     )}

@@ -272,6 +272,7 @@ describe('SSOPassphraseSetup', () => {
     });
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(useSSOStore.getState().state.phase).toBe('idle');
+    expect(useAuthStore.getState().communityEntryPending).toBe(true); // Desktop#61
   });
 
   it('renders nothing when phase is not register_required (defensive)', () => {

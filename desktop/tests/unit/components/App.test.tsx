@@ -324,6 +324,25 @@ describe('App', () => {
     expect(screen.queryByTestId('auth-flow')).not.toBeInTheDocument();
   });
 
+  it('Desktop#61: shows the community choice after a first registration, and only then', async () => {
+    useAuthStore.getState().setAccessToken('mock-token');
+    useAuthStore.setState({ emailVerified: true, communityEntryPending: true });
+    const first = render(<App />);
+    expect(
+      await screen.findByRole('dialog', { name: 'Create or join a community' })
+    ).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'Not now' }).click());
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    first.unmount();
+
+    globalThis.location.hash = '';
+    render(<App />);
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: 'Create or join a community' })
+    ).not.toBeInTheDocument();
+  });
+
   it('redirects unverified users back to auth flow', () => {
     useAuthStore.getState().setAccessToken('mock-token');
     useAuthStore.setState({ emailVerified: false });
