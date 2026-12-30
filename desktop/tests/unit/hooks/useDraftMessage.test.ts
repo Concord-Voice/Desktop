@@ -334,4 +334,32 @@ describe('useDraftMessage', () => {
     expect(draft!.text).toBe('');
     expect(draft!.replyToId).toBe('msg-1');
   });
+
+  // ── Account reset ───────────────────────────────────────────────────
+
+  it('drops text typed before an account reset when the composer unmounts', () => {
+    const { result, unmount } = renderHook(() => useDraftMessage('channel-1'));
+    act(() => {
+      result.current.saveDraft('typed by the previous account');
+    });
+
+    useDraftMessageStore.getState().clearAllDrafts();
+    unmount();
+
+    expect(useDraftMessageStore.getState().drafts).toEqual({});
+  });
+
+  it('drops text typed before an account reset when the save timer fires', () => {
+    const { result } = renderHook(() => useDraftMessage('channel-1'));
+    act(() => {
+      result.current.saveDraft('typed by the previous account');
+    });
+
+    useDraftMessageStore.getState().clearAllDrafts();
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+
+    expect(useDraftMessageStore.getState().drafts).toEqual({});
+  });
 });
