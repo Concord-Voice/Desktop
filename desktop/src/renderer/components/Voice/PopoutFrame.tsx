@@ -121,10 +121,11 @@ export const PopoutFrame: React.FC<PopoutFrameProps> = ({
   const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<PopoutLayout>({ tier: 'standard', width: 0, height: 0 });
-  const pinned = useSyncExternalStore(
-    popoutWindows.subscribe,
-    () => popoutWindows.getSnapshot().find((entry) => entry.id === id)?.pinned ?? true
+  const entry = useSyncExternalStore(popoutWindows.subscribe, () =>
+    popoutWindows.getSnapshot().find((candidate) => candidate.id === id)
   );
+  const pinned = entry?.pinned ?? true;
+  const canPin = entry?.canPin ?? true;
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -193,9 +194,14 @@ export const PopoutFrame: React.FC<PopoutFrameProps> = ({
         {headerStatus}
         <PopoutButton
           label="Keep on top"
-          title="Keep on top. Some systems and full-screen apps can override this."
+          title={
+            canPin
+              ? 'Keep on top. Some systems and full-screen apps can override this.'
+              : "This desktop doesn't let apps keep a window on top."
+          }
           icon={<Pin fill={pinned ? 'currentColor' : 'none'} aria-hidden="true" />}
           pressed={pinned}
+          locked={!canPin}
           onClick={() => {
             void popoutWindows.setPinned(id, !pinned);
           }}

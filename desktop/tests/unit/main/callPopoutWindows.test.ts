@@ -22,6 +22,8 @@ const h = vi.hoisted(() => {
 
   const state = {
     packaged: true,
+    /** The `--ozone-platform` switch: the display backend on Linux. */
+    ozonePlatform: 'x11',
     windows: [] as any[],
     calls: [] as string[],
     maximizableFails: false,
@@ -96,6 +98,9 @@ vi.mock('electron', () => ({
   app: {
     get isPackaged() {
       return h.state.packaged;
+    },
+    commandLine: {
+      getSwitchValue: (name: string) => (name === 'ozone-platform' ? h.state.ozonePlatform : ''),
     },
   },
   BrowserWindow: h.BrowserWindow,
@@ -200,6 +205,7 @@ beforeEach(async () => {
   vi.resetModules();
   Object.assign(h.state, {
     packaged: true,
+    ozonePlatform: 'x11',
     windows: [],
     calls: [],
     maximizableFails: false,
@@ -1358,6 +1364,44 @@ describe('setCallPopoutAlwaysOnTop', () => {
     window.destroy();
     expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(false);
     expect(window.setAlwaysOnTop).not.toHaveBeenCalled();
+  });
+
+  describe('where Electron cannot keep a window on top (native Wayland)', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+      ['linux', 'wayland', 'x11', false],
+      ['linux', '', 'wayland', false],
+      ['linux', 'auto', 'wayland', false],
+      ['linux', '', 'x11', true],
+      ['linux', 'x11', 'wayland', true],
+      ['win32', '', 'wayland', true],
+      ['darwin', '', 'wayland', true],
+    ] as const)(
+      'on %s with backend "%s" and session "%s", a pin is applied: %s',
+      (platform, backend, session, applied) => {
+        const a = connectA();
+        const window = open(a);
+        setPlatform(platform);
+        h.state.ozonePlatform = backend;
+        vi.stubEnv('XDG_SESSION_TYPE', session);
+
+        expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: true })).toBe(
+          applied
+        );
+        expect(window.setAlwaysOnTop).toHaveBeenCalledTimes(applied ? 1 : 0);
+      }
+    );
+
+    it('still applies an unpin', () => {
+      const a = connectA();
+      const window = open(a);
+      setPlatform('linux');
+      h.state.ozonePlatform = 'wayland';
+
+      expect(popouts.setCallPopoutAlwaysOnTop(a.record, { id: 'call', flag: false })).toBe(true);
+      expect(window.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(false);
+    });
   });
 });
 

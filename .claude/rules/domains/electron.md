@@ -1671,7 +1671,7 @@ shell denies the `window.open` anyway. Capability, not demand. Decision record:
 
   | Method | Channel | Class | Payload | `true` when |
   |---|---|---|---|---|
-  | `setAlwaysOnTop(id, flag)` | `pip:setAlwaysOnTop` | `connection-bound` | `{ id, flag }`, `isPipId(id)`, boolean `flag` | applied |
+  | `setAlwaysOnTop(id, flag)` | `pip:setAlwaysOnTop` | `connection-bound` | `{ id, flag }`, `isPipId(id)`, boolean `flag` | applied; `false` for a pin on native Wayland |
   | `returnToCall(id)` | `pip:return` | `app-global-mutate` | `{ id }`, `id === 'call'` | the shell is shown and focused |
 
 - **`pip:return` never switches connections.** It is `app-global-mutate`, like `app:focusWindow`, so
