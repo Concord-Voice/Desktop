@@ -118,12 +118,14 @@ vi.mock('@/renderer/services/voice/mediaCapabilities', () => ({
 const mockMarkRendererCrashed = vi.fn().mockResolvedValue(undefined);
 const mockSoftRestart = vi.fn().mockResolvedValue(undefined);
 const mockGracefulReset = vi.fn();
+const mockNuclearReset = vi.fn();
 vi.mock('@/renderer/services/system/recoveryService', () => ({
   markRendererCrashed: (...args: unknown[]) => mockMarkRendererCrashed(...args),
 }));
 vi.mock('@/renderer/services/system/resetService', () => ({
   softRestart: (...args: unknown[]) => mockSoftRestart(...args),
   gracefulReset: (...args: unknown[]) => mockGracefulReset(...args),
+  nuclearReset: () => mockNuclearReset(),
 }));
 
 const mockInitializeFromStoredKeys = vi.fn().mockResolvedValue(undefined);
@@ -1183,20 +1185,39 @@ describe('App', () => {
     await waitFor(() => expect(mockHydratePostLogin).toHaveBeenCalledOnce());
   });
 
-  it('handleSocialRecovery resets E2EE store and clears the access token', () => {
+  it('returns to sign-in through the full account reset', async () => {
+    mockNuclearReset.mockImplementationOnce(() => {
+      useE2EEStore.getState().reset();
+      useAuthStore.getState().clearAccessToken();
+    });
     authenticateUser();
     useE2EEStore.getState().setNeedsSSOUnlock(true);
     render(<App />);
-
-    expect(useAuthStore.getState().accessToken).toBe('mock-token');
-    // Click the mocked Recovery button — invokes handleSocialRecovery which
-    // resets E2EE state and drops the access token, returning the user to
-    // the auth flow.
     act(() => {
       screen.getByTestId('sso-eager-unlock-recovery').click();
     });
+    expect(await screen.findByTestId('auth-flow')).toBeInTheDocument();
+    expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+  });
+
+  it('still returns to sign-in when the reset fails', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockNuclearReset.mockImplementationOnce(() => {
+      throw new Error('reset failed');
+    });
+    authenticateUser();
+    useE2EEStore.getState().setNeedsSSOUnlock(true);
+    render(<App />);
+    act(() => {
+      screen.getByTestId('sso-eager-unlock-recovery').click();
+    });
+    await waitFor(() =>
+      expect(consoleSpy).toHaveBeenCalledWith('[App] Failed to return to sign-in:', 'reset failed')
+    );
+    expect(await screen.findByTestId('auth-flow')).toBeInTheDocument();
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(useE2EEStore.getState().needsSSOUnlock).toBe(false);
+    consoleSpy.mockRestore();
   });
 });
 

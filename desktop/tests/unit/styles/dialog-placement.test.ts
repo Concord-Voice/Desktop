@@ -26,6 +26,10 @@ const connectionLostCss = readFileSync(
   resolve(__dirname, '../../../src/renderer/components/ui/ConnectionLostOverlay.css'),
   'utf-8'
 );
+const voiceRestartCss = readFileSync(
+  resolve(__dirname, '../../../src/renderer/components/Updates/VoiceRestartConfirmDialog.css'),
+  'utf-8'
+);
 
 function rule(source: string, selector: string): string {
   const start = source.indexOf(`${selector} {`);
@@ -85,15 +89,34 @@ describe('dialog placement regression (#2223)', () => {
     ['.attestation-modal', attestationCss],
     ['.force-update-overlay', forceUpdateCss],
     ['.connection-lost-overlay', connectionLostCss],
+    ['.voice-restart-dialog', voiceRestartCss],
   ] as const;
 
-  it.each(shells)('%s declares margin: auto on its showModal() dialog shell', (selector, css) => {
-    const block = rule(css, selector);
-    expect(
-      declaration(block, 'margin'),
-      `${selector} must declare "margin: auto" so the global "* { margin: 0 }" reset does not strip the UA centring on its showModal() dialog`
-    ).toBe('auto');
-  });
+  // Centering only: .update-modal and .presence-exception-dialog clip on purpose
+  // (overflow: hidden, with an inner scroller), so the overflow check below would fail.
+  const centeredOnly = (
+    [
+      ['.update-modal', 'components/Updates/UpdateModal.css'],
+      ['.voice-join-error-notice', 'components/Voice/VoiceJoinErrorNotice.css'],
+      ['.mfa-challenge-dialog', 'components/Settings/MFA.css'],
+      ['.presence-exception-dialog', 'components/Settings/PresenceExceptions.css'],
+      ['.collection-continuation', 'utils/ui/collectionContinuation.css'],
+    ] as const
+  ).map(
+    ([selector, file]) =>
+      [selector, readFileSync(resolve(__dirname, '../../../src/renderer', file), 'utf-8')] as const
+  );
+
+  it.each([...shells, ...centeredOnly])(
+    '%s declares margin: auto on its showModal() dialog shell',
+    (selector, css) => {
+      const block = rule(css, selector);
+      expect(
+        declaration(block, 'margin'),
+        `${selector} must declare "margin: auto" so the global "* { margin: 0 }" reset does not strip the UA centring on its showModal() dialog`
+      ).toBe('auto');
+    }
+  );
 
   // A modal dialog scrolls its own overflow (UA `overflow: auto`, with a
   // max-height inside the viewport). `overflow: visible` removes that, and a

@@ -469,8 +469,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
 `useTopLayerDialog` (`hooks/ui/useTopLayerDialog.ts`) implements 1 and 3, rule 4's handling of a
 `closedby="none"` dialog, and focus return to the invoker on unmount. It returns a `titleId` and
 a `descriptionId` for the dialog's `aria-labelledby` and `aria-describedby`. `ForceUpdateOverlay`,
-`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal` and
-`VoiceJoinErrorNotice` use it.
+`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal`, `UpdateModal`,
+`VoiceRestartConfirmDialog` and `VoiceJoinErrorNotice` use it.
 `MFAChallengeModal` implements rules 1–7 in its own effect, because it alone applies rules 6 and 7:
 the hook keys on "is open" and never takes the top back.
 The hook marks its dialog with `data-global-overlay`. While such a dialog is open, or an MFA

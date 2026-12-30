@@ -48,6 +48,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 ### Fixed
 
 - **Screen share:** Sharing one of Concord Voice's own windows with sound now says that the app can't share its own sound, instead of a general capture error.
+- **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
 - **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device. A folder you made there before your account's folders loaded is not kept.
 - **Account:** Confirming a new primary email keeps you signed in on servers that return new session tokens. On older servers, the app now goes to the sign-in screen and tells you that the email was changed.
 - **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
@@ -63,6 +64,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 - **Voice:** The slowly turning glow behind an empty voice channel no longer shows its straight edges in a very tall or very wide window.
+- **Updates:** The prompt that asks before restarting for an update during a voice call now opens in the center of the window. It opened in the top left corner, over the window buttons on a Mac.
 
 ### Security
 
