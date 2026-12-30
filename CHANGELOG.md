@@ -32,6 +32,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Fixed
+
+- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
@@ -55,7 +59,6 @@ This recommended security update brings Electron up to date with the latest Chro
 
 ### Fixed
 
-- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
 - **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 - **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
