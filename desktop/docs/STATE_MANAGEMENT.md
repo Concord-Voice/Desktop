@@ -389,7 +389,7 @@ const serverStore = create<ServerState>()(
 **Privacy Controls:**
 
 - Use `partialize` to control EXACTLY what persists
-- Keep credentials and user content out of renderer persistence
+- Keep credentials and user content out of renderer persistence. The exception for message content is `draftMessageStore`, which writes message drafts to `localStorage` itself, only as ciphertext and only while E2EE is unlocked
 - Default: Entire state persists (use partialize for fine-grained control)
 
 **Storage:**
