@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  SIDEBAR_COMPACT_BREAKPOINT,
+  SIDEBAR_RAIL_MAX_WIDTH,
+  snapSidebarWidth,
+} from '../../stores/ui/layoutStore';
 
 interface UseResizablePanelOptions {
   width: number;
@@ -63,7 +68,9 @@ export function useResizablePanel({
       const delta = event.clientX - startXRef.current;
       const nextWidth =
         sideRef.current === 'left' ? startWidthRef.current + delta : startWidthRef.current - delta;
-      const clamped = Math.max(minWidthRef.current, Math.min(maxWidthRef.current, nextWidth));
+      const clamped = snapSidebarWidth(
+        Math.max(minWidthRef.current, Math.min(maxWidthRef.current, nextWidth))
+      );
       draftWidthRef.current = clamped;
       setDraftWidth(clamped);
     };
@@ -102,7 +109,13 @@ export function useResizablePanel({
       }
 
       event.preventDefault();
-      onWidthCommit(Math.max(minWidth, Math.min(maxWidth, width + step)));
+      let nextWidth = Math.max(minWidth, Math.min(maxWidth, width + step));
+      // A key step is shorter than the rail/text gap, so the nearer edge would be the one it
+      // came from and the panel would stick there. Cross in the direction of travel instead.
+      if (snapSidebarWidth(nextWidth) !== nextWidth) {
+        nextWidth = step > 0 ? SIDEBAR_COMPACT_BREAKPOINT : SIDEBAR_RAIL_MAX_WIDTH;
+      }
+      onWidthCommit(nextWidth);
     },
     [disabled, maxWidth, minWidth, onWidthCommit, side, width]
   );

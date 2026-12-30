@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from '../../../test-utils';
 import FriendRequestPrivacyControls from '@/renderer/components/Settings/FriendRequestPrivacyControls';
-import type { FriendRequestPrivacyMode } from '@/renderer/stores/ui/privacyStore';
+import { usePrivacyStore, type FriendRequestPrivacyMode } from '@/renderer/stores/ui/privacyStore';
 
 const setup = (over: Partial<React.ComponentProps<typeof FriendRequestPrivacyControls>> = {}) => {
   const setMode = vi.fn();
@@ -103,7 +103,7 @@ describe('FriendRequestPrivacyControls', () => {
     expect(screen.queryByText(/no one can send you a friend request/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/anyone can send you/i)).not.toBeInTheDocument();
     expect(screen.getByText(/has not loaded yet/i)).toBeInTheDocument();
-    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext', 'Loading');
+    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext', 'Loading your setting…');
   });
 
   it('suppresses the nobody corollary copy until loaded', () => {
@@ -114,5 +114,50 @@ describe('FriendRequestPrivacyControls', () => {
   it('never references another user setting', () => {
     setup({ localMode: 'nobody' });
     expect(document.body.textContent).not.toMatch(/their setting|they have set|because they/i);
+  });
+});
+
+// Until the server answers, the store holds a placeholder, not the user's choice.
+describe('FriendRequestPrivacyControls: auto-accept from friend codes', () => {
+  const initial = usePrivacyStore.getState();
+  const updatePrivacy = vi.fn();
+
+  beforeEach(() => {
+    updatePrivacy.mockReset();
+    usePrivacyStore.setState({
+      updatePrivacy,
+      settings: { ...initial.settings, autoAcceptFriendCodes: true },
+    });
+  });
+
+  afterEach(() => {
+    usePrivacyStore.setState(initial, true);
+  });
+
+  it('is off, disabled and inert before the settings load', () => {
+    setup({ isLoaded: false });
+    const toggle = screen.getByRole('checkbox');
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(updatePrivacy).not.toHaveBeenCalled();
+  });
+
+  it('shows the stored value and writes a change once loaded', () => {
+    setup();
+    const toggle = screen.getByRole('checkbox');
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(updatePrivacy).toHaveBeenCalledWith({ autoAcceptFriendCodes: false });
+  });
+
+  it('shows a stored off value once loaded', () => {
+    usePrivacyStore.setState({
+      settings: { ...initial.settings, autoAcceptFriendCodes: false },
+    });
+    setup();
+    expect(
+      screen.getByRole('checkbox', { name: 'Auto-Accept Friend Requests from Codes' })
+    ).not.toBeChecked();
   });
 });

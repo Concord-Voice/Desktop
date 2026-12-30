@@ -1044,6 +1044,18 @@ fieldset.server-settings-actions {
   margin-top: 20px;
 }
 
+/* The line between the two settings replaces the gap. */
+.settings-row + .afterburner-panel {
+  margin-top: 0;
+}
+
+/* Space between stacked fields, so a label never touches the hint above it. */
+.server-settings-form > .settings-section > .server-banner-upload,
+.server-settings-form > .settings-section > .form-group,
+.server-settings-form > .settings-section > .server-tag-editor {
+  margin-top: 20px;
+}
+
 .afterburner-progress {
   display: block;
   width: 100%;

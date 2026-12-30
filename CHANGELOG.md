@@ -32,11 +32,19 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Dropdowns, checkboxes and other form controls now match your Concord theme.
+Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
 
 ### Changed
 
 - **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
+- **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
+
+### Fixed
+
+- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
+- **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
+- **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
+- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 
 ## [0.6.4] - 2026-12-30
 
