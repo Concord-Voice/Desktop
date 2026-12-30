@@ -23,7 +23,7 @@ Desktop shows a notice from the sign-in screen on. A dismissed notice returns wh
 ## Requirements
 
 - A running self-hosted control plane reachable over HTTP(S).
-- `GET /api/v1/service/descriptor` (preferred, `schemaVersion: 1`, `protocolVersion: 1`), or legacy `/api/v1/client/config` and `/api/v1/server/capabilities`, must be reachable without authentication.
+- `GET /api/v1/service/descriptor` (preferred, `schemaVersion: 1`, `protocolVersion: 1`), or legacy `/api/v1/client/config` and `/api/v1/server/capabilities`, must be reachable without authentication. Before it sends a password at sign-in, sign-up, account recovery or the first SSO sign-in, the app also reads `minVersion` from `/api/v1/client/config`. It stops when it is older than that, or when the server gives no usable answer.
 - Non-localhost servers must use HTTPS (default port `443`).
 - The operating system or a public CA must trust the certificate.
 

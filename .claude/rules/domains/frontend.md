@@ -17,7 +17,7 @@ paths:
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
 - **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
-- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. `nuclearReset()` additionally clears account-scoped UI history such as `concord-emoji-recent` via `clearRecentEmojis()` (preserved across same-account `gracefulReset()`/`softRestart()`). Async profile, invite, DM (`openDM`, `createGroupDM`, `openPersonalThread`, `addGroupMember`, `leaveGroup`, `updateMemberRole`, `deleteGroup`), and friend (`fetchFriends`, `fetchRequests`, `acceptRequest`, `declineRequest`, `removeFriend`, `blockUser`, `fetchFriendCodes`, `generateFriendCode`, `revokeFriendCode`) actions capture lifecycle snapshots before `await` and fence before mutating state after every `await`.
+- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearImageContrastBackdropCache()`, `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. `nuclearReset()` additionally clears account-scoped UI history such as `concord-emoji-recent` via `clearRecentEmojis()` (preserved across same-account `gracefulReset()`/`softRestart()`). Async profile, invite, DM (`openDM`, `createGroupDM`, `openPersonalThread`, `addGroupMember`, `leaveGroup`, `updateMemberRole`, `deleteGroup`), and friend (`fetchFriends`, `fetchRequests`, `acceptRequest`, `declineRequest`, `removeFriend`, `blockUser`, `fetchFriendCodes`, `generateFriendCode`, `revokeFriendCode`) actions capture lifecycle snapshots before `await` and fence before mutating state after every `await`.
 - **WebSocket role-change refetches:** Route `roles_reordered`, `role_created`, `role_deleted`, and self `role_assigned`/`role_unassigned` through `permissionRefresh.rolesChanged(serverId)`, which checks `isKnownServer(serverId)`, coalesces bursts per server with `ROLES_REFRESH_JITTER_MS` jitter, and cancels pending timers on `dispose()` and `authGeneration` changes.
 - **Renderer resource limits:**
   - `logBufferService.sanitize()` truncates inputs above `MAX_SANITIZE_INPUT_CHARS` (16,384 chars) before running PII regexes, and `voiceService.emitAsync()` coerces and caps ack `error` messages at 512 chars.
@@ -458,7 +458,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
    that need no gate: `ui/Modal`, whose stack check already stands down under the challenge, and
    a Tab trap branch that acts only while focus is on its own first or last control, since a key
    in a dialog in front never has focus there (`ImageLightbox`, which does gate its branch for
-   focus on `<body>`). The challenge also puts focus back on
+   focus on `<body>`). `selectPickerGuard` owns no overlay: it acts only on keys typed in an
+   `<option>` and cancels none. The challenge also puts focus back on
    a code input when a proof fails.
 9. **Render the overlay on every path that can await it.** A request can raise the challenge and
    then wait on it. `App`'s session-restore branch awaits post-login hydration, so it renders
@@ -2510,6 +2511,11 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
   on the control's own fill, so on an accent-filled selected state it needs a `--bg-*` band deeper
   than its `outline-offset` to put its inner edge on a measured surface (`--on-accent` misses 3:1
   against the accent in 7 blocks).
+- **Form controls are native elements themed once, in `styles/controls.css`** (select, checkbox,
+  radio, slider, time, number, progress). Its selectors are `:where()`, so any component class wins.
+  Component CSS sets only size and position; `accent-color` or `appearance: auto` anywhere fails
+  `tests/unit/styles/controls.test.ts`. An open select list is part of the page, and
+  `utils/ui/selectPickerGuard.ts` keeps its keys and its dismissing click from the page behind it.
 - BEM naming for complex components
 - Prettier: 100 char width, single quotes, trailing commas, 2-space indent
 
@@ -2932,7 +2938,7 @@ ellipsis so the hard truncation at the breakpoint stays recoverable (SC 3.3.2).
 - Renderer API/WebSocket/media URL construction MUST go through `src/renderer/services/system/runtimeServerBase.ts` (`apiUrl`, `getApiBase`, `getWsBase`, `mediaUrl`, `captureRuntimeServerSelection`, `runtimeServerSelectionIsCurrent`, `setRuntimeServerBase`, `resetRuntimeServerBase`). Async auth/recovery flows MUST retain a `RuntimeServerSelection` and fence every continuation with `runtimeServerSelectionIsCurrent`; comparing only the URL is not ABA-safe. Do not import `API_BASE`/`WS_BASE` directly in auth, recovery, media, websocket, or provider code that must follow a self-hosted server selected at runtime. `API_BASE`/`WS_BASE` remain build-time defaults only.
 - MSW for test mocking — not direct fetch mocks
 - Handle loading, error, and empty states for all async operations
-- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
+- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `AuthenticatedMediaImage` also puts a contrasting neutral behind transparent artwork (`useImageContrastBackdrop`); pass `adaptiveBackdrop={false}` where a box would look wrong, as `ReactionEmoji` does. A raw `<img>` fed by `useAuthenticatedMediaUrl` must call the hook itself. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
 - Group-DM `ConversationAvatar` icons use `apiFetch` on the canonical conversation endpoint (`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`) and render a component-owned Blob URL; `iconUrl` is a presence/source marker, not a credentialed destination. Bind request/publication/display to conversation, current user, `authGeneration` and runtime-server selection epoch; abort/revoke on disposal and decode failure. Ordinary bearer/session rotation retains the same owner. The shared identity-image loader does not replace this participant-bound flow.
 
 ## WebSocket reconnection resilience
@@ -3228,8 +3234,8 @@ are kept.") or put attribution first.
   `closeHost`; (3) `openSettings('app')` and `requestFocus('security', 'section-mfa')`; (4) record
   `returnTo` in `settingsOverlayStore.verificationReturn`. Only Server Settings hosts pass
   `confirmDiscard`, and every one of them asks about the WHOLE page, not just its own form:
-  General's name, icon and banner are page state, so they outlive a switch to Roles or Members,
-  and leaving from either section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
+  edits to the server record are page state, so they outlive a switch to another section,
+  and leaving Server Settings from any section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
   to `MemberListPanel` (and on to `ModerationDialog`), and its `pageIsDirty` predicate to
   `RoleEditorPanel`, which folds it into the panel's one question with its own form, so the person
   is asked once, never twice. It resolves false, and opens nothing, after a declined
@@ -3376,7 +3382,7 @@ are kept.") or put attribution first.
   MFA-settings budget, 5 attempts per 15 minutes per user, charged only when a request carries a
   code. A code-less first request costs nothing, and a verified success clears it. Testing the
   gates repeatedly locks you out; reset with `redis-cli DEL stepup:mfa_settings:<userID>`.
-- **The toggle** (`MfaEnforcementSetting`, mounted at the end of General in Server Settings;
+- **The toggle** (`MfaEnforcementSetting`, mounted at the end of Safety in Server Settings;
   state in `useMfaEnforcement`). **Visibility comes from `GET /servers/:id/mfa-enforcement`:**
   pending renders nothing, 200 renders the switch, 403 or 404 renders nothing (not the owner or a
   raw-bit Administrator, or a server that predates the route), and any other failure renders a

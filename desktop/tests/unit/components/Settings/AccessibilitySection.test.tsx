@@ -279,7 +279,7 @@ describe('AccessibilitySection', () => {
 
   it('renders speed slider with correct range', () => {
     render(<AccessibilitySection />);
-    const sliders = document.querySelectorAll('.settings-slider');
+    const sliders = document.querySelectorAll('.settings-slider:not(.ui-scale-slider)');
     const speedSlider = sliders[0];
     expect(speedSlider).toHaveAttribute('min', '0.5');
     expect(speedSlider).toHaveAttribute('max', '2');
@@ -288,7 +288,7 @@ describe('AccessibilitySection', () => {
 
   it('calls setDraftTtsSetting when speed slider changes', () => {
     render(<AccessibilitySection />);
-    const sliders = document.querySelectorAll('.settings-slider');
+    const sliders = document.querySelectorAll('.settings-slider:not(.ui-scale-slider)');
     fireEvent.change(sliders[0], { target: { value: '1.5' } });
     expect(mockSetDraftTtsSetting).toHaveBeenCalledWith('ttsRate', 1.5);
   });
@@ -304,7 +304,7 @@ describe('AccessibilitySection', () => {
 
   it('renders volume slider with correct range', () => {
     render(<AccessibilitySection />);
-    const sliders = document.querySelectorAll('.settings-slider');
+    const sliders = document.querySelectorAll('.settings-slider:not(.ui-scale-slider)');
     const volumeSlider = sliders[1];
     expect(volumeSlider).toHaveAttribute('min', '0');
     expect(volumeSlider).toHaveAttribute('max', '1');
@@ -313,7 +313,7 @@ describe('AccessibilitySection', () => {
 
   it('calls setDraftTtsSetting when volume slider changes', () => {
     render(<AccessibilitySection />);
-    const sliders = document.querySelectorAll('.settings-slider');
+    const sliders = document.querySelectorAll('.settings-slider:not(.ui-scale-slider)');
     fireEvent.change(sliders[1], { target: { value: '0.5' } });
     expect(mockSetDraftTtsSetting).toHaveBeenCalledWith('ttsVolume', 0.5);
   });

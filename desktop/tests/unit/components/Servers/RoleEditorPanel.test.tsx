@@ -755,7 +755,7 @@ describe('RoleEditorPanel', () => {
     });
   });
 
-  // The General form's edits outlive a switch to Roles, and leaving for App
+  // The page's server edits outlive a switch to Roles, and leaving for App
   // Settings drops them with the rest of the page: the panel's one question
   // covers them even when the role form itself is untouched.
   describe("the page's own edits", () => {

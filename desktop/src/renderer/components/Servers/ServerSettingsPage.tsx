@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import { Compass } from 'lucide-react';
+import { Compass, Link2, ShieldCheck, Users } from 'lucide-react';
 import {
   useSettingsOverlayStore,
   type ServerSettingsSection,
@@ -16,12 +16,15 @@ import BannerUploadArea from './BannerUploadArea';
 import MfaEnforcementSetting from './MfaEnforcementSetting';
 import ServerTagEditor from './ServerTagEditor';
 import VanityInviteEditor from './VanityInviteEditor';
-import ServerBoostSection from './ServerBoostSection';
+import ServerBoostSection, { SERVER_BOOST_PLANS_ID } from './ServerBoostSection';
+import ServerPerksSection from './ServerPerksSection';
+import ServerSettingsSaveBar from './ServerSettingsSaveBar';
+import UserManagementTabs, { type UserManagementTab } from './UserManagementTabs';
+import { perkTierLabel } from './LockedPerk';
 import ServerDirectorySection from './ServerDirectorySection';
 import ServerSaveStepUpDialog, { type PendingServerSave } from './ServerSaveStepUpDialog';
 import { useDiscardPrompt } from './useDiscardPrompt';
 import { useImageUpload } from '../../hooks/messaging/useImageUpload';
-import { useSectionObserver } from '../../hooks/ui/useSectionObserver';
 import { useAnyRankEditable } from '../../hooks/messaging/useAnyRankEditable';
 import {
   maxServerIconSizeForTier,
@@ -30,7 +33,7 @@ import {
   validateServerName,
   type ServerFormErrors,
 } from './serverConstants';
-import { ServerNameField, ServerFormBanners } from './ServerNameField';
+import { ServerNameField } from './ServerNameField';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import {
@@ -60,38 +63,52 @@ import {
 import { formatFileSize } from '../../utils/crypto/attachmentCrypto';
 import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import { copyText } from '../../utils/ui/clipboard';
-import type { ServerInviteWithCreator, Role, ServerTag } from '../../types/server';
+import type { ServerInviteWithCreator, Role, ServerTag, ServerWithRole } from '../../types/server';
 import './ServerSettingsPage.css';
 
 const EMPTY_INVITES: ServerInviteWithCreator[] = [];
 const EMPTY_ROLES: Role[] = [];
 
 const NAME_INPUT_ID = 'server-settings-name';
-const focusNameField = () => document.getElementById(NAME_INPUT_ID);
+const TAG_INPUT_ID = 'server-tag-text-input';
+const SUCCESS_VISIBLE_MS = 4000;
 
 type SettingsSection = ServerSettingsSection;
 
 interface NavItem {
+  /** The section the item opens. */
   id: SettingsSection;
+  /** The sections it stands for, when that is more than its own. */
+  covers?: readonly SettingsSection[];
   label: string;
   icon: React.ReactNode;
-  permCheck?: boolean;
+  permitted: boolean;
 }
 
-const NAV_SUBSECTIONS: Record<string, { id: string; label: string }[]> = {
-  general: [
-    { id: 'server-info', label: 'Server Info' },
-    { id: 'server-tag', label: 'Server Tag' },
-    { id: 'content-safety', label: 'Content Safety' },
-    { id: 'invite-code', label: 'Invite Code' },
-    { id: 'vanity-invite', label: 'Custom Invite Link' },
-  ],
-  members: [{ id: 'member-list', label: 'Member List' }],
-  boost: [
-    { id: 'server-boost', label: 'Server Boost' },
-    { id: 'afterburner', label: 'Afterburner' },
-  ],
-};
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
+
+/** Sections with drafts of their own that leaving would lose. A refused save never leaves them. */
+const HOLDS_DRAFTS: ReadonlySet<SettingsSection> = new Set(['airspace', 'boost', 'roles']);
+
+/** What the save bar says of a refused save: a field's message only while its section is away. */
+function saveBarError(errors: ServerFormErrors, section: SettingsSection, boostLabel: string) {
+  if (errors.name && section !== 'general') return `Overview: ${errors.name}`;
+  if (errors.serverTag && section !== 'boost') return `${boostLabel}: ${errors.serverTag}`;
+  return errors.general;
+}
+
+function activeNavItem(nav: HTMLElement | null): HTMLElement | null {
+  return nav?.querySelector<HTMLElement>('.settings-nav-item.active') ?? null;
+}
+
+/** Focus that fell to <body> goes to the active section's nav item. */
+function rescueFocus(nav: HTMLElement | null) {
+  const active = document.activeElement;
+  if (active === null || active === document.body) activeNavItem(nav)?.focus();
+}
 
 interface ServerSettingsPageProps {
   serverId: string;
@@ -101,14 +118,12 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const closeOverlay = useSettingsOverlayStore((s) => s.close);
   const navigate = useNavigate();
   // The section the overlay was opened at (the verification-setup return,
-  // #3456 §3.6a); omitted, General.
+  // #3456 §3.6a); omitted, Overview.
   const openedSection = useSettingsOverlayStore((s) => s.payload?.section) ?? 'general';
   const servers = useServerStore((s) => s.servers);
   const server = servers.find((s) => s.id === serverId);
 
   const [activeSection, setActiveSection] = useState<SettingsSection>(openedSection);
-  const [activeSubsection, setActiveSubsection] = useState<string | null>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
 
   // Opened in place of App Settings ("Back to Server Settings", #3456 §3.6a),
@@ -118,13 +133,10 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // focus is already somewhere and stays there.
   const serverShown = server !== undefined;
   useEffect(() => {
-    if (!serverShown) return;
-    const active = document.activeElement;
-    if (active !== null && active !== document.body) return;
-    navRef.current?.querySelector<HTMLElement>('.settings-nav-item.active')?.focus();
+    if (serverShown) rescueFocus(navRef.current);
   }, [serverShown]);
 
-  // General tab state
+  // Edits to the server record, shared by Overview, Server Boost and Safety
   const [name, setName] = useState(server?.name || '');
   const [errors, setErrors] = useState<ServerFormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -168,23 +180,24 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   };
 
   // Setting up verification leaves this page, and its unsaved edits with it: ask first. The
-  // General edits outlive a switch to Roles or Members, so those sections ask about them too.
-  const pageIsDirty = () =>
-    (server !== undefined && hasUnsavedChanges(server, form)) || directoryDirty;
+  // server edits outlive a switch to another section, so every section asks about them.
+  const serverIsDirty = server !== undefined && hasUnsavedChanges(server, form);
+  const pageIsDirty = () => serverIsDirty || directoryDirty;
   const { confirmDiscard, prompt: discardPrompt } = useDiscardPrompt(pageIsDirty);
 
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
-  const canManageServer = server ? hasServerPerm(server.id, Permissions.MANAGE_SERVER) : false;
-  const canManageInvites = server ? hasServerPerm(server.id, Permissions.INVITE) : false;
+  const mayDo = (permission: bigint) =>
+    server !== undefined && hasServerPerm(server.id, permission);
+  const canManageServer = mayDo(Permissions.MANAGE_SERVER);
+  const canManageInvites = mayDo(Permissions.INVITE);
   const vanityInvitesUnsupported = useVanityInvitesUnsupported();
   const airspaceUnsupported = useAirspaceUnsupported();
   const canManageDirectory = canManageServer && !airspaceUnsupported;
-  const canManageRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES) : false;
-  const canAssignRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) : false;
-  const canKick = server ? hasServerPerm(server.id, Permissions.KICK) : false;
-  const hasViewActivityGrant = server
-    ? hasServerPerm(server.id, Permissions.VIEW_MEMBER_ACTIVITY)
-    : false;
+  const canOpenInvites = canManageServer && canManageInvites;
+  const canManageRoles = mayDo(Permissions.MANAGE_ROLES);
+  const canAssignRoles = mayDo(Permissions.MANAGE_ROLES_ASSIGN);
+  const canKick = mayDo(Permissions.KICK);
+  const hasViewActivityGrant = mayDo(Permissions.VIEW_MEMBER_ACTIVITY);
   const memberManagementSupported = useClientConfigStore(
     (s) => s.serverCapabilities?.features.memberManagement === 1
   );
@@ -229,6 +242,18 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     (canManageBilling || Boolean(server.allow_afterburner))
   );
 
+  const boostLabel = server?.server_tier === 'selfhost' ? 'Server Perks' : 'Server Boost';
+  const canOpenBoost = canManageServer || canAccessBoost;
+  const sectionAllowed = {
+    general: canManageServer,
+    boost: canOpenBoost,
+    airspace: canManageDirectory,
+    members: canAccessMembers,
+    roles: canManageRoles,
+    invites: canOpenInvites,
+    safety: canManageServer,
+  }[activeSection];
+
   // Member store
   const roster = useMemberStore((s) => s.members);
   const rosterServer = useMemberStore((s) => s.membersServerId);
@@ -241,97 +266,92 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     null
   );
 
-  // Nav items (built dynamically based on permissions)
-  const navItems: NavItem[] = [
+  const userManagementTabs: UserManagementTab[] = [
+    ...(canAccessMembers ? (['members'] as const) : []),
+    ...(canManageRoles ? (['roles'] as const) : []),
+  ];
+
+  const navGroups: NavGroup[] = [
     {
-      id: 'general',
-      label: 'General',
-      permCheck: canManageServer,
-      icon: (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
-          <path
-            d="M9 11.25a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-          <path
-            d="M14.7 11.1a1.2 1.2 0 00.24 1.32l.04.04a1.46 1.46 0 11-2.06 2.06l-.04-.04a1.2 1.2 0 00-1.32-.24 1.2 1.2 0 00-.73 1.1v.12a1.46 1.46 0 01-2.91 0v-.06a1.2 1.2 0 00-.79-1.1 1.2 1.2 0 00-1.32.24l-.04.04a1.46 1.46 0 11-2.06-2.06l.04-.04a1.2 1.2 0 00.24-1.32 1.2 1.2 0 00-1.1-.73h-.12a1.46 1.46 0 010-2.91h.06a1.2 1.2 0 001.1-.79 1.2 1.2 0 00-.24-1.32l-.04-.04a1.46 1.46 0 112.06-2.06l.04.04a1.2 1.2 0 001.32.24h.06a1.2 1.2 0 00.73-1.1v-.12a1.46 1.46 0 012.91 0v.06a1.2 1.2 0 00.73 1.1 1.2 1.2 0 001.32-.24l.04-.04a1.46 1.46 0 112.06 2.06l-.04.04a1.2 1.2 0 00-.24 1.32v.06a1.2 1.2 0 001.1.73h.12a1.46 1.46 0 010 2.91h-.06a1.2 1.2 0 00-1.1.73z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          />
-        </svg>
-      ),
+      label: 'Server',
+      items: [
+        {
+          id: 'general',
+          label: 'Overview',
+          permitted: canManageServer,
+          icon: (
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path
+                d="M9 11.25a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M14.7 11.1a1.2 1.2 0 00.24 1.32l.04.04a1.46 1.46 0 11-2.06 2.06l-.04-.04a1.2 1.2 0 00-1.32-.24 1.2 1.2 0 00-.73 1.1v.12a1.46 1.46 0 01-2.91 0v-.06a1.2 1.2 0 00-.79-1.1 1.2 1.2 0 00-1.32.24l-.04.04a1.46 1.46 0 11-2.06-2.06l.04-.04a1.2 1.2 0 00.24-1.32 1.2 1.2 0 00-1.1-.73h-.12a1.46 1.46 0 010-2.91h.06a1.2 1.2 0 001.1-.79 1.2 1.2 0 00-.24-1.32l-.04-.04a1.46 1.46 0 112.06-2.06l.04.04a1.2 1.2 0 001.32.24h.06a1.2 1.2 0 00.73-1.1v-.12a1.46 1.46 0 012.91 0v.06a1.2 1.2 0 00.73 1.1 1.2 1.2 0 001.32-.24l.04-.04a1.46 1.46 0 112.06 2.06l-.04.04a1.2 1.2 0 00-.24 1.32v.06a1.2 1.2 0 001.1.73h.12a1.46 1.46 0 010 2.91h-.06a1.2 1.2 0 00-1.1.73z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+              />
+            </svg>
+          ),
+        },
+        {
+          id: 'boost',
+          label: boostLabel,
+          permitted: canOpenBoost,
+          icon: (
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path
+                d="M9 2l2.2 4.4 4.8.7-3.5 3.4.8 4.8L9 13l-4.3 2.3.8-4.8L2 7.1l4.8-.7L9 2z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          ),
+        },
+        {
+          id: 'airspace',
+          label: 'Airspace',
+          permitted: canManageDirectory,
+          icon: <Compass size={18} aria-hidden="true" />,
+        },
+      ],
     },
     {
-      id: 'airspace',
-      label: 'Airspace',
-      permCheck: canManageDirectory,
-      icon: <Compass size={18} aria-hidden="true" />,
+      label: 'People',
+      items: [
+        {
+          id: userManagementTabs[0] ?? 'members',
+          covers: ['members', 'roles'],
+          label: 'User Management',
+          permitted: userManagementTabs.length > 0,
+          icon: <Users size={18} aria-hidden="true" />,
+        },
+        {
+          id: 'invites',
+          label: 'Invites',
+          permitted: canOpenInvites,
+          icon: <Link2 size={18} aria-hidden="true" />,
+        },
+      ],
     },
     {
-      id: 'roles',
-      label: 'Roles',
-      permCheck: canManageRoles,
-      icon: (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
-          <path
-            d="M9 1.5l1.35 2.74 3.02.44-2.19 2.13.52 3.01L9 8.36 6.3 9.82l.52-3.01-2.19-2.13 3.02-.44L9 1.5z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M5.5 11.5v3.5a1 1 0 001 1h5a1 1 0 001-1v-3.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-        </svg>
-      ),
-    },
-    {
-      id: 'members',
-      label: 'Members',
-      permCheck: canAccessMembers,
-      icon: (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
-          <circle cx="7" cy="6" r="2.5" stroke="currentColor" strokeWidth="1.5" />
-          <path
-            d="M2 15c0-2.49 2.24-4.5 5-4.5s5 2.01 5 4.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-          <circle cx="13" cy="7" r="2" stroke="currentColor" strokeWidth="1.5" />
-          <path
-            d="M14 10.5c1.66.63 3 2.15 3 3.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-        </svg>
-      ),
-    },
-    {
-      id: 'boost',
-      label: 'Server Boost',
-      permCheck: canAccessBoost,
-      icon: (
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
-          <path
-            d="M9 2l2.2 4.4 4.8.7-3.5 3.4.8 4.8L9 13l-4.3 2.3.8-4.8L2 7.1l4.8-.7L9 2z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      ),
+      label: 'Protection',
+      items: [
+        {
+          id: 'safety',
+          label: 'Safety',
+          permitted: canManageServer,
+          icon: <ShieldCheck size={18} aria-hidden="true" />,
+        },
+      ],
     },
   ];
 
-  const visibleNavItems = navItems.filter((item) => item.permCheck === undefined || item.permCheck);
+  const visibleNavGroups = navGroups
+    .map((group) => ({ ...group, items: group.items.filter((item) => item.permitted) }))
+    .filter((group) => group.items.length > 0);
 
   // Find first active invite
   const activeInvite = invites.find((inv) => {
@@ -347,6 +367,17 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const iconReset = icon.reset;
   const bannerReset = banner.reset;
 
+  /** Puts every server field back to what `source` says, dropping unsaved edits. */
+  const loadForm = (source: ServerWithRole) => {
+    setName(source.name);
+    iconReset(source.icon_url || null);
+    bannerReset(source.banner_url || null);
+    setAllowEmbeddedContent(source.allow_embedded_content ?? false);
+    setServerTagDraft(source.server_tag ?? null);
+    setServerTagDirty(false);
+    setErrors({});
+  };
+
   // Reset form when the selected server changes. Keyed on server?.id so we
   // only reinitialize on server switch — not when the server record is
   // mutated in place (e.g. after this form saves a name change). Reading
@@ -354,25 +385,13 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // at switch time, not a live binding. Hence server/icon/banner are
   // deliberately omitted from deps.
   //
-  // Rationale for the eslint-disable below:
-  //  - Fields are read as a snapshot-at-switch so that an in-place mutation
-  //    in the store (e.g., from this form's own save) does NOT reset the
-  //    user's unsaved edits.
-  //  - iconReset / bannerReset are stable useCallback references from
-  //    useImageUpload (extracted at :190-191) and don't need to be listed.
-  //  - Edge case: if `server` goes from undefined → defined without its id
-  //    changing (e.g., a race where serverId is set before the store has
-  //    the record), the `server?.id` key flips from `undefined` to a
-  //    string, so this effect re-runs. Verified by inspection of the
-  //    `servers.find(s => s.id === serverId)` upstream at :56.
+  // Rationale for the eslint-disable below: the fields are a snapshot at switch, so an in-place
+  // store change never drops unsaved edits here (the effect after this one adopts such changes
+  // field by field). If `server` goes from undefined to defined, the key changes and this runs.
   useEffect(() => {
     if (server) {
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets name from server prop on server identity change (snapshot-on-switch); not a render loop
-      setName(server.name);
-      iconReset(server.icon_url || null);
-      bannerReset(server.banner_url || null);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears errors on server identity change; not a render loop
-      setErrors({});
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reloads the fields on server identity change; not a render loop
+      loadForm(server);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets isSubmitting on server identity change; not a render loop
       setIsSubmitting(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: drops a refused save that belongs to the previous server on server identity change; not a render loop
@@ -383,17 +402,60 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
       setInviteCopied(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets isCreatingInvite on server identity change; not a render loop
       setIsCreatingInvite(false);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets allowEmbeddedContent from server prop on server identity change; not a render loop
-      setAllowEmbeddedContent(server.allow_embedded_content ?? false);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets serverTagDraft from server prop on server identity change; not a render loop
-      setServerTagDraft(server.server_tag ?? null);
-      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears serverTagDirty on server identity change; not a render loop
-      setServerTagDirty(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets activeSection on server identity change; not a render loop
       setActiveSection(openedSection);
     }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- snapshot-on-switch; see block comment above effect
   }, [server?.id]);
+
+  // The record can change under an open form: another manager's save, or this page's own. A field
+  // the user has not edited follows it, so the save bar never offers to undo someone else's change.
+  const seenServerRef = useRef(server);
+  useEffect(() => {
+    const seen = seenServerRef.current;
+    seenServerRef.current = server;
+    if (!server || !seen || seen === server || seen.id !== server.id) return;
+    // Unedited is what a save would leave out, so an edit that was undone counts as unedited.
+    const edited = buildServerUpdateBody(seen, form);
+    if (seen.name !== server.name && edited.name === seen.name) setName(server.name);
+    if (seen.icon_url !== server.icon_url && edited.icon_url === undefined)
+      iconReset(server.icon_url || null);
+    if (seen.banner_url !== server.banner_url && edited.banner_url === undefined)
+      bannerReset(server.banner_url || null);
+    if (edited.allow_embedded_content === undefined)
+      setAllowEmbeddedContent(Boolean(server.allow_embedded_content));
+    // Below its tier the tag has no text field, so a draft left there could not be put right.
+    const tagLocked =
+      serverTagDraft !== null && !serverEntitlementsFor(server.server_tier).allowServerTag;
+    const tagChanged = JSON.stringify(seen.server_tag) !== JSON.stringify(server.server_tag);
+    if (tagLocked || (tagChanged && edited.server_tag === undefined)) {
+      setServerTagDraft(server.server_tag ?? null);
+      setServerTagDirty(false);
+      setErrors((prev) => ({ ...prev, serverTag: undefined }));
+    }
+    // eslint-disable-next-line @eslint-react/exhaustive-deps -- runs on a record change only; the edits are read as they stand then
+  }, [server]);
+
+  useEffect(() => {
+    if (successMessage === null) return;
+    const timer = setTimeout(() => setSuccessMessage(null), SUCCESS_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [successMessage]);
+
+  // Where focus goes once the section that `goTo` opens is on the page. Read after every render, not
+  // on a section change alone: a refused save re-enables its field in the same render.
+  const focusTargetRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusTargetRef.current === null) return;
+    document.getElementById(focusTargetRef.current)?.focus();
+    focusTargetRef.current = null;
+    rescueFocus(navRef.current);
+  });
+
+  // Save and Reset leave with the bar. Focus that was on them goes to the active nav item.
+  useEffect(() => {
+    if (!serverIsDirty) rescueFocus(navRef.current);
+  }, [serverIsDirty]);
 
   // Fetch invites
   useEffect(() => {
@@ -418,15 +480,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   }, [activeSection, canAccessMembers, serverId, fetchMembers, fetchRoles]);
 
   // A permission update can arrive while Settings is open. Never retain a pane
-  // after its grant has gone away, and never fall back to editable General for a moderator.
+  // after its grant has gone away, and never fall back to editable Overview for a moderator.
   useEffect(() => {
-    const allowed =
-      (activeSection === 'general' && canManageServer) ||
-      (activeSection === 'airspace' && canManageDirectory) ||
-      (activeSection === 'roles' && canManageRoles) ||
-      (activeSection === 'members' && canAccessMembers) ||
-      (activeSection === 'boost' && canAccessBoost);
-    if (allowed) return;
+    if (sectionAllowed) return;
     if (canAccessMembers) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- permission loss must leave the forbidden pane immediately
       setActiveSection('members');
@@ -439,24 +495,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     } else {
       closeOverlay();
     }
-  }, [
-    activeSection,
-    canAccessBoost,
-    canAccessMembers,
-    canManageDirectory,
-    canManageRoles,
-    canManageServer,
-    closeOverlay,
-  ]);
-
-  // Scroll-spy for subsection tracking (#483).
-  useSectionObserver(contentRef, activeSection, setActiveSubsection);
-
-  const scrollToSection = useCallback((sectionId: string) => {
-    const el = document.getElementById(`section-${sectionId}`);
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
+  }, [canAccessMembers, canManageRoles, canManageServer, closeOverlay, sectionAllowed]);
 
   // Redirect if server not found
   if (!server) {
@@ -473,20 +512,62 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     );
   }
 
+  // ─── Navigation ───
+
+  /** Opens a section, then moves focus to `targetId` inside it. */
+  const goTo = (section: SettingsSection, targetId: string) => {
+    focusTargetRef.current = targetId;
+    setActiveSection(section);
+  };
+
+  const selectSection = (section: SettingsSection) => {
+    if (section === activeSection) return;
+    if (activeSection === 'airspace' && directoryDirty) {
+      void confirmDiscard().then((ok) => {
+        if (ok) {
+          setDirectoryDirty(false);
+          setActiveSection(section);
+        }
+      });
+      return;
+    }
+    setActiveSection(section);
+  };
+
   // ─── Form handlers ───
 
+  /**
+   * Shows a refused field where it is edited, and focuses it. From a section that may hold a draft
+   * of its own the page stays put, and the save bar carries the message. The section is read when
+   * the update runs: the user may have moved while the save was out.
+   */
+  const showFieldError = (field: 'name' | 'serverTag', message: string) => {
+    setErrors({ [field]: message });
+    focusTargetRef.current = field === 'name' ? NAME_INPUT_ID : TAG_INPUT_ID;
+    setActiveSection((current) => {
+      if (HOLDS_DRAFTS.has(current)) return current;
+      return field === 'name' ? 'general' : 'boost';
+    });
+  };
+
   const validateForm = (): boolean => {
-    const newErrors = validateServerName(name);
+    const nameError = validateServerName(name).name;
+    if (nameError) {
+      showFieldError('name', nameError);
+      return false;
+    }
     if (
       serverTagDirty &&
       serverTagDraft !== null &&
       (server.server_tag != null || serverTagDraft.text.length > 0)
     ) {
-      const tagErr = validateServerTagTextDraft(serverTagDraft.text);
-      if (tagErr) newErrors.serverTag = tagErr;
+      const tagError = validateServerTagTextDraft(serverTagDraft.text);
+      if (tagError) {
+        showFieldError('serverTag', tagError);
+        return false;
+      }
     }
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    return true;
   };
 
   /**
@@ -495,11 +576,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const applySavedServer = (saved: UpdatedServer, savedId: string) => {
     useServerStore.getState().updateServer(savedId, saved);
-    if (savedId === server.id) {
-      if (saved.server_tag !== undefined) {
-        setServerTagDraft(saved.server_tag ?? null);
-      }
-      setServerTagDirty(false);
+    const shown = seenServerRef.current;
+    if (shown?.id === savedId) {
+      loadForm({ ...shown, ...saved });
       setSuccessMessage('Server updated successfully!');
     }
   };
@@ -517,8 +596,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
+    if (isSubmitting || !serverIsDirty) return;
     setErrors({});
     setSuccessMessage(null);
     if (!validateForm()) return;
@@ -538,10 +617,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         result.code === 'directory_listing_reserved'
       ) {
         if (body.name !== server.name) {
-          setErrors({ name: result.message });
-          document.getElementById(NAME_INPUT_ID)?.focus();
-        } else if (serverTagDirty) {
-          setErrors({ serverTag: result.message });
+          showFieldError('name', result.message);
+        } else if (body.server_tag) {
+          showFieldError('serverTag', result.message);
         } else {
           setErrors({ general: result.message });
         }
@@ -556,6 +634,17 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleReset = () => {
+    loadForm(server);
+    setSuccessMessage(null);
+  };
+
+  // A form still saves on Enter; the save bar holds the buttons.
+  const submitOnEnter = (e: React.FormEvent) => {
+    e.preventDefault();
+    void handleSave();
   };
 
   // ─── Roles handlers ───
@@ -609,10 +698,23 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   // ─── Section renderers ───
 
-  const renderGeneralSection = () => (
-    <form className="server-settings-form" onSubmit={handleSubmit}>
-      <div className="settings-section" id="section-server-info">
-        <h2 className="settings-section-title">Server Info</h2>
+  const entitlements = serverEntitlementsFor(server.server_tier);
+  const animatedHint = entitlements.allowAnimatedIcon
+    ? ''
+    : ` Animated images need ${perkTierLabel('allowAnimatedIcon')}.`;
+
+  const seePlans = canManageBilling
+    ? () => {
+        const plans = document.getElementById(SERVER_BOOST_PLANS_ID);
+        plans?.scrollIntoView({ block: 'start' });
+        plans?.focus({ preventScroll: true });
+      }
+    : undefined;
+
+  const renderOverviewSection = () => (
+    <form className="server-settings-form" onSubmit={submitOnEnter}>
+      <div className="settings-section" id="section-server-info" tabIndex={-1}>
+        <h2 className="settings-section-title">Overview</h2>
 
         <IconUploadArea
           preview={icon.preview}
@@ -622,8 +724,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           onKeyDown={icon.handleKeyDown}
           onRemove={icon.handleRemove}
           onFileChange={icon.handleChange}
+          disabled={isSubmitting}
           fileInputRef={icon.fileInputRef}
-          hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerIconBytes)}.`}
+          hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerIconBytes)}.${animatedHint}`}
         />
 
         {/* Banner Upload */}
@@ -635,6 +738,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           onKeyDown={banner.handleKeyDown}
           onRemove={banner.handleRemove}
           onFileChange={banner.handleChange}
+          disabled={isSubmitting}
           fileInputRef={banner.fileInputRef}
           hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerBannerBytes)}. Optional.`}
         />
@@ -649,138 +753,8 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
             if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
           }}
         />
-
-        {!serverTagsUnsupported && (
-          <ServerTagEditor
-            savedTag={server.server_tag}
-            draft={serverTagDraft}
-            dirty={serverTagDirty}
-            allowServerTag={serverEntitlementsFor(server.server_tier).allowServerTag}
-            canManageServer={canManageServer}
-            disabled={isSubmitting}
-            error={errors.serverTag}
-            onChangeDraft={(next) => {
-              setServerTagDraft(next);
-              setServerTagDirty(true);
-              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
-              if (successMessage) setSuccessMessage(null);
-            }}
-            onRemoveTag={() => {
-              const allowTag = serverEntitlementsFor(server.server_tier).allowServerTag;
-              setServerTagDraft(null);
-              setServerTagDirty(!(allowTag && !server.server_tag));
-              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
-              if (successMessage) setSuccessMessage(null);
-            }}
-          />
-        )}
-
-        <ServerFormBanners generalError={errors.general} successMessage={successMessage} />
-
-        {/* Save button */}
-        <div className="server-settings-actions">
-          <button
-            type="submit"
-            className="server-settings-submit-btn"
-            disabled={isSubmitting || !!successMessage}
-          >
-            {isSubmitting ? (
-              <>
-                Saving...
-                <LoadingSpinner size="small" inline />
-              </>
-            ) : (
-              'Save Changes'
-            )}
-          </button>
-        </div>
       </div>
 
-      {/* Content Safety Section */}
-      <div className="settings-section" id="section-content-safety">
-        <h2 className="settings-section-title">Content Safety</h2>
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Allow Embedded Content</span>
-            <span className="settings-row-hint">
-              {allowEmbeddedContent
-                ? 'Embeds are enabled. Messages may render link previews, images, and other embedded content. Moderators can still suppress embeds on individual messages.'
-                : 'Embeds are blocked server-wide (default). All message embeds are suppressed before reaching any client. Enable to allow link previews and images in messages.'}
-            </span>
-            {!canManageServer && (
-              <span className="settings-row-hint settings-permission-note">
-                Requires Manage Server permission (admin or owner).
-              </span>
-            )}
-          </div>
-          <ToggleSwitch
-            checked={allowEmbeddedContent}
-            onChange={setAllowEmbeddedContent}
-            disabled={isSubmitting || !canManageServer}
-          />
-        </div>
-      </div>
-
-      {/* Invite Code Section */}
-      {canManageInvites && (
-        <div className="settings-section" id="section-invite-code">
-          <h2 className="settings-section-title">Invite Code</h2>
-          {activeInvite ? (
-            <div className="invite-code-row">
-              <code className="invite-code-display">{activeInvite.code}</code>
-              <button
-                type="button"
-                className="invite-copy-btn"
-                onClick={() => {
-                  // Show "Copied!" only once the write succeeds. copyText uses the
-                  // Electron IPC clipboard; navigator.clipboard is blocked there.
-                  void copyText(activeInvite.code).then((result) => {
-                    if (result.success) {
-                      setInviteCopied(true);
-                      setTimeout(() => setInviteCopied(false), 2000);
-                    } else {
-                      console.warn('Invite code copy failed');
-                    }
-                  });
-                }}
-              >
-                {inviteCopied ? 'Copied!' : 'Copy'}
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="server-settings-invite-btn"
-              disabled={isCreatingInvite}
-              onClick={async () => {
-                setIsCreatingInvite(true);
-                await createInvite(server.id);
-                setIsCreatingInvite(false);
-              }}
-            >
-              {isCreatingInvite ? (
-                <>
-                  Generating...
-                  <LoadingSpinner size="small" inline />
-                </>
-              ) : (
-                'Generate Invite Code'
-              )}
-            </button>
-          )}
-          <span className="form-hint">Invites default to 1 use, expire in 24 hours.</span>
-        </div>
-      )}
-      {!vanityInvitesUnsupported && (canManageServer || canManageInvites) && (
-        <VanityInviteEditor
-          key={server.id}
-          serverId={server.id}
-          allowVanityInvite={serverEntitlementsFor(server.server_tier).allowVanityInvite}
-          canManageServer={canManageServer}
-          onSetUpVerification={setUpVerification}
-        />
-      )}
-      <MfaEnforcementSetting serverId={server.id} confirmDiscard={confirmDiscard} />
       {/* Icon Crop Editor */}
       <ImageCropEditor
         isOpen={icon.showCrop}
@@ -795,7 +769,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           extraFields: { server_id: server.id },
           stepUpPurpose: 'media.server_icon_upload',
           onSetUpVerification: setUpVerification,
-          allowAnimated: serverEntitlementsFor(server.server_tier).allowAnimatedIcon,
+          allowAnimated: entitlements.allowAnimatedIcon,
         }}
       />
 
@@ -813,34 +787,170 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           extraFields: { server_id: server.id },
           stepUpPurpose: 'media.server_banner_upload',
           onSetUpVerification: setUpVerification,
-          allowAnimated: serverEntitlementsFor(server.server_tier).allowAnimatedBanner,
+          allowAnimated: entitlements.allowAnimatedBanner,
         }}
       />
     </form>
   );
 
-  const renderRolesSection = () => (
-    <div className="settings-section" id="section-role-list">
-      <h2 className="settings-section-title">Roles</h2>
-      <RoleEditorPanel
-        serverId={serverId}
-        roles={serverRoles}
-        onCreateRole={handleCreateRole}
-        onSaveRole={handleSaveRole}
-        onDeleteRole={handleDeleteRole}
-        pageIsDirty={pageIsDirty}
-        anyRankEnabled={roleAnyRankEnabled}
-        memberActivityEnabled={roleViewMemberActivity}
-        anyRankEditable={anyRankEditable}
-        viewerPermissions={viewerPermissions}
-        channelScopedManagement={channelScopedManagement}
-      />
+  const renderPerks = () => (
+    <ServerPerksSection
+      tier={server.server_tier}
+      onSeePlans={seePlans}
+      onOpenOverview={() => goTo('general', 'section-server-info')}
+    >
+      {!serverTagsUnsupported && (
+        <form className="server-perk" onSubmit={submitOnEnter}>
+          <ServerTagEditor
+            savedTag={server.server_tag}
+            draft={serverTagDraft}
+            dirty={serverTagDirty}
+            allowServerTag={entitlements.allowServerTag}
+            canManageServer={canManageServer}
+            onSeePlans={seePlans}
+            disabled={isSubmitting}
+            error={errors.serverTag}
+            onChangeDraft={(next) => {
+              setServerTagDraft(next);
+              setServerTagDirty(true);
+              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
+            }}
+            onRemoveTag={() => {
+              setServerTagDraft(null);
+              setServerTagDirty(!(entitlements.allowServerTag && !server.server_tag));
+              if (errors.serverTag) setErrors((prev) => ({ ...prev, serverTag: undefined }));
+            }}
+          />
+        </form>
+      )}
+      {!vanityInvitesUnsupported && (
+        <VanityInviteEditor
+          key={server.id}
+          serverId={server.id}
+          allowVanityInvite={entitlements.allowVanityInvite}
+          canManageServer={canManageServer}
+          onSeePlans={seePlans}
+          onSetUpVerification={setUpVerification}
+        />
+      )}
+    </ServerPerksSection>
+  );
+
+  const renderInvitesSection = () => (
+    <div className="settings-section" id="section-invites">
+      <h2 className="settings-section-title">Invites</h2>
+      <div className="server-settings-invite-code">
+        <span className="settings-row-label">Invite Code</span>
+        {activeInvite ? (
+          <div className="invite-code-row">
+            <code className="invite-code-display">{activeInvite.code}</code>
+            <button
+              type="button"
+              className="invite-copy-btn"
+              onClick={() => {
+                // Show "Copied!" only once the write succeeds. copyText uses the
+                // Electron IPC clipboard; navigator.clipboard is blocked there.
+                void copyText(activeInvite.code).then((result) => {
+                  if (result.success) {
+                    setInviteCopied(true);
+                    setTimeout(() => setInviteCopied(false), 2000);
+                  } else {
+                    console.warn('Invite code copy failed');
+                  }
+                });
+              }}
+            >
+              {inviteCopied ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="server-settings-invite-btn"
+            disabled={isCreatingInvite}
+            onClick={async () => {
+              setIsCreatingInvite(true);
+              await createInvite(server.id);
+              setIsCreatingInvite(false);
+            }}
+          >
+            {isCreatingInvite ? (
+              <>
+                Generating...
+                <LoadingSpinner size="small" inline />
+              </>
+            ) : (
+              'Generate Invite Code'
+            )}
+          </button>
+        )}
+        <span className="form-hint">Invites default to 1 use, expire in 24 hours.</span>
+      </div>
+      {!vanityInvitesUnsupported && (
+        <div className="settings-row server-settings-invite-link">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Custom Invite Link</span>
+            <span className="settings-row-hint">
+              {entitlements.allowVanityInvite
+                ? 'Set a memorable link for your server.'
+                : `Unlocks at ${perkTierLabel('allowVanityInvite')}.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="server-settings-link-btn"
+            onClick={() => goTo('boost', 'section-vanity-invite')}
+          >
+            Open {boostLabel}
+          </button>
+        </div>
+      )}
     </div>
   );
 
+  const renderSafetySection = () => (
+    <div className="settings-section" id="section-safety">
+      <h2 className="settings-section-title">Safety</h2>
+      <div className="settings-row">
+        <div className="settings-row-info">
+          <span className="settings-row-label" id="allow-embedded-content-label">
+            Allow Embedded Content
+          </span>
+          <span className="settings-row-hint">
+            {allowEmbeddedContent
+              ? 'Embeds are enabled. Messages may render link previews, images, and other embedded content. Moderators can still suppress embeds on individual messages.'
+              : 'Embeds are blocked server-wide (default). All message embeds are suppressed before reaching any client. Enable to allow link previews and images in messages.'}
+          </span>
+        </div>
+        <ToggleSwitch
+          checked={allowEmbeddedContent}
+          onChange={setAllowEmbeddedContent}
+          disabled={isSubmitting}
+          ariaLabelledBy="allow-embedded-content-label"
+        />
+      </div>
+      <MfaEnforcementSetting serverId={server.id} confirmDiscard={confirmDiscard} />
+    </div>
+  );
+
+  const renderRolesSection = () => (
+    <RoleEditorPanel
+      serverId={serverId}
+      roles={serverRoles}
+      onCreateRole={handleCreateRole}
+      onSaveRole={handleSaveRole}
+      onDeleteRole={handleDeleteRole}
+      pageIsDirty={pageIsDirty}
+      anyRankEnabled={roleAnyRankEnabled}
+      memberActivityEnabled={roleViewMemberActivity}
+      anyRankEditable={anyRankEditable}
+      viewerPermissions={viewerPermissions}
+      channelScopedManagement={channelScopedManagement}
+    />
+  );
+
   const renderMembersSection = () => (
-    <div className="settings-section" id="section-member-list">
-      <h2 className="settings-section-title">Member List</h2>
+    <>
       {rosterError && (
         <div role="alert" className="member-role-alert">
           Couldn’t refresh members. Changes may not be visible yet.{' '}
@@ -865,37 +975,47 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         memberManagementSupported={memberManagementSupported}
         onOpenDirectMessage={handleOpenDirectMessage}
       />
-    </div>
+    </>
+  );
+
+  const renderUserManagement = (tab: UserManagementTab) => (
+    <UserManagementTabs tabs={userManagementTabs} active={tab} onSelect={selectSection}>
+      {tab === 'members' ? renderMembersSection() : renderRolesSection()}
+    </UserManagementTabs>
   );
 
   const renderSection = () => {
+    if (!sectionAllowed) return null;
     switch (activeSection) {
       case 'general':
-        return canManageServer ? renderGeneralSection() : null;
+        return renderOverviewSection();
       case 'airspace':
-        return canManageDirectory && server ? (
+        return (
           <ServerDirectorySection
             key={server.id}
             server={server}
             onDirtyChange={setDirectoryDirty}
             onSetUpVerification={setUpVerification}
           />
-        ) : null;
+        );
       case 'roles':
-        return canManageRoles ? renderRolesSection() : null;
       case 'members':
-        return canAccessMembers ? renderMembersSection() : null;
+        return renderUserManagement(activeSection);
       case 'boost':
-        return canAccessBoost && server ? (
+        return (
           <ServerBoostSection
             key={server.id}
             server={server}
             isOwner={isOwner}
             canManageBilling={canManageBilling}
+            showBilling={canAccessBoost}
+            perks={canManageServer ? renderPerks() : null}
           />
-        ) : null;
-      default:
-        return null;
+        );
+      case 'invites':
+        return renderInvitesSection();
+      case 'safety':
+        return renderSafetySection();
     }
   };
 
@@ -905,7 +1025,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         <div className="settings-page-inner">
           <div className="settings-layout">
             {/* Left sidebar */}
-            <nav ref={navRef} className="settings-nav">
+            <nav ref={navRef} className="settings-nav" aria-label="Server Settings">
               <div className="settings-nav-scroll">
                 <button className="settings-back-btn" onClick={closeOverlay}>
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -922,58 +1042,51 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
                 <h1 className="settings-page-title">Server Settings</h1>
 
-                {visibleNavItems.map((item) => {
-                  const isActive = activeSection === item.id;
-                  const subs = isActive ? NAV_SUBSECTIONS[item.id] : undefined;
-
-                  return (
-                    <div key={item.id} className="settings-nav-group">
-                      <button
-                        className={`settings-nav-item ${isActive ? 'active' : ''}`}
-                        onClick={() => {
-                          if (item.id === activeSection) return;
-                          if (activeSection === 'airspace' && directoryDirty) {
-                            void confirmDiscard().then((ok) => {
-                              if (ok) {
-                                setDirectoryDirty(false);
-                                setActiveSection(item.id);
-                              }
-                            });
-                            return;
-                          }
-                          setActiveSection(item.id);
-                        }}
-                      >
-                        <span className="settings-nav-item-icon">{item.icon}</span>
-                        {item.label}
-                      </button>
-
-                      {subs && subs.length > 0 && (
-                        <div className="settings-nav-tree">
-                          {subs.map((sub, i) => (
-                            <div
-                              key={sub.id}
-                              className={`settings-nav-tree-item-wrapper${i === subs.length - 1 ? ' settings-nav-tree-item-wrapper--last' : ''}`}
-                            >
-                              <button
-                                className={`settings-nav-tree-item${activeSubsection === sub.id ? ' active' : ''}`}
-                                onClick={() => scrollToSection(sub.id)}
-                              >
-                                {sub.label}
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {visibleNavGroups.map((group) => (
+                  <fieldset
+                    key={group.label}
+                    className="server-settings-nav-group"
+                    aria-label={group.label}
+                  >
+                    <span className="server-settings-nav-label" aria-hidden="true">
+                      {group.label}
+                    </span>
+                    {group.items.map((item) => {
+                      const isActive =
+                        item.id === activeSection || item.covers?.includes(activeSection) === true;
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          className={`settings-nav-item ${isActive ? 'active' : ''}`}
+                          aria-current={isActive ? 'page' : undefined}
+                          onClick={() => {
+                            if (!isActive) selectSection(item.id);
+                          }}
+                        >
+                          <span className="settings-nav-item-icon">{item.icon}</span>
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </fieldset>
+                ))}
               </div>
             </nav>
 
             {/* Right content */}
-            <div ref={contentRef} className="settings-content">
+            <div className="settings-content">
               {renderSection()}
+              {canManageServer && (
+                <ServerSettingsSaveBar
+                  dirty={serverIsDirty}
+                  isSubmitting={isSubmitting}
+                  error={saveBarError(errors, activeSection, boostLabel)}
+                  successMessage={serverIsDirty ? null : successMessage}
+                  onReset={handleReset}
+                  onSave={() => void handleSave()}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -986,7 +1099,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
         }}
         onClose={() => setPendingSave(null)}
         onSetUpVerification={setUpVerification}
-        focusFallback={focusNameField}
+        focusFallback={() => activeNavItem(navRef.current)}
       />
       {discardPrompt}
     </div>

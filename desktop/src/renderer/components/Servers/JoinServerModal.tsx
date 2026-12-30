@@ -317,7 +317,7 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
 
         {/* Error */}
         {error && (
-          <div className="form-error-banner">
+          <div className="form-error-banner" role="alert">
             <span>{error}</span>
           </div>
         )}

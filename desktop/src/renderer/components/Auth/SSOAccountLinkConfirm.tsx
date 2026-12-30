@@ -48,6 +48,8 @@ import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
+import { VersionCheckError } from '../../utils/runtime/clientVersion';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import './SSOAccountLinkConfirm.css';
 
@@ -89,6 +91,7 @@ interface LinkError {
  * complexity (S3776).
  */
 function mapCompleteLinkError(err: unknown): LinkError {
+  if (err instanceof VersionCheckError) return { message: err.message, terminal: false };
   if (!(err instanceof SSOServiceError) || err.status === 0) {
     return { message: LINK_RETRYABLE_ERROR, terminal: false };
   }
@@ -208,6 +211,7 @@ const SSOAccountLinkConfirm: React.FC = () => {
     };
 
     try {
+      await requireSupportedVersion(requestSelection);
       const result = await completeSSOLink(
         {
           provider: state.provider,

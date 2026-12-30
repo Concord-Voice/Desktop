@@ -118,24 +118,9 @@
   cursor: pointer;
 }
 
-/* accent-color alone fails WCAG 1.4.11 in one block: checked, Concord light
-   fills the box with --accent-fill at 2.68:1 against the dialog. The native
-   control already picks a legible check for the fill, so only the edge needs
-   help: a --text-secondary ring measures at least 5.68:1 in all 30 blocks. */
-.purge-modal__option input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--accent-fill);
-  outline: 1px solid var(--text-secondary);
-  outline-offset: -1px;
-  border-radius: 3px;
-  cursor: inherit;
-}
-
-.purge-modal__option input:focus-visible {
-  outline: 2px solid var(--state-focused);
-  outline-offset: 2px;
+/* The row dims as a whole below, so the box must not dim a second time. */
+.purge-modal__option input:disabled {
+  opacity: 1;
 }
 
 .purge-modal__option:has(input:disabled) {
