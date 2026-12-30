@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const apiFetchInContextMock = vi.fn();
@@ -8,12 +8,18 @@ const apiRequestContextIsCurrentMock = vi.fn(() => true);
 vi.mock('../../../../src/renderer/services/system/requestContext', () => ({
   apiFetchInContext: (...args: unknown[]) => apiFetchInContextMock(...args),
   apiRequestContextIsCurrent: () => apiRequestContextIsCurrentMock(),
-  captureApiRequestContext: () => ({ userId: 'u1', authGeneration: 1, serverSelection: { apiBase: 'https://api.example' } }),
+  captureApiRequestContext: () => ({
+    userId: 'u1',
+    authGeneration: 1,
+    serverSelection: { apiBase: 'https://api.example' },
+  }),
   isAbortError: () => false,
 }));
 
 vi.mock('../../../../src/renderer/components/Settings/QRCodeCanvas', () => ({
-  default: ({ ariaLabel }: { ariaLabel?: string }) => <div data-testid="qr-canvas" aria-label={ariaLabel} />,
+  default: ({ ariaLabel }: { ariaLabel?: string }) => (
+    <div data-testid="qr-canvas" aria-label={ariaLabel} />
+  ),
 }));
 
 import { ModalProvider } from '../../../../src/renderer/components/ui/ModalContext';
@@ -24,37 +30,38 @@ function renderWithModal(ui: React.ReactElement) {
 }
 
 function fillTotpDigits(code: string) {
-  const inputs = screen.getAllByRole('textbox');
   code.split('').forEach((digit, idx) => {
-    fireEvent.change(inputs[idx], { target: { value: digit } });
+    fireEvent.change(screen.getByLabelText(`Digit ${idx + 1}`), { target: { value: digit } });
   });
+}
+
+function mockRevealResponse() {
+  apiFetchInContextMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        secret: 'JBSWY3DPEHPK3PXP',
+        qr_code_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
+        authenticator_name: '1Password',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+    )
+  );
 }
 
 describe('TOTPRevealModal', () => {
   beforeEach(() => {
     apiFetchInContextMock.mockReset();
     apiRequestContextIsCurrentMock.mockReturnValue(true);
-    vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
   it('reveals masked secret after password + exact 6-digit TOTP and toggles visibility', async () => {
-    apiFetchInContextMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          secret: 'JBSWY3DPEHPK3PXP',
-          qr_code_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
-          authenticator_name: '1Password',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
-      )
-    );
-
-    const onClose = vi.fn();
-    renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={onClose} />);
+    mockRevealResponse();
+    renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
 
     fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
     fillTotpDigits('123456');
@@ -73,7 +80,6 @@ describe('TOTPRevealModal', () => {
       expect.anything()
     );
 
-    // Masked by default, plaintext after Show toggle
     expect(screen.getByTestId('totp-reveal-secret').textContent).toContain('3PXP');
     expect(screen.getByTestId('totp-reveal-secret').textContent).not.toBe('JBSWY3DPEHPK3PXP');
 
@@ -82,17 +88,7 @@ describe('TOTPRevealModal', () => {
   });
 
   it('wipes revealed secret on window blur', async () => {
-    apiFetchInContextMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          secret: 'JBSWY3DPEHPK3PXP',
-          qr_code_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
-          authenticator_name: '1Password',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
+    mockRevealResponse();
     renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
     fillTotpDigits('123456');
@@ -102,7 +98,7 @@ describe('TOTPRevealModal', () => {
       expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
     });
 
-    await act(async () => {
+    act(() => {
       window.dispatchEvent(new Event('blur'));
     });
 
@@ -113,33 +109,24 @@ describe('TOTPRevealModal', () => {
   });
 
   it('auto-wipes revealed secret after 60 seconds', async () => {
-    apiFetchInContextMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          secret: 'JBSWY3DPEHPK3PXP',
-          qr_code_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
-          authenticator_name: '1Password',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
+    mockRevealResponse();
     renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
     fillTotpDigits('123456');
+
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole('button', { name: 'Reveal Token' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
-    });
-
     await act(async () => {
-      vi.advanceTimersByTime(60_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(61_000);
     });
 
-    await waitFor(() => {
-      expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
-    });
-    expect(screen.getByText(/auto-hiding|hidden after 60 seconds/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
+    expect(screen.getByText(/hidden after 60 seconds/i)).toBeInTheDocument();
   });
 });
