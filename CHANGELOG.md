@@ -47,7 +47,9 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
-- **Layout:** A damaged server folder list, from another device or saved on this one, no longer crashes the folder bar. The app keeps the folders it can read.
+- **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
+- **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
+- **Chat:** Text you were typing when the app signed you out no longer carries over to the next account that signs in on the same computer.
 - **Auth:** Unlocking your messages after a Google or Apple sign-in now rejects a wrong passphrase. Before, the app opened with keys that could not read anything. If that happened to you, the app asks you to sign in and unlock again at its next start.
 - **Account:** Changing your password in Settings works again. It stopped with an error before anything was sent to the server. An account with a second factor is now asked for it, and unsent message drafts stay readable afterwards.
 - **Server Settings:** Save Changes no longer stays off after your first save.
