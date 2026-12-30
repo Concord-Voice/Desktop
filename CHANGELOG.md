@@ -32,7 +32,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
+## [0.6.4] - 2026-12-30
+
+This release updates Electron with the latest Chromium security fixes, so please install it soon. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
 
 ### Added
 
