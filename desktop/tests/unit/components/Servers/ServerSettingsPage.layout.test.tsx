@@ -65,7 +65,7 @@ function setup(overrides: Partial<ServerWithRole> = {}, permissions = ALL) {
     servers: [{ ...mockServer, name: 'Test Server', server_tier: 'mach2', ...overrides }],
   });
   usePermissionStore.setState({ serverPermissions: { 'server-1': permissions } });
-  render(<ServerSettingsPage serverId="server-1" />);
+  return render(<ServerSettingsPage serverId="server-1" />);
 }
 
 const open = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -291,6 +291,20 @@ describe('the save bar', () => {
     );
     expect(await screen.findByText('Overview: Name not allowed')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Roles' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('never loads a late save into the form of another server', async () => {
+    const { rerender } = setup();
+    useServerStore.setState((state) => ({
+      servers: [...state.servers, { ...mockServer, id: 'server-2', name: 'Second Server' }],
+    }));
+    usePermissionStore.setState({ serverPermissions: { 'server-1': ALL, 'server-2': ALL } });
+    rename('First Renamed');
+    save();
+    rerender(<ServerSettingsPage serverId="server-2" />);
+    await waitFor(() => expect(useServerStore.getState().servers[0].name).toBe('First Renamed'));
+    expect(nameField().value).toBe('Second Server');
+    expect(bar()).not.toBeInTheDocument();
   });
 
   it('is absent for a viewer who may not manage the server', () => {

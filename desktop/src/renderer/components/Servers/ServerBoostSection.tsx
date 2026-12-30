@@ -616,6 +616,9 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     }
   };
 
+  // The section can outlive the billing grant. A verification left open must not.
+  if (!showBilling && pendingStepUp !== null) setPendingStepUp(null);
+
   const launcherAvailable = isBillingLauncherAvailable();
   const currentTier = server.server_tier ?? status?.tier ?? 'groundspeed';
   const delegationChecked =
@@ -847,7 +850,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
         </div>
       )}
 
-      {showBilling && pendingStepUp && (
+      {pendingStepUp && (
         <DangerousActionStepUpDialog
           isOpen={true}
           purpose={pendingStepUp.purpose}

@@ -576,8 +576,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const applySavedServer = (saved: UpdatedServer, savedId: string) => {
     useServerStore.getState().updateServer(savedId, saved);
-    if (savedId === seenServerRef.current?.id) {
-      loadForm({ ...server, ...saved });
+    const shown = seenServerRef.current;
+    if (shown?.id === savedId) {
+      loadForm({ ...shown, ...saved });
       setSuccessMessage('Server updated successfully!');
     }
   };
