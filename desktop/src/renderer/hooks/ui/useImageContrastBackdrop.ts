@@ -3,12 +3,16 @@ import { analyzeRgbaForNeutralBackdrop, type NeutralBackdrop } from '../../utils
 
 const SAMPLE_SIZE = 32;
 const MAX_CACHE_ENTRIES = 256;
+/** Sampling needs the full decode on the main thread, so very large images are left alone. */
+const MAX_SAMPLED_PIXELS = 4096 * 4096;
 
 type CachedBackdrop = NeutralBackdrop | null;
 
+// Cleared by gracefulReset(). Holds only blob: keys: a data: URL is the whole image.
 const backdropCache = new Map<string, CachedBackdrop>();
 
 function cacheSet(key: string, value: CachedBackdrop): void {
+  if (!key.startsWith('blob:')) return;
   if (backdropCache.has(key)) {
     backdropCache.delete(key);
   } else if (backdropCache.size >= MAX_CACHE_ENTRIES) {
@@ -25,6 +29,8 @@ export function clearImageContrastBackdropCache(): void {
 }
 
 export function computeImageBackdrop(img: HTMLImageElement): CachedBackdrop {
+  if (img.naturalWidth * img.naturalHeight > MAX_SAMPLED_PIXELS) return null;
+  let data: Uint8ClampedArray;
   try {
     const canvas = document.createElement('canvas');
     canvas.width = SAMPLE_SIZE;
@@ -33,12 +39,12 @@ export function computeImageBackdrop(img: HTMLImageElement): CachedBackdrop {
     if (!ctx) return null;
     ctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     ctx.drawImage(img, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    const { data } = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    return analyzeRgbaForNeutralBackdrop(data);
+    data = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
   } catch {
     // Tainted canvas (CORS) or unavailable 2D context in test environments.
     return null;
   }
+  return analyzeRgbaForNeutralBackdrop(data);
 }
 
 export function useImageContrastBackdrop(

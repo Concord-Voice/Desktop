@@ -11,10 +11,11 @@ vi.mock('@/renderer/hooks/ui/useAuthenticatedMediaUrl', () => ({
 const DARK_LOGO = [0, 0, 0, 0, 12, 12, 16, 255];
 const OPAQUE = [12, 12, 16, 255, 12, 12, 16, 255];
 const LIGHT_NEUTRAL = 'rgb(240, 242, 245)';
-const source = 'https://cdn.example.test/icon.png';
+const source = 'blob:https://app.example.test/icon';
 
 let getContext: ReturnType<typeof vi.spyOn>;
 const getImageData = vi.fn();
+const drawImage = vi.fn();
 
 function samplePixels(pixels: number[]) {
   getImageData.mockReturnValue({ data: new Uint8ClampedArray(pixels) });
@@ -24,9 +25,10 @@ describe('AuthenticatedMediaImage adaptive backdrop', () => {
   beforeEach(() => {
     clearImageContrastBackdropCache();
     getImageData.mockReset();
+    drawImage.mockReset();
     getContext = vi
       .spyOn(HTMLCanvasElement.prototype, 'getContext')
-      .mockReturnValue({ clearRect: vi.fn(), drawImage: vi.fn(), getImageData } as never);
+      .mockReturnValue({ clearRect: vi.fn(), drawImage, getImageData } as never);
   });
   afterEach(() => getContext.mockRestore());
 
@@ -38,6 +40,7 @@ describe('AuthenticatedMediaImage adaptive backdrop', () => {
     expect(img.style.backgroundColor).toBe('');
     fireEvent.load(img);
     expect(img.style.backgroundColor).toBe(LIGHT_NEUTRAL);
+    expect(drawImage).toHaveBeenCalledWith(img, 0, 0, 32, 32);
     expect(onLoad).toHaveBeenCalledOnce();
   });
 
@@ -53,6 +56,29 @@ describe('AuthenticatedMediaImage adaptive backdrop', () => {
     fireEvent.load(screen.getByAltText('second'));
     expect(screen.getByAltText('second').style.backgroundColor).toBe(LIGHT_NEUTRAL);
     expect(getImageData).toHaveBeenCalledOnce();
+  });
+
+  it('samples again when the image is replaced', () => {
+    samplePixels(DARK_LOGO);
+    const { rerender } = render(<AuthenticatedMediaImage source={source} alt="icon" />);
+    fireEvent.load(screen.getByAltText('icon'));
+    samplePixels(OPAQUE);
+    rerender(<AuthenticatedMediaImage source={`${source}-2`} alt="icon" />);
+    expect(screen.getByAltText('icon').style.backgroundColor).toBe('');
+    fireEvent.load(screen.getByAltText('icon'));
+    expect(screen.getByAltText('icon').style.backgroundColor).toBe('');
+    expect(getImageData).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives an inline data: image a backdrop without caching it', () => {
+    samplePixels(DARK_LOGO);
+    const inline = 'data:image/png;base64,AAAA';
+    const first = render(<AuthenticatedMediaImage source={inline} alt="inline" />);
+    fireEvent.load(screen.getByAltText('inline'));
+    expect(screen.getByAltText('inline').style.backgroundColor).toBe(LIGHT_NEUTRAL);
+    first.unmount();
+    render(<AuthenticatedMediaImage source={inline} alt="inline" />);
+    expect(screen.getByAltText('inline').style.backgroundColor).toBe('');
   });
 
   it('leaves opaque and unreadable images alone', () => {

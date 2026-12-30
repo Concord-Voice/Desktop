@@ -9,7 +9,7 @@ type AuthenticatedMediaImageProps = Readonly<
     alt: string;
     /** Rendered while the authenticated image URL is still loading or fails to decode. */
     fallback?: ReactNode;
-    /** Automatically compute a WCAG-contrasting neutral backdrop for transparent images. */
+    /** Put a light or dark neutral behind transparent artwork so it stays visible. */
     adaptiveBackdrop?: boolean;
   }
 >;

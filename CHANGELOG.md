@@ -53,7 +53,7 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Fixed
 
-- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background chosen to contrast with the image, so a dark logo no longer disappears on a dark theme.
+- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
 - **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 - **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.

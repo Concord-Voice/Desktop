@@ -1287,6 +1287,38 @@ describe('ConversationList', () => {
     expect(container.querySelector('.conversation-avatar-initial')).toBeInTheDocument();
   });
 
+  it('puts a contrasting backdrop behind a transparent dark 1:1 avatar', () => {
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0, 12, 12, 16, 255]) }),
+    } as never);
+    useDMStore.setState({
+      conversations: [
+        makeConversation({
+          participants: [
+            { userId: 'user-1', username: 'me', displayName: 'Me' },
+            {
+              userId: 'user-2',
+              username: 'alice',
+              displayName: 'Alice',
+              avatarUrl: 'data:image/png;base64,logo',
+            },
+          ],
+        }),
+      ],
+      fetchConversations: vi.fn().mockResolvedValue(undefined),
+    });
+    const { container } = render(
+      <ConversationList selectedThreadId={null} onSelectThread={mockOnSelectThread} />
+    );
+
+    const image = container.querySelector('.conversation-avatar-img') as HTMLImageElement;
+    fireEvent.load(image);
+    expect(image.style.backgroundColor).toBe('rgb(240, 242, 245)');
+    getContext.mockRestore();
+  });
+
   it('falls back to initials when a 1:1 avatar image fails', async () => {
     useDMStore.setState({
       conversations: [

@@ -176,15 +176,21 @@ export function darken(hex: string, amount: number): string {
 
 // ─── WCAG Luminance & Contrast ───────────────────────────────────────────────
 
+function rgbLuminance(r: number, g: number, b: number): number {
+  const linearize = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
 export function relativeLuminance(hex: string): number {
   const h = hex.replace('#', '');
-  const r = Number.parseInt(h.substring(0, 2), 16) / 255;
-  const g = Number.parseInt(h.substring(2, 4), 16) / 255;
-  const b = Number.parseInt(h.substring(4, 6), 16) / 255;
-
-  const linearize = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-
-  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+  return rgbLuminance(
+    Number.parseInt(h.substring(0, 2), 16),
+    Number.parseInt(h.substring(2, 4), 16),
+    Number.parseInt(h.substring(4, 6), 16)
+  );
 }
 
 export function contrastColor(hex: string): '#ffffff' | '#000000' {
@@ -216,70 +222,46 @@ export const DARK_NEUTRAL_BACKDROP = '#1a1d24';
 
 export type NeutralBackdrop = typeof LIGHT_NEUTRAL_BACKDROP | typeof DARK_NEUTRAL_BACKDROP;
 
-export interface ImageBackdropRgb {
-  r: number;
-  g: number;
-  b: number;
-}
-
-function channelToHex(value: number): string {
-  const clamped = Math.max(0, Math.min(255, Math.round(value)));
-  return clamped.toString(16).padStart(2, '0');
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  return `#${channelToHex(r)}${channelToHex(g)}${channelToHex(b)}`;
-}
+/** Below this share of see-through pixels (rounded tile corners), an icon carries its own background. */
+const MIN_TRANSPARENT_SHARE = 0.1;
+/** Above this share of hard-to-see artwork on both neutrals, a backdrop would only move the problem. */
+const MAX_LOW_CONTRAST_SHARE = 0.25;
+/** WCAG 2.1 SC 1.4.11, non-text contrast. */
+const MIN_GRAPHIC_CONTRAST = 3;
 
 /**
- * Picks a WCAG-contrasting neutral backdrop (`#f0f2f5` or `#1a1d24`) for an
- * image that contains transparent pixels. Returns `null` for opaque images or
- * fully transparent samples with no foreground color.
- */
-export function pickContrastingNeutralBackdrop(
-  avgRgb: ImageBackdropRgb | null,
-  hasTransparency: boolean
-): NeutralBackdrop | null {
-  if (!hasTransparency || !avgRgb) {
-    return null;
-  }
-  const avgHex = rgbToHex(avgRgb.r, avgRgb.g, avgRgb.b);
-  return contrastRatio(avgHex, LIGHT_NEUTRAL_BACKDROP) >=
-    contrastRatio(avgHex, DARK_NEUTRAL_BACKDROP)
-    ? LIGHT_NEUTRAL_BACKDROP
-    : DARK_NEUTRAL_BACKDROP;
-}
-
-/**
- * Analyzes an RGBA pixel buffer (e.g. from `CanvasRenderingContext2D.getImageData`)
- * and returns a WCAG-contrasting neutral backdrop if any pixel has transparency
- * (`alpha < 245`), or `null` for opaque images.
+ * Picks the neutral backdrop on which less of the artwork falls below 3:1, from an
+ * RGBA buffer (e.g. `CanvasRenderingContext2D.getImageData`). Pixels are scored one by
+ * one: averaging first would turn a black-and-white logo into mid-grey and hide half
+ * of it. Returns `null` when the image should keep the surface it already sits on.
  */
 export function analyzeRgbaForNeutralBackdrop(
   data: Uint8ClampedArray | Uint8Array
 ): NeutralBackdrop | null {
-  let hasTransparency = false;
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  let sumA = 0;
-  const pixelBytes = data.length - (data.length % 4);
-  for (let i = 0; i < pixelBytes; i += 4) {
-    const a = data[i + 3];
-    if (a < 245) {
-      hasTransparency = true;
-    }
-    if (a > 16) {
-      sumR += data[i] * a;
-      sumG += data[i + 1] * a;
-      sumB += data[i + 2] * a;
-      sumA += a;
+  const pixelCount = Math.floor(data.length / 4);
+  const light = { luminance: relativeLuminance(LIGHT_NEUTRAL_BACKDROP), failing: 0, total: 0 };
+  const dark = { luminance: relativeLuminance(DARK_NEUTRAL_BACKDROP), failing: 0, total: 0 };
+  let transparent = 0;
+  let visible = 0;
+  for (let i = 0; i < pixelCount * 4; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha < 245) transparent += 1;
+    if (alpha <= 16) continue;
+    visible += alpha;
+    const luminance = rgbLuminance(data[i], data[i + 1], data[i + 2]);
+    for (const side of [light, dark]) {
+      const [hi, lo] =
+        luminance > side.luminance ? [luminance, side.luminance] : [side.luminance, luminance];
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      side.total += ratio * alpha;
+      if (ratio < MIN_GRAPHIC_CONTRAST) side.failing += alpha;
     }
   }
-  if (!hasTransparency || sumA === 0) {
-    return null;
-  }
-  return pickContrastingNeutralBackdrop({ r: sumR / sumA, g: sumG / sumA, b: sumB / sumA }, true);
+  if (visible === 0 || transparent < pixelCount * MIN_TRANSPARENT_SHARE) return null;
+  if (Math.min(light.failing, dark.failing) > visible * MAX_LOW_CONTRAST_SHARE) return null;
+  const lightWins =
+    light.failing === dark.failing ? light.total >= dark.total : light.failing < dark.failing;
+  return lightWins ? LIGHT_NEUTRAL_BACKDROP : DARK_NEUTRAL_BACKDROP;
 }
 
 /**
