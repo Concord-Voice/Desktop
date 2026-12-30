@@ -32,6 +32,14 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Changed
+
+- **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
+
+### Fixed
+
+- **Server Settings:** Save Changes no longer stays off after your first save.
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
@@ -50,13 +58,11 @@ This recommended security update brings Electron up to date with the latest Chro
 
 ### Changed
 
-- **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
 - **Voice:** Switched the `RTCRtpScriptTransform` E2EE Worker (`e2eeWorker.ts`) to the shared pure-Rust `concord-media-wasm` v6 engine built from source (zero new npm/Cargo dependencies, unchanged worker protocol, legacy fallback preserved) with reciprocal TS/WASM golden-vector parity and a 1080p60/4K benchmark ([#149](https://github.com/Concord-Voice/Desktop/issues/149)).
 - **Settings:** Moved the inline Third-Party Services section out of About & Updates › Client Info into the Third-Party Attribution and Disclosure document (`NOTICE.md`) with structured Markdown formatting and tables, and updated cross-references to match.
 
 ### Fixed
 
-- **Server Settings:** Save Changes no longer stays off after your first save.
 - **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 - **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
