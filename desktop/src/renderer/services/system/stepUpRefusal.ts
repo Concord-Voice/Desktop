@@ -24,6 +24,7 @@ export interface StepUpRefusalBody {
   mfa_required?: unknown;
   methods?: unknown;
   inline_factor_required?: unknown;
+  min_mfa_required?: unknown;
   /** #3455: set on the delete-rate soft-lock's three 403 refusals only. */
   delete_rate_limited?: unknown;
   /**
@@ -69,7 +70,7 @@ export type StepUpRefusal =
 
 /** Fallback for a 409 whose body carries no usable text. Mirrors the server copy. */
 export const INLINE_FACTOR_REQUIRED_MESSAGE =
-  'Turn off email and text-message codes before removing your last authenticator app or security key.';
+  'A minimum of one authenticator app, passkey, or security key is required on your account for security purposes.';
 
 /** Narrows an unknown JSON value to the refusal body without trusting its shape. */
 function asBody(body: unknown): StepUpRefusalBody {
@@ -125,7 +126,7 @@ export function classifyStepUpRefusal(status: number, rawBody: unknown): StepUpR
     case 403:
       return classifyForbidden(body);
     case 409:
-      if (body.inline_factor_required === true) {
+      if (body.min_mfa_required === true || body.inline_factor_required === true) {
         return {
           kind: 'inlineFactorRequired',
           message: serverMessage(body) ?? INLINE_FACTOR_REQUIRED_MESSAGE,

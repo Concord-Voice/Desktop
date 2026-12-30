@@ -8,6 +8,7 @@ import { hasPendingDrafts, useDraftSettingsStore } from '../../stores/ui/draftSe
 import { apiFetch } from '../../services/system/apiClient';
 import { getApiBase } from '../../services/system/runtimeServerBase';
 import {
+  apiFetchInContext,
   apiRequestContextIsCurrent,
   captureApiRequestContext,
 } from '../../services/system/requestContext';
@@ -21,7 +22,6 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import PasswordChangeForm from '../Profile/PasswordChangeForm';
 import MFATierSelector, { WebAuthnCredential } from './MFATierSelector';
 import MFASetup from './MFASetup';
-import BackupEmailsSection from './BackupEmailsSection';
 import { submitMfaStepUp, type MfaSeamHandler } from './mfaStepUp';
 import ErrorBanner from './ErrorBanner';
 import BackupCodeDisplay from './BackupCodeDisplay';
@@ -113,6 +113,11 @@ interface MFAStatusFetchResult {
   recoveryHardened: boolean;
   backupRemaining: number | undefined;
   backupEmail: string;
+  authenticatorName: string;
+  totpCreatedAt: string | null;
+  totpConfirmedAt: string | null;
+  totpLastUsedAt: string | null;
+  minMfaRequired: boolean;
   credentials: WebAuthnCredential[];
 }
 
@@ -135,6 +140,14 @@ async function fetchMFAStatusData(): Promise<MFAStatusFetchResult | null> {
       recoveryHardened: data.recovery_hardened === true,
       backupRemaining: data.backup_codes_remaining,
       backupEmail: data.backup_email || '',
+      authenticatorName:
+        typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
+          ? data.authenticator_name
+          : 'Authenticator App',
+      totpCreatedAt: typeof data.totp_created_at === 'string' ? data.totp_created_at : null,
+      totpConfirmedAt: typeof data.totp_confirmed_at === 'string' ? data.totp_confirmed_at : null,
+      totpLastUsedAt: typeof data.totp_last_used_at === 'string' ? data.totp_last_used_at : null,
+      minMfaRequired: data.min_mfa_required === true,
       credentials: [],
     };
     const credRes = await apiFetch('/api/v1/mfa/webauthn/credentials');
@@ -308,11 +321,17 @@ const SessionCardActions: React.FC<{
 );
 
 /** Inline display of backup code count with low-count warning styling. */
-const BackupCodesCount: React.FC<{ remaining: number | undefined }> = ({ remaining }) => (
-  <>
-    <strong className={(remaining ?? 0) <= 2 ? 'mfa-status-warn' : ''}>{remaining}</strong> / 8
-  </>
-);
+const BackupCodesCount: React.FC<{ remaining: number | undefined }> = ({ remaining }) => {
+  const isLow = (remaining ?? 0) <= 2;
+  return (
+    <>
+      <strong className={isLow ? 'mfa-status-warn' : ''}>
+        {isLow ? `⚠ ${remaining ?? 0}` : remaining}
+      </strong>{' '}
+      / 8
+    </>
+  );
+};
 
 /**
  * The one "Back to …" button (#3456 §3.6a): shown when verification setup was
@@ -667,6 +686,11 @@ const SecuritySection: React.FC = () => {
   const [mfaBackupRemaining, setMfaBackupRemaining] = useState<number | undefined>();
   const [mfaWebauthnCredentials, setMfaWebauthnCredentials] = useState<WebAuthnCredential[]>([]);
   const [mfaBackupEmail, setMfaBackupEmail] = useState('');
+  const [mfaAuthenticatorName, setMfaAuthenticatorName] = useState('Authenticator App');
+  const [mfaTotpCreatedAt, setMfaTotpCreatedAt] = useState<string | null>(null);
+  const [mfaTotpConfirmedAt, setMfaTotpConfirmedAt] = useState<string | null>(null);
+  const [mfaTotpLastUsedAt, setMfaTotpLastUsedAt] = useState<string | null>(null);
+  const [mfaMinMfaRequired, setMfaMinMfaRequired] = useState(false);
   // Whether the MFA state above is the server's (F8). Until it is, the tier
   // controls stay hidden: the empty defaults would read as "MFA is off",
   // undoing the server's fail-closed 500 on a status read it could not do.
@@ -677,7 +701,6 @@ const SecuritySection: React.FC = () => {
   const [webauthnCredentialType, setWebauthnCredentialType] = useState<
     'hardware' | 'platform' | 'passkey'
   >('hardware');
-  const [backupEmailsOpened, setBackupEmailsOpened] = useState(false);
   // A TOTP or key setup finished in this visit: what lets "Back to …" appear.
   const [mfaSetupCompleted, setMfaSetupCompleted] = useState(false);
 
@@ -737,6 +760,11 @@ const SecuritySection: React.FC = () => {
     setRecoveryHardened(data.recoveryHardened);
     setMfaBackupRemaining(data.backupRemaining);
     setMfaBackupEmail(data.backupEmail);
+    setMfaAuthenticatorName(data.authenticatorName);
+    setMfaTotpCreatedAt(data.totpCreatedAt);
+    setMfaTotpConfirmedAt(data.totpConfirmedAt);
+    setMfaTotpLastUsedAt(data.totpLastUsedAt);
+    setMfaMinMfaRequired(data.minMfaRequired);
     setMfaWebauthnCredentials(data.credentials);
   }, [accessToken]);
 
@@ -1038,6 +1066,44 @@ const SecuritySection: React.FC = () => {
     return result;
   };
 
+  const handleRenameTOTP = async (
+    name: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const capture = captureApiRequestContext();
+    try {
+      const res = await apiFetchInContext(
+        '/api/v1/mfa/totp',
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ authenticator_name: name }),
+        },
+        capture
+      );
+      if (!apiRequestContextIsCurrent(capture)) {
+        return { ok: false, error: 'Your session changed. Please try again.' };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error:
+            typeof data.error === 'string' && data.error.trim()
+              ? data.error
+              : 'Failed to rename authenticator.',
+        };
+      }
+      if (typeof data.authenticator_name === 'string' && data.authenticator_name.trim()) {
+        setMfaAuthenticatorName(data.authenticator_name);
+      } else {
+        setMfaAuthenticatorName(name.trim());
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error. Please try again.' };
+    }
+  };
+
   // MFA setup area — three-way branch extracted from the render tree so its
   // conditionals do not inflate this component's cognitive complexity (S3776).
   const renderMfaSetupArea = () => (
@@ -1091,6 +1157,11 @@ const SecuritySection: React.FC = () => {
           backupCodesRemaining={mfaBackupRemaining}
           webauthnCredentials={mfaWebauthnCredentials}
           backupEmail={mfaBackupEmail}
+          authenticatorName={mfaAuthenticatorName}
+          totpCreatedAt={mfaTotpCreatedAt}
+          totpConfirmedAt={mfaTotpConfirmedAt}
+          totpLastUsedAt={mfaTotpLastUsedAt}
+          minMfaRequired={mfaMinMfaRequired}
           onSetupTOTP={() => setMfaSetupMethod('totp')}
           onSetupWebAuthn={(credType) => {
             setWebauthnCredentialType(credType);
@@ -1098,6 +1169,8 @@ const SecuritySection: React.FC = () => {
           }}
           onSetupEmailSms={() => setMfaSetupMethod('email-sms')}
           onResetTOTP={handleResetTOTP}
+          onRenameTOTP={handleRenameTOTP}
+          onRefreshMFAStatus={() => void fetchMFAStatus()}
           onRevokeWebAuthnKey={handleRevokeWebAuthnKey}
           onDisableEmailSms={handleDisableEmailSms}
           onSetBackupEmail={handleSetBackupEmail}
@@ -1117,18 +1190,6 @@ const SecuritySection: React.FC = () => {
           }
         />
       )}
-      <details
-        className="backup-emails-disclosure"
-        onToggle={(e) => {
-          if (e.currentTarget.open && !backupEmailsOpened) setBackupEmailsOpened(true);
-        }}
-      >
-        <summary>Account &amp; Backup Emails</summary>
-        <BackupEmailsSection
-          autoLoad={backupEmailsOpened}
-          onChanged={() => void fetchMFAStatus()}
-        />
-      </details>
     </>
   );
 
@@ -1213,7 +1274,7 @@ const SecuritySection: React.FC = () => {
                 <path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
               </svg>
               <span>
-                Security Keys: <strong>{mfaWebauthnCredentials.length}</strong> / 10
+                Passkeys &amp; Security Keys: <strong>{mfaWebauthnCredentials.length}</strong> / 10
               </span>
             </div>
             <div className="mfa-status-item mfa-status-item-right">
@@ -1231,8 +1292,8 @@ const SecuritySection: React.FC = () => {
               </svg>
               <span>
                 Backup Codes:{' '}
-                {mfaMethods.length === 0 ? (
-                  <em className="mfa-status-muted">Requires MFA</em>
+                {!mfaMethods.includes('totp') ? (
+                  <em className="mfa-status-muted">Requires Authenticator App</em>
                 ) : (
                   <BackupCodesCount remaining={mfaBackupRemaining} />
                 )}
@@ -1240,15 +1301,13 @@ const SecuritySection: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-xs btn-reset-danger"
-                disabled={!mfaBackupRemaining || mfaMethods.length === 0}
+                disabled={!mfaBackupRemaining || !mfaMethods.includes('totp')}
                 onClick={() => {
                   setShowBackupReset(true);
                   setBackupResetCodes(null);
                 }}
               >
-                Reset
-                <br />
-                Codes
+                Reset Codes
               </button>
             </div>
           </div>

@@ -11,6 +11,7 @@
  */
 export const STEP_UP_PURPOSES = [
   'mfa_settings.totp_setup',
+  'mfa_settings.totp_rotate',
   'mfa_settings.totp_disable',
   'mfa_settings.webauthn_register',
   'mfa_settings.webauthn_delete',

@@ -449,7 +449,10 @@ describe('MFASetup', () => {
 
       await waitFor(() => expect(callsTo(PATHS.totpSetup)).toHaveLength(1));
       const [body] = bodiesTo(mockApiFetch, PATHS.totpSetup);
-      expect(body).toEqual({ password: FIXTURE_PW });
+      expect(body).toEqual({
+        password: FIXTURE_PW,
+        authenticator_name: 'Authenticator App',
+      });
       expect(callsTo(PATHS.totpSetup)[0][1]).toMatchObject({ method: 'POST' });
       const [context] = contextsOf(PATHS.totpSetup);
       expect(context).toBeDefined();
@@ -465,6 +468,7 @@ describe('MFASetup', () => {
       expect(bodiesTo(mockApiFetch, PATHS.totpSetup)[0]).toEqual({
         password: FIXTURE_PW,
         mfa_code: FIXTURE_OTP,
+        authenticator_name: 'Authenticator App',
       });
     });
 
@@ -1316,78 +1320,24 @@ describe('MFASetup', () => {
   // ── WebAuthn Flow (#5) ─────────────────────────────────────────────────
 
   describe('WebAuthn Flow', () => {
-    it.each([
-      ['app://concord/index.html', true],
-      ['spa-cache://concord/index.html', true],
-      ['http://example.test', false],
-    ] as const)(
-      'blocks platform enrollment on %s before querying the authenticator',
-      async (url, secure) => {
-        const original = location.href;
-        const availability = stubPlatformAuthenticator();
-        try {
-          jsdom.reconfigure({ url });
-          vi.stubGlobal('isSecureContext', secure);
-          renderKey({ credentialType: 'platform' });
-          expect(await screen.findByText(/this page cannot register security keys/i)).toBeVisible();
-          expect(availability).not.toHaveBeenCalled();
-          expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
-          expect(callsTo(PATHS.keyBegin)).toHaveLength(0);
-          click('Back to authentication methods');
-          expect(onCancel).toHaveBeenCalledOnce();
-        } finally {
-          jsdom.reconfigure({ url: original });
-        }
-      }
-    );
-
-    it.each(['unavailable', 'probe rejected', 'API missing'])(
-      'offers another method before requesting credentials when the authenticator is %s',
-      async (reason) => {
-        const availability = stubPlatformAuthenticator(false);
-        if (reason === 'probe rejected')
-          availability.mockRejectedValueOnce(new Error('unavailable'));
-        if (reason === 'API missing') vi.stubGlobal('PublicKeyCredential', undefined);
-        renderKey({ credentialType: 'platform', mfaActive: true });
-        expect(await screen.findByText(/could not access a built-in authenticator/i)).toBeVisible();
-        expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
-        expect(screen.queryByLabelText('Key name')).not.toBeInTheDocument();
-        expect(callsTo(PATHS.keyBegin)).toHaveLength(0);
-        click('Back to authentication methods');
-        expect(onCancel).toHaveBeenCalledOnce();
-      }
-    );
-
-    it('leaves hardware-key enrollment available without checking a platform authenticator', () => {
-      const availability = stubPlatformAuthenticator(false);
-      renderKey();
-
-      expect(screen.getByLabelText('Password')).toBeInTheDocument();
-      expect(availability).not.toHaveBeenCalled();
-    });
-
-    it('does not update platform enrollment after the availability probe resolves following unmount', async () => {
-      const availability = deferred<boolean>();
-      vi.stubGlobal('PublicKeyCredential', {
-        isUserVerifyingPlatformAuthenticatorAvailable: vi.fn(() => availability.promise),
-      });
-      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const { unmount } = renderKey({ credentialType: 'platform' });
-
-      unmount();
-      await act(async () => availability.resolve(true));
-      expect(consoleError).not.toHaveBeenCalled();
-      consoleError.mockRestore();
+    it('renders unified FIDO2 radio cards to choose Passkey or Security Key', () => {
+      renderKey({ credentialType: 'hardware' });
+      expect(screen.getByRole('radio', { name: /Allow for login \(Passkey\)/i })).not.toBeChecked();
+      expect(
+        screen.getByRole('radio', { name: /Second-step verification only \(Security Key\)/i })
+      ).toBeChecked();
+      fireEvent.click(screen.getByRole('radio', { name: /Allow for login \(Passkey\)/i }));
+      expect(screen.getByRole('heading', { name: 'Add Passkey' })).toBeInTheDocument();
     });
 
     it('renders WebAuthn setup wizard title for hardware key', () => {
       renderKey();
-      expect(screen.getByText('Set Up Security Key')).toBeInTheDocument();
+      expect(screen.getByText('Add Security Key')).toBeInTheDocument();
     });
 
-    it('renders WebAuthn setup wizard title for platform authenticator', () => {
-      renderKey({ credentialType: 'platform' });
-      expect(screen.getByText('Set Up Platform Authenticator')).toBeInTheDocument();
+    it('renders WebAuthn setup wizard title for passkey', () => {
+      renderKey({ credentialType: 'passkey' });
+      expect(screen.getByText('Add Passkey')).toBeInTheDocument();
     });
 
     it('labels the password field', () => {
@@ -1497,6 +1447,7 @@ describe('MFASetup', () => {
       expect(bodiesTo(mockApiFetch, PATHS.keyBegin)[0]).toEqual({
         credential_name: 'My Touch ID',
         credential_type: 'platform',
+        allow_passkey_login: false,
         password: FIXTURE_PW,
         mfa_code: FIXTURE_OTP,
       });
@@ -2027,7 +1978,7 @@ describe('MFASetup', () => {
       await beginKey();
 
       expect(await screen.findByText(ENROLLMENT_TEXT)).toBeInTheDocument();
-      expectEnrolmentTerminal('Register Key', 'Set Up Security Key');
+      expectEnrolmentTerminal('Register Key', 'Add Security Key');
       expect(navigator.credentials.create).not.toHaveBeenCalled();
       expect(callsTo(PATHS.keyBegin)).toHaveLength(1);
     });
