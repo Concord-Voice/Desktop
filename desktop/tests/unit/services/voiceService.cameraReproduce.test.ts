@@ -295,6 +295,7 @@ function makeMockProducer(opts: {
       producer.observer.emit('resume');
     }),
     replaceTrack: vi.fn(async ({ track: next }: any) => {
+      await producer.rtpSender?.replaceTrack(next);
       producer.track = next;
     }),
     close: vi.fn(() => {
@@ -541,11 +542,59 @@ describe('voiceService camera/screen re-produce track lifecycle', () => {
         firstIds
       );
       expectBothPaused();
+    });
 
-      const replacement = makeVideoTrack('solo-replacement');
-      mockGetUserMedia.mockResolvedValue(new MockMediaStream([replacement]));
+    it('swaps the camera and the shared window while alone, then sends the new ones', async () => {
+      const svc = voiceService as any;
+      resetService(svc);
+      const old = await shareCameraAndScreen(svc);
+      svc.enterSoloBandwidthSaving();
+      const oldCopies = (['camera', 'screen'] as const).map((source) =>
+        expectPausedWithLivePreview(svc, source, old[source])
+      );
+      const tracks = {
+        camera: makeVideoTrack('solo-new-camera'),
+        screen: makeVideoTrack('solo-new-screen'),
+      };
+      mockGetUserMedia.mockResolvedValue(new MockMediaStream([tracks.camera]));
+      svc.captureScreen = vi.fn().mockResolvedValue({
+        stream: new MockMediaStream([tracks.screen]),
+        sourceId: 'window:solo:1',
+      });
+
       await svc.liveReplaceCameraTrack();
+      await svc.switchScreenSource('window:solo:1');
+
+      for (const source of ['camera', 'screen'] as const) {
+        expectPausedWithLivePreview(svc, source, tracks[source]);
+      }
+      for (const copy of oldCopies) expect(copy.stop).toHaveBeenCalled();
+
+      const emit = vi.spyOn(svc.socket, 'emit');
+      svc.exitSoloBandwidthSaving();
+      for (const source of ['camera', 'screen'] as const) {
+        const producer = svc.producers.get(source);
+        expect(sentTrack(producer)).toBe(tracks[source]);
+        expect(emit).toHaveBeenCalledWith('resume-producer', { producerId: producer.id });
+      }
+    });
+
+    it('tells the server about the pause when solo mode starts during a camera swap', async () => {
+      const svc = voiceService as any;
+      resetService(svc);
+      await shareCameraAndScreen(svc);
+      const replacement = makeVideoTrack('solo-mid-swap');
+      mockGetUserMedia.mockImplementation(async () => {
+        svc.enterSoloBandwidthSaving();
+        return new MockMediaStream([replacement]);
+      });
+      const emit = vi.spyOn(svc.socket, 'emit');
+
+      await svc.liveReplaceCameraTrack();
+
       expectPausedWithLivePreview(svc, 'camera', replacement);
+      const producerId = svc.producers.get('camera').id;
+      expect(emit).toHaveBeenCalledWith('pause-producer', { producerId });
     });
 
     it('keeps the default pause behavior for the microphone', async () => {

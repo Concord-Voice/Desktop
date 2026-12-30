@@ -2845,11 +2845,14 @@ class VoiceService {
         console.warn('liveReplaceCameraTrack failed:', errorMessage(err));
       }
     } finally {
-      if (
-        this.isCurrentVideoProducer(token, 'camera', producer) &&
-        !useVoiceStore.getState().isSoloBandwidthSaving
-      ) {
-        producer.resume();
+      if (this.isCurrentVideoProducer(token, 'camera', producer)) {
+        // Solo mode can start during the capture. It skips a producer that is already
+        // paused here, so tell the server now.
+        if (useVoiceStore.getState().isSoloBandwidthSaving) {
+          this.socket?.emit('pause-producer', { producerId: producer.id });
+        } else {
+          producer.resume();
+        }
       }
     }
   }
@@ -5215,6 +5218,9 @@ class VoiceService {
 
     // Set participants before consuming producers
     store.setParticipants(this.buildParticipantList(roomJoined, joinData));
+    // Someone may have joined during a reconnect, and this client gets no user-joined for
+    // them. Leave solo mode before publishing, or the new producers start paused.
+    if (useVoiceStore.getState().isSoloBandwidthSaving) this.checkSoloBandwidthSaving();
 
     // Produce audio unless the server denies Speak. A listen-only member (ViewVoiceChannels|JoinVoice
     // without Speak, e.g. a listen-only role or channel override) is admitted by
@@ -8390,8 +8396,8 @@ class VoiceService {
     const store = useVoiceStore.getState();
     store.setSoloBandwidthSaving(true);
 
-    // Pause all producers (stops sending data to server)
-    // But do NOT stop local MediaStream tracks (keeps local preview/VAD)
+    // Pause all producers: the server gets silence and black frames, not a stopped stream.
+    // Do NOT stop local MediaStream tracks (keeps local preview/VAD)
     for (const [, producer] of this.producers) {
       if (!producer.paused) {
         producer.pause();

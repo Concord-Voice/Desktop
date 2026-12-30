@@ -675,10 +675,12 @@ screen tiles show the same `MediaStreamTrack` that is published. mediasoup-clien
 on `pause()` by default, so solo mode turned both previews black when the other person left.
 `produceEncrypted` sets `disableTrackOnPause: false` for video, and `syncSentVideoTrack` sends a
 disabled copy of the track while the producer is paused: black frames for the server, a live local
-tile. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
+tile. The copy keeps the camera or the capture running until it is stopped, so the method stops it on
+resume and on close. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
 share: after such a gap the server did not forward the stream again to a viewer who was still
 connected. Call `syncSentVideoTrack` after `producer.replaceTrack`, and publish video only through
-`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`). Audio
+`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`), so
+`establishMediaSession` checks solo mode again against the new roster before it publishes. Audio
 keeps the default, because a muted microphone must have a disabled track.
 
 **Receive consumers belong to the media-session generation that requested them.** Capture the
