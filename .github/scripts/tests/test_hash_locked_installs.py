@@ -393,5 +393,37 @@ class IocPyyamlLockTests(unittest.TestCase):
                         self.assertFalse((root / "scanner").exists())
 
 
+class DockerRestartTests(unittest.TestCase):
+    """The locked Docker install must survive systemd's start limit and explain a failed start."""
+
+    def restart(self, failing):
+        script = (ROOT / "scripts/ci/install-docker-engine.sh").read_text()
+        refuse = next(line for line in script.splitlines() if line.startswith("refuse()"))
+        block = script[script.index("sudo systemctl reset-failed"):script.index('bash "$root/')]
+        with tempfile.TemporaryDirectory() as directory:
+            sudo = Path(directory) / "sudo"
+            sudo.write_text('#!/bin/sh\necho "$*"\ncase "$*" in *"$FAILING"*) exit 1 ;; esac\n')
+            sudo.chmod(0o755)
+            return subprocess.run(["bash", "-c", f"set -euo pipefail\n{refuse}\n{block}\necho continued"],
+                                  env={"PATH": f"{directory}:/usr/bin:/bin", "FAILING": failing},
+                                  capture_output=True, text=True)
+
+    def test_start_count_is_cleared_before_the_restart(self):
+        result = self.restart("nothing fails")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["systemctl reset-failed docker.service docker.socket", "systemctl restart docker",
+                          "systemctl is-active --quiet docker", "continued"])
+
+    def test_failed_start_prints_the_journal_and_stops(self):
+        for failing in ("systemctl restart", "systemctl is-active"):
+            with self.subTest(failing):
+                result = self.restart(failing)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("journalctl -b -u docker.service", result.stderr)
+                self.assertIn("error: locked Docker Engine did not start", result.stderr)
+                self.assertNotIn("continued", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
