@@ -47,7 +47,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
-- **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
+- **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
 - **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
 - **Chat:** Text you were typing when the app signed you out no longer carries over to the next account that signs in on the same computer.
 - **Auth:** Unlocking your messages after a Google or Apple sign-in now rejects a wrong passphrase. Before, the app opened with keys that could not read anything. If that happened to you, the app asks you to sign in and unlock again at its next start.
@@ -57,6 +57,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
 - **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
 - **Profiles:** The close button on the direct message profile now always stays reachable.
+- **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 
 ### Security
