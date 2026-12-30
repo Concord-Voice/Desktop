@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
+  arrayBufferToBase64,
   generateRegistrationKeys,
   generateChannelKey,
   wrapChannelKey,
@@ -56,9 +57,22 @@ describe('e2eeService', () => {
           regKeys.wrappedPrivateKey,
           regKeys.keyDerivationSalt
         )
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: 'OperationError' });
       expect(e2eeService.isInitialized).toBe(false);
       expect(e2eeService.getSessionKeys()).toBeNull();
+      expect(useE2EEStore.getState().ready).toBe(false);
+    });
+
+    it('rejects stored keys that do not open the private key', async () => {
+      const wrongKey = arrayBufferToBase64(crypto.getRandomValues(new Uint8Array(32)).buffer);
+      await expect(
+        e2eeService.initializeFromStoredKeys({
+          wrappingKeyBase64: wrongKey,
+          preferencesKeyBase64: wrongKey,
+          wrappedPrivateKeyBase64: regKeys.wrappedPrivateKey,
+        })
+      ).rejects.toMatchObject({ name: 'OperationError' });
+      expect(e2eeService.isInitialized).toBe(false);
       expect(useE2EEStore.getState().ready).toBe(false);
     });
 

@@ -1245,7 +1245,6 @@ const Login: React.FC<LoginProps> = ({
           kdAlg
         );
         await fenceOriginAndOwnership();
-        // e2eeService.initialize handles PBKDF2→Argon2id migration automatically.
         // #2423: initialize() returns THIS invocation's commit receipt (null if
         // its guard declined the commit), captured BEFORE the origin/ownership
         // re-checks below. Otherwise, if ownership is lost in the microtask window

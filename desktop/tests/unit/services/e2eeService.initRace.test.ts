@@ -163,6 +163,8 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
       staleKeys.wrappedPrivateKey,
       staleKeys.keyDerivationSalt
     );
+    // Attached now: the stale attempt can reject before the successor is done.
+    const staleRejection = expect(stalePromise).rejects.toBeInstanceOf(E2EEInitTeardownError);
 
     // Successor attempt starts (bumping the attempt sequence synchronously at
     // entry) and runs to completion while the stale one is still pending.
@@ -175,10 +177,24 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
     if (!successorSession) throw new Error('expected successor session keys');
 
     // The stale attempt rejects and must NOT have overwritten the successor.
-    await expect(stalePromise).rejects.toBeInstanceOf(E2EEInitTeardownError);
+    await staleRejection;
     expect(e2eeService.getSessionKeys()).toEqual(successorSession);
     expect(e2eeService.isInitialized).toBe(true);
     expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  it('reports a teardown during a failed unwrap as a teardown, not a wrong password', async () => {
+    const keys = await generateRegistrationKeys(password);
+    const unwrap = vi.spyOn(crypto.subtle, 'unwrapKey').mockImplementationOnce(async () => {
+      nuclearReset();
+      throw new DOMException('unwrap failed', 'OperationError');
+    });
+    await expect(
+      e2eeService.initialize(password, keys.wrappedPrivateKey, keys.keyDerivationSalt)
+    ).rejects.toBeInstanceOf(E2EEInitTeardownError);
+    expect(unwrap).toHaveBeenCalledOnce();
+    unwrap.mockRestore();
+    expect(e2eeService.isInitialized).toBe(false);
   });
 
   it('a stale continuation must NOT cancel a valid newer sign-in (Codex P1, PR #2337)', async () => {
