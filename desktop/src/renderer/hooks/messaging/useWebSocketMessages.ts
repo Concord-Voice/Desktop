@@ -351,6 +351,10 @@ function applyBackgroundServerUnread(
   channelId: string | undefined,
   isMentioned: boolean
 ): void {
+  // A late notify for a server the user has left: nothing could clear its dot. An
+  // empty list is not loaded yet, so it proves nothing.
+  const { servers } = useServerStore.getState();
+  if (servers.length > 0 && !servers.some((server) => server.id === serverId)) return;
   // Precise only when a concrete channel gated the mark in the caller (that
   // `isChannelMuted` guard runs solely for a present `channelId`). A
   // `channel_id`-less notify has had no mute resolution, so keep it

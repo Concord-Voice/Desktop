@@ -606,6 +606,21 @@ describe('ChatView', () => {
     expect(state.serverUnreadSet.size).toBe(0);
   });
 
+  it('keeps unseen messages of a server whose channel list is not loaded (#13)', () => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: {},
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
+    render(<ChatView />);
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+    act(() => onUnseenOnLeave(5));
+    expect(useUnreadStore.getState().serverUnreadSet.has('server-1')).toBe(true);
+  });
+
   // ── onLatestSeen (read marker while viewing, #2006) ──
 
   it('advances the read marker via useReadMarker when onLatestSeen fires', async () => {

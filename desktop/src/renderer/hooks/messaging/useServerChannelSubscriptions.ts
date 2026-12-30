@@ -327,8 +327,7 @@ export function useServerChannelSubscriptions() {
   // the last unmuted unread channel leaves the server icon lit, and un-muting
   // a channel whose count is still seeded never brings the dot back.
   //
-  // `unreadCounts` describes the ACTIVE server only. Background servers are
-  // re-derived from complete `allUnreadCounts` detail where it exists. We read unreadCounts/activeServerId via getState so this
+  // `unreadCounts` describes the ACTIVE server only. We read unreadCounts/activeServerId via getState so this
   // fires solely on mute-map changes (server switches + arrivals are already
   // handled above); an empty count map is a no-op, so it never clobbers the
   // fetch-seeded dot before per-channel data has loaded.
@@ -340,15 +339,10 @@ export function useServerChannelSubscriptions() {
       serverUnreadPreciseSet,
       serverUnreadChannelWinsSet,
       allUnreadCompleteServerIds,
-      reconcileServerUnreads,
     } = useUnreadStore.getState();
 
-    // Complete channel detail re-derives a BACKGROUND server's dot in both
-    // directions (#13), from the rows known so far. Arrivals dropped while muted
-    // are not among them. Without it, the demote sweep below is the best available.
-    reconcileServerUnreads([...allUnreadCompleteServerIds].filter((id) => id !== activeId));
-
-    // Reconcile the other BACKGROUND servers. The active-server recompute below
+    // Reconcile the BACKGROUND servers without complete channel detail. unreadStore
+    // re-derives the others itself, because a mute can change in any view (#13). The active-server recompute below
     // can only see the active server's per-channel unread data, so a non-active
     // server that was marked precise from a channel with NO mute override and is
     // now server-muted would otherwise keep a stale precise dot forever. Demote

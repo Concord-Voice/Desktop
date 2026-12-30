@@ -149,6 +149,10 @@ const ChatView: React.FC = () => {
     sendTyping,
   } = useChatController(ctx);
 
+  const readVersion = useUnreadStore((s) =>
+    s.serverReadVersions.get(activeChannel?.server_id ?? '')
+  );
+
   // Called by MessageList on unmount when the user left with unseen messages
   const handleUnseenOnLeave = useCallback(
     (count: number) => {
@@ -161,7 +165,8 @@ const ChatView: React.FC = () => {
       // before this unmount runs. Do not write the count back.
       if (!serverId) return;
       if (!useServerStore.getState().servers.some((server) => server.id === serverId)) return;
-      if (!useChannelStore.getState().channelIdsByServer[serverId]?.includes(channelId)) return;
+      const channelIds = useChannelStore.getState().channelIdsByServer[serverId];
+      if (channelIds && !channelIds.includes(channelId)) return;
       useUnreadStore.getState().setUnreadCount(channelId, count, serverId);
       // This is a concrete per-channel count, so it is mute-resolved: light the
       // server dot only when THIS channel is not effectively muted, and mark it
@@ -459,6 +464,7 @@ const ChatView: React.FC = () => {
           onEditMessage={editMessage}
           onDeleteMessage={deleteMessage}
           onUnseenOnLeave={handleUnseenOnLeave}
+          readVersion={readVersion}
           onLatestSeen={handleLatestSeen}
           onLatestLeft={flushSeen}
           onReply={handleReply}

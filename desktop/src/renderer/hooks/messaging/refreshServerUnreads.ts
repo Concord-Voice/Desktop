@@ -75,7 +75,9 @@ export async function refreshServerUnreads(
   const data = (await res.json()) as { unreads?: unknown } | null;
   if (!isCurrent()) return;
 
-  const response = parseUnreads(data?.unreads);
+  // `null` is an empty list; a body without the key is not an answer.
+  if (data?.unreads === undefined) throw new TypeError('malformed unread response');
+  const response = parseUnreads(data.unreads);
   const store = useUnreadStore.getState();
   // A later request already described this server, so its rows are newer.
   const detailOrder = store.serverDetailRequests.get(serverId) ?? 0;

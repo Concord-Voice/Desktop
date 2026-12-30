@@ -1,5 +1,5 @@
 import { StrictMode, createElement, useEffect } from 'react';
-import { render as bareRender, renderHook, act } from '@testing-library/react';
+import { cleanup, render as bareRender, renderHook, act } from '@testing-library/react';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useChatStore } from '@/renderer/stores/chat/chatStore';
@@ -1607,6 +1607,33 @@ describe('useServerChannelSubscriptions', () => {
       expect(allUnreadCounts.get('b1')?.count).toBe(1);
     });
 
+    it('keeps a message that arrives between a bulk and an older owning response', async () => {
+      act(() =>
+        useUnreadStore
+          .getState()
+          .setInitialChannelUnreads([{ channelId: 'a2', serverId: 'server-1', count: 10 }])
+      );
+      const respond = mountHeld();
+      // a2 was read on another device before both requests, then got one message.
+      await respond(BULK, { server_ids: [], channels: [] });
+      act(() => useUnreadStore.getState().bumpChannelUnread('a2', 'server-1'));
+      await respond(owned('server-1'), { unreads: [] });
+      expect([...useUnreadStore.getState().unreadCounts]).toEqual([['a2', 1]]);
+      expect(visibleServerUnread('server-1')).toBe(true);
+    });
+
+    it('updates the dot for a mute changed after the hook unmounts', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [] });
+      await respond(BULK, { server_ids: ['server-2'], channels: [row('b1', 'server-2', 5)] });
+      cleanup();
+      const prefs = useNotificationPrefsStore.getState();
+      act(() => prefs.setMute('server', 'server-2', true, null));
+      expect(visibleServerUnread('server-2')).toBe(false);
+      act(() => prefs.setMute('server', 'server-2', false, null));
+      expect(visibleServerUnread('server-2')).toBe(true);
+    });
+
     it('does not let an older bulk response erase or lower an owning response', async () => {
       const respond = mountHeld();
       await respond(owned('server-1'), { unreads: [unread('a1', 6), unread('a2', 2)] });
@@ -1682,7 +1709,7 @@ describe('useServerChannelSubscriptions', () => {
       await respond(owned('server-1'), { unreads: [] });
       await respond(BULK, { server_ids: ['server-2'], channels: [row('b1', 'server-2', 1)] });
       const before = useUnreadStore.getState();
-      act(() => useUnreadStore.getState().reconcileServerUnreads(['server-2']));
+      act(() => useNotificationPrefsStore.getState().setMute('channel', 'a9', true, null));
       const after = useUnreadStore.getState();
       expect(after.serverUnreadSet).toBe(before.serverUnreadSet);
       expect(after.serverUnreadPreciseSet).toBe(before.serverUnreadPreciseSet);

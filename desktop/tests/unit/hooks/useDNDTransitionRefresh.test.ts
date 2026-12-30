@@ -125,6 +125,7 @@ describe('useDNDTransitionRefresh', () => {
     ['a text count', [{ channel_id: CHANNEL_A, unread_count: '5' }]],
     ['no channel id', [{ unread_count: 5 }]],
     ['a non-list', 7],
+    ['no list', undefined],
   ])('keeps the known counts when the response has %s (#13)', async (_case, unreads) => {
     useUnreadStore.getState().setInitialUnreads(new Map([[CHANNEL_B, 2]]), SERVER_ID);
     useMemberStore.setState({ selfStatus: 'dnd' });
