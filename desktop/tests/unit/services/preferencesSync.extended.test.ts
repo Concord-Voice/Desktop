@@ -573,6 +573,7 @@ describe('preferencesSyncService — extended', () => {
           serverOrder: [],
         });
         serve(accountLayout());
+        useAuthStore.getState().beginAuthLifecycle('mock-token', 'session');
         server.use(
           http.get(PREFS_URL, () =>
             ++reads <= failReads
@@ -623,6 +624,103 @@ describe('preferencesSyncService — extended', () => {
         });
       });
 
+      it('keeps the account docks that this device did not resize', async () => {
+        const right = { width: 200, pinned: false };
+        serve({
+          ...accountLayout(),
+          sidebarProfiles: {
+            dm: { ...profile, right },
+            server: { left: { width: 320, pinned: true }, right },
+          },
+          sidebarLayoutsDecoupled: true,
+        });
+        await signIn();
+        useLayoutStore.setState({
+          sidebarProfiles: {
+            dm: { ...profile, left: { width: 300, pinned: true } },
+            server: profile,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: {
+            sidebarProfiles: {
+              dm: { left: { width: 300 }, right },
+              server: { left: { width: 320 }, right },
+            },
+            sidebarLayoutsDecoupled: true,
+          },
+        });
+      });
+
+      it('keeps a change when a full read arrives before its upload', async () => {
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await Promise.resolve(); // the watcher records the change
+        await preferencesSyncService.fetchAndApply();
+        const merged = { fontSize: 'large', theme: 'light' };
+        expect(useSettingsStore.getState().appearance).toMatchObject(merged);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ settings: merged });
+      });
+
+      it('takes over what other devices saved when the read after a reconnect fails', async () => {
+        failReads = 0;
+        await signIn();
+        await vi.advanceTimersByTimeAsync(0); // the apply guard ends
+        failReads = 2;
+        serve({ ...accountLayout(), serverOrder: ['d', 'c'] });
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { fontSize: 'large' },
+          layout: { serverOrder: ['d', 'c'] },
+        });
+      });
+
+      it('keeps an unsent change after a password change on an account it had read', async () => {
+        failReads = 0;
+        await signIn();
+        await vi.advanceTimersByTimeAsync(0); // the apply guard ends
+        useLayoutStore.getState().createFolder('New', ['c']);
+        preferencesSyncService.stopWatching();
+        useAuthStore.getState().beginAuthLifecycle('next-token', 'next-session');
+        preferencesSyncService.startWatching('refresh-before-save');
+        await vi.dynamicImportSettled();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { fontSize: 'large' },
+          layout: { serverFolders: [{ name: 'Work' }, { name: 'New' }] },
+        });
+      });
+
+      it('keeps the custom scheme with an edited palette', async () => {
+        const palette = {
+          background: '#000000',
+          accentPrimary: '#ff0000',
+          accentSecondary: '#00ff00',
+        };
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, colorScheme: 'custom', customColors: palette },
+        }));
+        const { appearance } = useSettingsStore.getState();
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...appearance, colorScheme: 'concord' },
+          layout: accountLayout(),
+        });
+        await signIn();
+        useSettingsStore.setState((s) => ({
+          appearance: { ...s.appearance, customColors: { ...palette, accentPrimary: '#123456' } },
+        }));
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          settings: { colorScheme: 'custom', customColors: { accentPrimary: '#123456' } },
+        });
+      });
+
       it('does not replace account folders with a folder made before they loaded', async () => {
         await signIn();
         useLayoutStore.getState().createFolder('New', ['c']);
@@ -667,6 +765,7 @@ describe('preferencesSyncService — extended', () => {
         failReads = 2;
         await signIn();
         preferencesSyncService.stopWatching();
+        useAuthStore.getState().beginAuthLifecycle('next-token', 'next-session');
         await signIn('refresh-before-save');
         useSettingsStore.getState().setFontSize('large');
         await vi.advanceTimersByTimeAsync(3500);

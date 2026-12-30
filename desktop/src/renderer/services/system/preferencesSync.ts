@@ -188,14 +188,24 @@ function mergeUnreadLayout(
   now: LayoutPersistedState
 ): LayoutPersistedState {
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-  const merged = { ...remote };
-  if (
-    !same(now.sidebarProfiles, before.sidebarProfiles) ||
-    now.sidebarLayoutsDecoupled !== before.sidebarLayoutsDecoupled
-  ) {
-    merged.sidebarProfiles = now.sidebarProfiles;
-    merged.sidebarLayoutsDecoupled = now.sidebarLayoutsDecoupled;
-  }
+  const { profiles, decoupled } = normalizeRemoteSidebarLayout(remote);
+  const dock = (context: 'dm' | 'server', side: 'left' | 'right'): SidebarDockPreference => {
+    const local = now.sidebarProfiles?.[context][side];
+    return local && !same(local, before.sidebarProfiles?.[context][side])
+      ? local
+      : profiles[context][side];
+  };
+  const merged = {
+    ...remote,
+    sidebarProfiles: {
+      dm: { left: dock('dm', 'left'), right: dock('dm', 'right') },
+      server: { left: dock('server', 'left'), right: dock('server', 'right') },
+    },
+    sidebarLayoutsDecoupled:
+      now.sidebarLayoutsDecoupled === before.sidebarLayoutsDecoupled
+        ? decoupled
+        : now.sidebarLayoutsDecoupled,
+  };
   if (now.serverBarHeight !== before.serverBarHeight) merged.serverBarHeight = now.serverBarHeight;
   if (now.folderBarHeight !== before.folderBarHeight) merged.folderBarHeight = now.folderBarHeight;
   // A folder edit is safe to keep only if it started from the account's own folders.
@@ -229,21 +239,24 @@ class PreferencesSyncService {
   /**
    * Saved changes that no upload has confirmed yet, so the server copy is older. A remote
    * read keeps them, also when another device changed the same setting: the server copy has
-   * no time per setting. The layout is kept as a whole.
+   * no time per setting. The layout is kept as a whole, except before the account was read:
+   * see mergeUnreadLayout.
    */
   private pendingAppearance: Partial<AppearanceSettings> = {};
   private pendingLayout = false;
   // The layout from before the first change that still waits.
   private layoutBeforeEdit: LayoutPersistedState | null = null;
-  // The sign-in in which this device took over the account's document. Until then an upload
-  // would replace settings that this device never saw. It outlives a password-change pause.
-  private readSession: AuthLifecycleSnapshot | null = null;
+  // This device took over the account's document since sign-in. Until then an upload would
+  // replace settings that this device never saw. Only a new sign-in clears it: a password
+  // change keeps the account but starts a new auth generation.
+  private accountRead = false;
   private watchGeneration = 0;
   // The sign-in that the watchers and the waiting changes belong to.
   private watchedSession: AuthLifecycleSnapshot | null = null;
   // A whole-document PUT must not discard an unread or unmigrated legacy policy.
   private initialReadPending = false;
-  // The read after sign-in replaces local changes. The read after a password change does not.
+  // The read after sign-in replaces local changes. Once that read has failed, or after a
+  // password change, the next one keeps them.
   private firstReadReplacesLocal = false;
   private pushRetries = 0;
   // The last upload failed. Other devices may have saved since, so read before the next one.
@@ -272,7 +285,8 @@ class PreferencesSyncService {
   /**
    * Fetch preferences from server, decrypt, and apply to local stores.
    * If the server has no preferences yet, pushes current local state as initial sync.
-   * Changes that still wait for an upload are kept, except on the first read after sign-in.
+   * Changes that still wait for an upload are kept, unless the very first read after sign-in
+   * succeeds.
    */
   async fetchAndApply(
     guard?: HydrationLifecycleGuard,
@@ -326,7 +340,9 @@ class PreferencesSyncService {
   }
 
   private scheduleSourceRecovery(sourceOnly: boolean): void {
-    if (!this.initialReadPending || this.authRetryTimer) return;
+    if (!this.initialReadPending) return;
+    this.firstReadReplacesLocal = false;
+    if (this.authRetryTimer) return;
     this.retrySourceRead = true;
     if (this.blockedPush && !sourceOnly && !this.retryReadActive) this.schedulePush();
   }
@@ -345,9 +361,9 @@ class PreferencesSyncService {
         ? null
         : await this.decryptRemotePreferences(row.encrypted_data, guard, generation);
     if (!isCurrent() || (row !== null && blob?.v !== 1)) return READ_FAILED;
-    if (this.initialReadPending && !this.hasReadAccount()) {
+    if (this.initialReadPending && !this.accountRead) {
       if (blob) this.applyRemote(blob);
-      this.readSession = captureAuthLifecycle();
+      this.accountRead = true;
     }
     this.initialReadPending = false;
     this.legacySource = {
@@ -365,7 +381,7 @@ class PreferencesSyncService {
   ): Promise<PreferencesHydrationResult> {
     if (data.preferences === null) {
       if (!isCurrent()) return READ_FAILED;
-      this.readSession = captureAuthLifecycle();
+      this.accountRead = true;
       this.initialReadPending = false;
       this.blockedPush = false;
       this.legacySource = NO_LEGACY_POLICY;
@@ -390,7 +406,7 @@ class PreferencesSyncService {
     if (this.initialReadPending && this.firstReadReplacesLocal) this.clearPending();
     else this.confirmSaved(blob);
     this.applyRemote(blob);
-    this.readSession = captureAuthLifecycle();
+    this.accountRead = true;
 
     this.initialReadPending = false;
     this.readBeforePush = false;
@@ -414,10 +430,6 @@ class PreferencesSyncService {
     return this.legacySource;
   }
 
-  private hasReadAccount(): boolean {
-    return this.readSession !== null && isSameAuthLifecycle(this.readSession);
-  }
-
   /** Apply the account's document and keep the changes that still wait for an upload. */
   private applyRemote(blob: PreferencesBlob): void {
     const deps = this.requireDeps();
@@ -431,7 +443,7 @@ class PreferencesSyncService {
       if (!this.pendingLayout) {
         applyRemoteLayout(blob.layout, deps);
       } else if (
-        !this.hasReadAccount() &&
+        !this.accountRead &&
         this.layoutBeforeEdit &&
         blob.layout &&
         typeof blob.layout === 'object'
@@ -519,13 +531,14 @@ class PreferencesSyncService {
       this.pendingLayout = pendingLayout;
       this.layoutBeforeEdit = layoutBeforeEdit;
       this.blockedPush = this.hasPending();
-      this.readBeforePush = this.blockedPush;
+      // Other devices may have saved during the outage. A successful read clears this.
+      this.readBeforePush = true;
     }
     // A temporary password-change pause cancels the old read. Recheck the
     // current source before the next write without replaying layout or theme.
     this.initialReadPending = initialReadPending !== false;
     this.firstReadReplacesLocal = initialReadPending === true && !sameSession;
-    if (this.firstReadReplacesLocal) this.readSession = null;
+    if (this.firstReadReplacesLocal) this.accountRead = false;
     this.retrySourceRead = initialReadPending === 'refresh-before-save';
 
     this.requireDeps(); // throws if init() was not called
@@ -575,6 +588,10 @@ class PreferencesSyncService {
             last = next;
             if (changed.length === 0) return;
             Object.assign(this.pendingAppearance, Object.fromEntries(changed));
+            // A palette edit is visible only with the custom scheme, so they stay together.
+            if ('customColors' in this.pendingAppearance && next.colorScheme === 'custom') {
+              this.pendingAppearance.colorScheme = 'custom';
+            }
             this.schedulePush();
           });
         };
@@ -851,7 +868,7 @@ class PreferencesSyncService {
   private confirmSaved(blob: PreferencesBlob): void {
     const waiting = Object.entries(this.pendingAppearance).filter(
       ([key, value]) =>
-        JSON.stringify(value) !== JSON.stringify(blob.settings[key as keyof AppearanceSettings])
+        JSON.stringify(value) !== JSON.stringify(blob.settings?.[key as keyof AppearanceSettings])
     );
     this.pendingAppearance = Object.fromEntries(waiting);
     this.pendingLayout &&= JSON.stringify(blob.layout) !== JSON.stringify(this.buildBlob().layout);
