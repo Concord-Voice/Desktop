@@ -3220,7 +3220,7 @@ are kept.") or put attribution first.
   `returnTo` in `settingsOverlayStore.verificationReturn`. Only Server Settings hosts pass
   `confirmDiscard`, and every one of them asks about the WHOLE page, not just its own form:
   edits to the server record are page state, so they outlive a switch to another section,
-  and leaving from either section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
+  and leaving Server Settings from any section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
   to `MemberListPanel` (and on to `ModerationDialog`), and its `pageIsDirty` predicate to
   `RoleEditorPanel`, which folds it into the panel's one question with its own form, so the person
   is asked once, never twice. It resolves false, and opens nothing, after a declined

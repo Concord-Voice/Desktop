@@ -161,9 +161,10 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
     }
   }, [serverId]);
 
+  // Again when the tier crosses the perk: that pauses the link, or brings it back.
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus]);
+  }, [loadStatus, allowVanityInvite]);
 
   const normalizedDraft = draftSlug.trim().toLowerCase();
   const currentSlug = status?.slug ?? '';

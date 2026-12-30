@@ -847,7 +847,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
         </div>
       )}
 
-      {pendingStepUp && (
+      {showBilling && pendingStepUp && (
         <DangerousActionStepUpDialog
           isOpen={true}
           purpose={pendingStepUp.purpose}

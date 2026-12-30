@@ -22,7 +22,23 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
   API_BASE: 'http://localhost:8080',
 }));
-vi.mock('@/renderer/components/ui/ImageCropEditor', () => ({ default: () => null }));
+// Confirming uploads to the URL the server keeps for good, so it equals the stored one.
+vi.mock('@/renderer/components/ui/ImageCropEditor', () => ({
+  default: ({
+    isOpen,
+    title,
+    onConfirm,
+  }: {
+    isOpen: boolean;
+    title: string;
+    onConfirm: (url: string) => void;
+  }) =>
+    isOpen ? (
+      <button type="button" onClick={() => onConfirm('/api/v1/media/server-icons/a')}>
+        {title}
+      </button>
+    ) : null,
+}));
 vi.mock('react-router', async () => ({
   ...(await vi.importActual('react-router')),
   useNavigate: () => vi.fn(),
@@ -186,11 +202,95 @@ describe('the save bar', () => {
     );
     expect(bar()).not.toBeInTheDocument();
     expect(nameField().value).toBe('Renamed Elsewhere');
+    open('Server Boost');
+    expect(screen.getByLabelText('Tag Text')).toHaveValue('LIVE');
+    open('Overview');
 
     rename('Mine');
     act(() => useServerStore.getState().updateServer('server-1', { name: 'Theirs' }));
     expect(nameField().value).toBe('Mine');
     expect(bar()).toBeInTheDocument();
+  });
+
+  it('counts an undone tag edit as unedited, so it never restores the old tag', () => {
+    setup({ server_tag: { text: 'OLD', icon: 'shield', color: 'cobalt' } });
+    open('Server Boost');
+    const tag = screen.getByLabelText('Tag Text');
+    fireEvent.change(tag, { target: { value: 'OLDX' } });
+    fireEvent.change(tag, { target: { value: 'OLD' } });
+    act(() =>
+      useServerStore.getState().updateServer('server-1', {
+        server_tag: { text: 'NEW', icon: 'shield', color: 'cobalt' },
+      })
+    );
+    expect(screen.getByLabelText('Tag Text')).toHaveValue('NEW');
+    expect(bar()).not.toBeInTheDocument();
+  });
+
+  it('drops a tag draft when the server falls below its tier', () => {
+    setup();
+    open('Server Boost');
+    fireEvent.change(screen.getByLabelText('Tag Text'), { target: { value: 'A' } });
+    expect(bar()).toBeInTheDocument();
+    act(() => useServerStore.getState().updateServer('server-1', { server_tier: 'mach1' }));
+    expect(bar()).not.toBeInTheDocument();
+  });
+
+  it('saves a replaced icon although its URL is unchanged', async () => {
+    setup({ icon_url: '/api/v1/media/server-icons/a' });
+    const input = document.querySelector('.server-icon-upload input') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(['x'], 'i.png', { type: 'image/png' })] },
+    });
+    open('Crop Server Icon');
+    save();
+    await waitFor(() =>
+      expect(patches()).toEqual([{ name: 'Test Server', icon_url: '/api/v1/media/server-icons/a' }])
+    );
+    await waitFor(() => expect(bar()).not.toBeInTheDocument());
+  });
+
+  it('locks the images while a save is out', async () => {
+    setup({ icon_url: '/api/v1/media/server-icons/a' });
+    rename('Changed');
+    save();
+    expect(screen.getByRole('button', { name: 'Upload server icon' })).toBeDisabled();
+    expect(await screen.findByText('Server updated successfully!')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload server icon' })).toBeEnabled();
+  });
+
+  it('stays where a draft may be, and says there which field was refused', async () => {
+    setup();
+    rename(' ');
+    open('Server Boost');
+    const slug = await screen.findByLabelText('Invite URL');
+    fireEvent.change(slug, { target: { value: 'my-draft' } });
+    save();
+    expect(screen.getByText('Overview: Server name is required')).toBeInTheDocument();
+    expect(screen.getByLabelText('Invite URL')).toHaveValue('my-draft');
+    open('Overview');
+    expect(screen.getByText('Server name is required')).toBeInTheDocument();
+    expect(bar()).toBeInTheDocument();
+  });
+
+  it('keeps the section the user moved to when a refusal arrives late', async () => {
+    let refuse: (r: Response) => void = () => {};
+    setup();
+    const base = mockApiFetch.getMockImplementation();
+    mockApiFetch.mockImplementation((url: string, init?: RequestInit) =>
+      init?.method === 'PATCH'
+        ? new Promise<Response>((resolve) => (refuse = resolve))
+        : base?.(url, init)
+    );
+    rename('Reserved');
+    save();
+    open('User Management');
+    fireEvent.click(screen.getByRole('tab', { name: 'Roles' }));
+    await act(async () =>
+      refuse(reply(400, { error: 'Name not allowed', code: 'directory_listing_reserved' }))
+    );
+    expect(await screen.findByText('Overview: Name not allowed')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Roles' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('is absent for a viewer who may not manage the server', () => {
@@ -233,6 +333,16 @@ describe('User Management tabs', () => {
 
 describe('Server Boost perks', () => {
   const perks = () => within(document.getElementById('section-server-perks') as HTMLElement);
+
+  it('reads the custom link again once an upgrade unlocks it', async () => {
+    setup({ server_tier: 'mach1' });
+    open('Server Boost');
+    const reads = () =>
+      mockApiFetch.mock.calls.filter(([url]) => String(url).includes('vanity-invite')).length;
+    await waitFor(() => expect(reads()).toBe(1));
+    act(() => useServerStore.getState().updateServer('server-1', { server_tier: 'mach2' }));
+    await waitFor(() => expect(reads()).toBe(2));
+  });
 
   it('shows locked perks as rows with no form controls, and See plans moves to the plans', () => {
     setup({ server_tier: 'groundspeed', role: 'owner' });

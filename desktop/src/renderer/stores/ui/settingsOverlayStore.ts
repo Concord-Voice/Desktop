@@ -26,7 +26,7 @@ export type ServerSettingsSection =
 export interface SettingsOverlayPayload {
   /** Required when kind === 'server'. */
   serverId?: string;
-  /** The Server Settings section to open at; omitted, General. */
+  /** The Server Settings section to open at; omitted, Overview (`general`). */
   section?: ServerSettingsSection;
 }
 

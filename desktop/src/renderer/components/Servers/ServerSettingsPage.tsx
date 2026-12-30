@@ -90,6 +90,16 @@ interface NavGroup {
   items: NavItem[];
 }
 
+/** Sections with drafts of their own that leaving would lose. A refused save never leaves them. */
+const HOLDS_DRAFTS: readonly SettingsSection[] = ['airspace', 'boost', 'roles'];
+
+/** What the save bar says of a refused save: a field's message only while its section is away. */
+function saveBarError(errors: ServerFormErrors, section: SettingsSection, boostLabel: string) {
+  if (errors.name && section !== 'general') return `Overview: ${errors.name}`;
+  if (errors.serverTag && section !== 'boost') return `${boostLabel}: ${errors.serverTag}`;
+  return errors.general;
+}
+
 function activeNavItem(nav: HTMLElement | null): HTMLElement | null {
   return nav?.querySelector<HTMLElement>('.settings-nav-item.active') ?? null;
 }
@@ -405,22 +415,24 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     const seen = seenServerRef.current;
     seenServerRef.current = server;
     if (!server || !seen || seen === server || seen.id !== server.id) return;
-    if (name === seen.name) setName(server.name);
-    if (
-      seen.icon_url !== server.icon_url &&
-      !icon.removed &&
-      icon.imageUrl === (seen.icon_url || null)
-    )
+    // Unedited is what a save would leave out, so an edit that was undone counts as unedited.
+    const edited = buildServerUpdateBody(seen, form);
+    if (seen.name !== server.name && edited.name === seen.name) setName(server.name);
+    if (seen.icon_url !== server.icon_url && edited.icon_url === undefined)
       iconReset(server.icon_url || null);
-    if (
-      seen.banner_url !== server.banner_url &&
-      !banner.removed &&
-      banner.imageUrl === (seen.banner_url || null)
-    )
+    if (seen.banner_url !== server.banner_url && edited.banner_url === undefined)
       bannerReset(server.banner_url || null);
-    if (allowEmbeddedContent === Boolean(seen.allow_embedded_content))
+    if (edited.allow_embedded_content === undefined)
       setAllowEmbeddedContent(Boolean(server.allow_embedded_content));
-    if (!serverTagDirty) setServerTagDraft(server.server_tag ?? null);
+    // Below its tier the tag has no text field, so a draft left there could not be put right.
+    const tagLocked =
+      serverTagDraft !== null && !serverEntitlementsFor(server.server_tier).allowServerTag;
+    const tagChanged = JSON.stringify(seen.server_tag) !== JSON.stringify(server.server_tag);
+    if (tagLocked || (tagChanged && edited.server_tag === undefined)) {
+      setServerTagDraft(server.server_tag ?? null);
+      setServerTagDirty(false);
+      setErrors((prev) => ({ ...prev, serverTag: undefined }));
+    }
     // eslint-disable-next-line @eslint-react/exhaustive-deps -- runs on a record change only; the edits are read as they stand then
   }, [server]);
 
@@ -525,17 +537,17 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // ─── Form handlers ───
 
   /**
-   * Shows a refused field where it is edited, which may not be the section on screen. An unsaved
-   * Airspace draft would be lost by leaving it, so there the save bar carries the message.
+   * Shows a refused field where it is edited, and focuses it. From a section that may hold a draft
+   * of its own the page stays put, and the save bar carries the message. The section is read when
+   * the update runs: the user may have moved while the save was out.
    */
   const showFieldError = (field: 'name' | 'serverTag', message: string) => {
-    if (activeSection === 'airspace' && directoryDirty) {
-      setErrors({ general: message });
-      return;
-    }
     setErrors({ [field]: message });
-    if (field === 'name') goTo('general', NAME_INPUT_ID);
-    else goTo('boost', TAG_INPUT_ID);
+    focusTargetRef.current = field === 'name' ? NAME_INPUT_ID : TAG_INPUT_ID;
+    setActiveSection((current) => {
+      if (HOLDS_DRAFTS.includes(current)) return current;
+      return field === 'name' ? 'general' : 'boost';
+    });
   };
 
   const validateForm = (): boolean => {
@@ -564,7 +576,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
    */
   const applySavedServer = (saved: UpdatedServer, savedId: string) => {
     useServerStore.getState().updateServer(savedId, saved);
-    if (savedId === server.id) {
+    if (savedId === seenServerRef.current?.id) {
       loadForm({ ...server, ...saved });
       setSuccessMessage('Server updated successfully!');
     }
@@ -711,6 +723,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           onKeyDown={icon.handleKeyDown}
           onRemove={icon.handleRemove}
           onFileChange={icon.handleChange}
+          disabled={isSubmitting}
           fileInputRef={icon.fileInputRef}
           hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerIconBytes)}.${animatedHint}`}
         />
@@ -724,6 +737,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           onKeyDown={banner.handleKeyDown}
           onRemove={banner.handleRemove}
           onFileChange={banner.handleChange}
+          disabled={isSubmitting}
           fileInputRef={banner.fileInputRef}
           hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerBannerBytes)}. Optional.`}
         />
@@ -1066,7 +1080,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
                 <ServerSettingsSaveBar
                   dirty={serverIsDirty}
                   isSubmitting={isSubmitting}
-                  error={errors.general}
+                  error={saveBarError(errors, activeSection, boostLabel)}
                   successMessage={serverIsDirty ? null : successMessage}
                   onReset={handleReset}
                   onSave={() => void handleSave()}

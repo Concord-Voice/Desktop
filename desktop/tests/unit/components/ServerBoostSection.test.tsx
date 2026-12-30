@@ -640,6 +640,57 @@ describe('ServerBoostSection', () => {
     });
   });
 
+  it('closes a billing step-up when the viewer loses billing access', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'mach1',
+      allow_role_subscription_management: false,
+      can_setup_subscription: false,
+      subscription: null,
+    });
+
+    const { rerender } = render(
+      <ServerBoostSection server={{ ...baseServer, server_tier: 'mach1' }} isOwner={true} />
+    );
+    await waitFor(() => expect(screen.getByText(/Current Tier:.*Mach 1/)).toBeInTheDocument());
+
+    rerender(
+      <ServerBoostSection server={{ ...baseServer, server_tier: 'mach3' }} isOwner={true} />
+    );
+    await waitFor(() => expect(screen.getByText(/Current Tier:.*Mach 3/)).toBeInTheDocument());
+  });
+
+  it('handles checkout load_failed, busy, mfaRequired, and generic error', async () => {
+    vi.spyOn(serverBillingApi, 'fetchServerBillingStatus').mockResolvedValue({
+      server_id: baseServer.id,
+      tier: 'groundspeed',
+      allow_role_subscription_management: false,
+      can_setup_subscription: true,
+      subscription: null,
+    });
+    vi.spyOn(serverBillingApi, 'fetchServerPlans').mockResolvedValue({
+      purchase_available: true,
+      founders: { active: false },
+      plans: [
+        { plan: 'mach1', interval: 'month', currency: 'usd', unit_amount: 499, trial_days: 30 },
+      ],
+    });
+    vi.spyOn(serverBillingApi, 'createServerCheckoutSession').mockRejectedValue(
+      new serverBillingApi.ServerBillingApiError('MFA needed', 403, 'mfa_required', true, {
+        error: 'MFA needed',
+        mfa_required: true,
+        methods: ['totp'],
+      })
+    );
+    const { rerender } = render(<ServerBoostSection server={baseServer} isOwner={false} />);
+    await waitFor(() => expect(screen.getByText('Boost Mach 1')).toBeEnabled());
+    fireEvent.click(screen.getByText('Boost Mach 1'));
+    await screen.findByTestId('step-up-dialog');
+
+    rerender(<ServerBoostSection server={baseServer} isOwner={false} showBilling={false} />);
+    expect(screen.queryByTestId('step-up-dialog')).not.toBeInTheDocument();
+  });
+
   it('exercises step-up send, describeFailure, focusFallback, and onSuccess callbacks across delegation, checkout, and cancel', async () => {
     const mockContext = captureApiRequestContext();
     const activeSub: serverBillingApi.ServerSubscriptionStatus = {

@@ -35,6 +35,8 @@ export interface ServerUpdateBody {
 /** An image as `useImageUpload` holds it. */
 interface ImageField {
   removed: boolean;
+  /** Uploaded since the form loaded. The URL is fixed per server, so it may equal the stored one. */
+  uploaded?: boolean;
   imageUrl: string | null;
 }
 
@@ -45,7 +47,7 @@ export interface ServerTagFormState {
   value: ServerTag | null;
 }
 
-/** What the General form currently says. */
+/** The server edits held by Overview, Server Boost and Safety. */
 export interface ServerUpdateForm {
   name: string;
   icon: ImageField;
@@ -69,7 +71,8 @@ type ServerBefore = Pick<
 
 function changedImage(field: ImageField, current: string | undefined): string | null | undefined {
   if (field.removed) return current ? null : undefined;
-  return field.imageUrl && field.imageUrl !== current ? field.imageUrl : undefined;
+  if (!field.imageUrl) return undefined;
+  return field.uploaded || field.imageUrl !== current ? field.imageUrl : undefined;
 }
 
 function sameServerTag(a: ServerTag, b: ServerTag | null | undefined): boolean {
