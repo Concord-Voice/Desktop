@@ -647,6 +647,13 @@ An early peer `user-joined` can arrive before the authoritative `join-room` rost
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
 
+**Pausing a video producer must not disable its track.** The local camera and screen tiles show the
+same `MediaStreamTrack` that is published, and mediasoup-client disables that track on `pause()` by
+default, so solo mode turned both previews black when the other person left. `produceEncrypted` sets
+`disableTrackOnPause: false` with `zeroRtpOnPause: true` for video, which stops the upload and leaves
+the preview live. Audio keeps the default, because a muted microphone must have a disabled track.
+Publish video only through `produceEncrypted`.
+
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
 consume, local transport consume, E2EE setup, and resume. After async boundaries, an invalidated

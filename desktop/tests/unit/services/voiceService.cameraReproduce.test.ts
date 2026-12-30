@@ -257,10 +257,11 @@ function makeAudioTrack(id = 'mic-track'): any {
 function makeMockProducer(opts: {
   track?: any;
   stopTracks?: boolean;
+  disableTrackOnPause?: boolean;
   source: string;
   withRtpSender?: boolean;
 }): any {
-  const { track, stopTracks, source, withRtpSender = true } = opts;
+  const { track, stopTracks, disableTrackOnPause = true, source, withRtpSender = true } = opts;
   const producer: any = {
     id: `producer-${nextProducerId++}`,
     closed: false,
@@ -277,8 +278,15 @@ function makeMockProducer(opts: {
         }
       : undefined,
     on: vi.fn(),
-    pause: vi.fn(),
-    resume: vi.fn(),
+    // Like mediasoup-client: pausing disables the shared track by default.
+    pause: vi.fn(() => {
+      producer.paused = true;
+      if (track && disableTrackOnPause) track.enabled = false;
+    }),
+    resume: vi.fn(() => {
+      producer.paused = false;
+      if (track && disableTrackOnPause) track.enabled = true;
+    }),
     replaceTrack: vi.fn().mockResolvedValue(undefined),
     close: vi.fn(() => {
       producer.closed = true;
@@ -323,6 +331,7 @@ function makeSendTransport(): any {
       return makeMockProducer({
         track: o?.track,
         stopTracks: o?.stopTracks,
+        disableTrackOnPause: o?.disableTrackOnPause,
         source,
         withRtpSender: produceWithRtpSender,
       });
@@ -437,6 +446,52 @@ describe('voiceService camera/screen re-produce track lifecycle', () => {
     ];
     expect(prePublishTransformSources).toEqual(expectedSources);
     expect(publishedSources).toEqual(expectedSources);
+  });
+
+  it('keeps the local camera and screen previews live while solo mode pauses sending', async () => {
+    const svc = voiceService as any;
+    resetService(svc);
+    svc.startPacketLossMonitor = vi.fn();
+    svc.startLocalVAD = vi.fn();
+    const cameraTrack = makeVideoTrack('solo-camera');
+    const screenTrack = makeVideoTrack('solo-screen');
+    svc.acquireCameraWithFallback = vi.fn().mockResolvedValue(new MockMediaStream([cameraTrack]));
+    svc.captureScreen = vi.fn().mockResolvedValue({
+      stream: new MockMediaStream([screenTrack]),
+      sourceId: 'window:solo:0',
+    });
+    const micTrack = makeAudioTrack('solo-mic');
+    mockGetUserMedia.mockResolvedValue(new MockMediaStream([micTrack]));
+    await svc.produceVideo();
+    await svc.produceScreen('window:solo:0');
+    await svc.produceAudio();
+
+    const checkPauseAndResume = () => {
+      svc.enterSoloBandwidthSaving();
+      for (const source of ['camera', 'screen', 'mic']) {
+        expect(svc.producers.get(source).paused, source).toBe(true);
+      }
+      expect(cameraTrack.enabled, 'camera preview').not.toBe(false);
+      expect(screenTrack.enabled, 'screen preview').not.toBe(false);
+      svc.exitSoloBandwidthSaving();
+      expect(svc.producers.get('camera').paused).toBe(false);
+      expect(svc.producers.get('screen').paused).toBe(false);
+    };
+    checkPauseAndResume();
+
+    // A codec change publishes the same track again.
+    await svc.fastReproduceCamera();
+    await svc.fastReproduceScreen();
+    checkPauseAndResume();
+
+    // With the track still live, only an inactive transceiver stops the upload. A paused
+    // microphone keeps the default, which disables its track.
+    for (const [{ appData, disableTrackOnPause, zeroRtpOnPause }] of svc.sendTransport.produce.mock
+      .calls) {
+      const isMic = appData.source === 'mic';
+      expect(disableTrackOnPause, appData.source).toBe(isMic ? undefined : false);
+      expect(zeroRtpOnPause, appData.source).toBe(isMic ? undefined : true);
+    }
   });
 
   it('fails closed before publication when the sender transform cannot attach', async () => {

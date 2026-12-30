@@ -8372,8 +8372,8 @@ class VoiceService {
     const store = useVoiceStore.getState();
     store.setSoloBandwidthSaving(true);
 
-    // Pause all producers (stops sending data to server)
-    // But do NOT stop local MediaStream tracks (keeps local preview/VAD)
+    // Pause all producers (stops sending data to server). Local camera and screen
+    // previews stay live: produceEncrypted pauses video without disabling its track.
     for (const [, producer] of this.producers) {
       if (!producer.paused) {
         producer.pause();
@@ -12449,6 +12449,10 @@ class VoiceService {
 
     return transport.produce({
       ...options,
+      // Local previews show the published video track, and a paused producer disables
+      // its track by default, which turns the preview black. Stop the RTP instead. The
+      // microphone keeps the default: a muted mic must have a disabled track.
+      ...(options.track?.kind === 'video' && { disableTrackOnPause: false, zeroRtpOnPause: true }),
       onRtpSender: (sender) => {
         try {
           this.applyEncryptTransform(sender, codecFamily, source, micStream);
