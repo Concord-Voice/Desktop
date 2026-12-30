@@ -175,6 +175,19 @@ async function admitDirectRegistrationSession(params: {
   return true;
 }
 
+async function checkSecureStorageForRegistration(): Promise<string | null> {
+  if (!globalThis.electron?.checkPermission) return null;
+  try {
+    const storageStatus = await globalThis.electron.checkPermission('secureStorage');
+    if (storageStatus !== 'granted') {
+      return 'Secure storage is unavailable. Concord requires keychain / credential manager access to safely store authentication tokens and encryption keys. Please enable it and restart the app.';
+    }
+    return null;
+  } catch {
+    return 'Secure storage could not be verified. Please try again, and if the problem persists, restart the app.';
+  }
+}
+
 async function handleDirectRegistrationResponse(
   data: unknown,
   emailPolicy: EmailPolicy,
@@ -275,25 +288,10 @@ const Register: React.FC<RegisterProps> = ({
     }
 
     // Fail-closed safeStorage enforcement (#197): block registration if secure storage is unavailable.
-    // When Electron IPC is present, any failure (denied or IPC error) blocks registration.
-    if (globalThis.electron?.checkPermission) {
-      try {
-        const storageStatus = await globalThis.electron.checkPermission('secureStorage');
-        if (storageStatus !== 'granted') {
-          setErrors({
-            general:
-              'Secure storage is unavailable. Concord requires keychain / credential manager access to safely store authentication tokens and encryption keys. Please enable it and restart the app.',
-          });
-          return;
-        }
-      } catch {
-        // Electron IPC present but check failed — fail closed
-        setErrors({
-          general:
-            'Secure storage could not be verified. Please try again, and if the problem persists, restart the app.',
-        });
-        return;
-      }
+    const storageError = await checkSecureStorageForRegistration();
+    if (storageError) {
+      setErrors({ general: storageError });
+      return;
     }
 
     setIsSubmitting(true);

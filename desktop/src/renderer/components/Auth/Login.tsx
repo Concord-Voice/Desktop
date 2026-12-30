@@ -111,12 +111,14 @@ function buildLoginRequestInit(
 ): RequestInit {
   const trimmed = formData.email.trim();
   const isEmail = trimmed.includes('@');
-  const identityFields =
-    emailPolicy === 'disabled'
-      ? { identifier: trimmed }
-      : emailPolicy === 'optional'
-        ? { identifier: trimmed, ...(isEmail ? { email: trimmed } : {}) }
-        : { email: formData.email };
+  let identityFields: Record<string, string>;
+  if (emailPolicy === 'disabled') {
+    identityFields = { identifier: trimmed };
+  } else if (emailPolicy === 'optional') {
+    identityFields = { identifier: trimmed, ...(isEmail ? { email: trimmed } : {}) };
+  } else {
+    identityFields = { email: formData.email };
+  }
 
   return {
     method: 'POST',

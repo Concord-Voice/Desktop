@@ -612,10 +612,10 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
           )}
 
           {step === 'local-token' && !hasAnyRecoveryMode && (
-            <p className="settings-section-description" role="status">
+            <output className="settings-section-description">
               No recovery method is enabled on this server. Contact your server operator for
               assistance.
-            </p>
+            </output>
           )}
 
           {step === 'local-token' && supportsAdminTokenRecovery && (

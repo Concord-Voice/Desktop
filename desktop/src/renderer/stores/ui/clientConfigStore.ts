@@ -505,10 +505,9 @@ export function selectEffectiveRegistrationPolicy(state: {
     state.serviceDescriptor?.capabilities.entitlementMode === 'self-hosted-unlocked';
   const emailVerificationRequired =
     capAuth?.emailVerificationRequired ?? reg?.emailVerificationRequired ?? true;
+  const fallbackEmailPolicy: EmailPolicy = emailVerificationRequired ? 'required' : 'optional';
   const emailPolicy: EmailPolicy = isSelfHosted
-    ? (capAuth?.emailPolicy ??
-      reg?.emailPolicy ??
-      (emailVerificationRequired ? 'required' : 'optional'))
+    ? (capAuth?.emailPolicy ?? reg?.emailPolicy ?? fallbackEmailPolicy)
     : 'required';
   const agePolicy: AgePolicy = isSelfHosted
     ? (capAuth?.agePolicy ?? reg?.agePolicy ?? 'enabled')

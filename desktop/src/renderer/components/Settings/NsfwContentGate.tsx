@@ -270,9 +270,9 @@ const NsfwContentGate = () => {
       )}
 
       {agePolicy === 'disabled' && (
-        <p className="settings-section-description" role="status">
+        <output className="settings-section-description">
           Age verification is disabled on this self-hosted server.
-        </p>
+        </output>
       )}
 
       {showDobForm && (
