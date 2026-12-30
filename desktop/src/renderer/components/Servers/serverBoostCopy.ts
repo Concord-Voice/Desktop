@@ -22,12 +22,12 @@ export const TIER_HIGHLIGHTS: Record<ServerBoostPlan, readonly string[]> = {
   mach2: [
     '1440p60 video floor & studio audio',
     '512 MiB file uploads',
-    'Server Tag, Vanity Invite & animated icon/banner',
+    'Server Tag, Custom Invite Link & animated icon/banner',
   ],
   mach3: [
     '4K60 video floor & studio audio',
     '1 GiB file uploads',
-    'Server Tag, Vanity Invite & animated icon/banner',
+    'Server Tag, Custom Invite Link & animated icon/banner',
   ],
 };
 
@@ -65,6 +65,11 @@ export function formatUploadCap(bytes: number): string {
     return `${Math.round(bytes / (1024 * 1024 * 1024))} GiB`;
   }
   return `${Math.round(bytes / (1024 * 1024))} MiB`;
+}
+
+/** A slot count for the tier card, such as "250 emoji slots". */
+export function formatSlots(count: number, noun: string): string {
+  return `${count < 0 ? 'Unlimited' : count} ${noun}`;
 }
 
 export function checkServerYearSavesMonth(plans: ServerPlansResponse | null | undefined): boolean {

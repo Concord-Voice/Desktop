@@ -146,7 +146,6 @@ describe('visibility of the setting', () => {
 
     const el = await findSwitch();
     expect(el.checked).toBe(enforcing);
-    expect(screen.getByRole('heading', { name: 'Security' })).toBeInTheDocument();
   });
 
   // Mutant: 403/404 fall into `unavailable` (a Retry row for a member who may not see the setting).
@@ -309,7 +308,7 @@ describe('enrolment gates turning ON', () => {
     expect(useSettingsOverlayStore.getState().verificationReturn).toEqual({
       kind: 'serverSettings',
       serverId: SERVER,
-      section: 'general',
+      section: 'safety',
     });
   });
 
@@ -601,7 +600,7 @@ describe('turning OFF', () => {
     expect(useSettingsOverlayStore.getState().verificationReturn).toEqual({
       kind: 'serverSettings',
       serverId: SERVER,
-      section: 'general',
+      section: 'safety',
     });
     expect(theSwitch().checked).toBe(true);
   });

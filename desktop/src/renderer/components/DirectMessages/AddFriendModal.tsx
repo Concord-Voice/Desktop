@@ -12,6 +12,7 @@ import { apiPath } from '../../services/system/apiPath';
 import Modal from '../ui/Modal';
 import { errorMessage } from '../../utils/runtime/redactError';
 import CustomSelect from '../ui/CustomSelect';
+import ToggleSwitch from '../Settings/ToggleSwitch';
 import './DirectMessages.css';
 
 interface AddFriendModalProps {
@@ -402,16 +403,12 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
             </div>
             <div className="add-friend-option-group">
               <label htmlFor="auto-accept-toggle">Auto-accept</label>
-              <span className="add-friend-toggle">
-                <input
-                  id="auto-accept-toggle"
-                  type="checkbox"
-                  checked={autoAccept}
-                  onChange={(e) => setAutoAccept(e.target.checked)}
-                />
-                <span className="add-friend-toggle-track" />
-                <span className="add-friend-toggle-thumb" />
-              </span>
+              <ToggleSwitch
+                id="auto-accept-toggle"
+                label="Auto-accept"
+                checked={autoAccept}
+                onChange={setAutoAccept}
+              />
             </div>
           </div>
 
