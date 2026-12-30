@@ -281,10 +281,10 @@ class E2EEService {
    * Derives keys using Argon2id, exports raw bytes for safeStorage,
    * then re-imports as non-extractable for runtime security.
    *
-   * The `keyDerivationAlg` parameter is retained for API/forward-compat but
-   * currently only Argon2id is supported. PBKDF2 was removed after a server-side
-   * DB purge that eliminated all legacy PBKDF2-wrapped keys; the previous
-   * silent-downgrade fallback could mask network failures.
+   * No production code calls this: it opens a legacy key without the check of what this
+   * device knows about the account (ADR-0051). The sign-in uses `initializeFromDerivedKeys`.
+   * ponytail: kept for about 130 calls in tests, and auth-text-source.test.ts keeps it out of
+   * `src`. Move those tests to `initializeFromDerivedKeys`, then delete it.
    */
   async initialize(
     password: string,

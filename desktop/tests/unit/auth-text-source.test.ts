@@ -17,4 +17,28 @@ describe('AuthText', () => {
       'src/renderer/utils/crypto/splitCredential.ts',
     ]);
   });
+
+  it('is what every password field of a request holds', () => {
+    // ponytail: reads the text, so it finds only literal fields. A field name handed to
+    // `fetchWithPassword` needs no check: that function takes the password and sends the proof.
+    const values = globSync('src/renderer/**/*.{ts,tsx}').flatMap((file) =>
+      [
+        ...readFileSync(file, 'utf8').matchAll(
+          /\b(?:current_password|new_password|current_passphrase)\b['"]?\]?\s*(?::|=(?!=))\s*([\w.]+)/g
+        ),
+      ].map(([, value]) => `${file.replaceAll('\\', '/')}: ${value}`)
+    );
+    expect(values.length).toBeGreaterThan(4);
+    expect(values.filter((value) => !/(?:\.auth|\.proof|Auth)$/.test(value))).toEqual([]);
+    const legacy = globSync('src/**/*.{ts,tsx}').filter((file) =>
+      /\be2eeService\s*\.initialize\(/.test(readFileSync(file, 'utf8'))
+    );
+    expect(legacy).toEqual([]);
+    const bodies = globSync('src/renderer/**/*.{ts,tsx}').filter((file) =>
+      /JSON\.stringify\(\{[^}]*\b(?:(?:password|current_password|new_password|current_passphrase)\s*[,}]|password:(?!\s*[\w.]+\.auth\b))/.test(
+        readFileSync(file, 'utf8')
+      )
+    );
+    expect(bodies).toEqual([]);
+  });
 });

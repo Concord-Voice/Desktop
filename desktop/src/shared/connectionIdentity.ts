@@ -131,7 +131,7 @@ function hasExactDataKeys(obj: object, allowed: ReadonlySet<string>): boolean {
  * yields, so no path, query, fragment, credentials, default port, trailing
  * slash or upper-case host. `URL` is a global, not an import.
  */
-function isCanonicalHttpOrigin(v: unknown): v is string {
+export function isCanonicalHttpOrigin(v: unknown): v is string {
   if (typeof v !== 'string') return false;
   let url: URL;
   try {

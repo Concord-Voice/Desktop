@@ -26,6 +26,7 @@ export const STEP_UP_PURPOSES = [
   'privacy.purge_fence_disable',
   'privacy.account_erase',
   'account.password_change',
+  'account.credential_upgrade',
   'account.sso_unlink',
   'account.sso_trust_enable',
   'ownership.transfer_confirm',

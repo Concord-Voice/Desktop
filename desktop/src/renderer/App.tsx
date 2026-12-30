@@ -404,6 +404,8 @@ function AuthenticatedLayout() {
       // recovery anyway, so this redirect is the canonical entry.
       useE2EEStore.getState().reset();
       useAuthStore.getState().clearAccessToken();
+      // The next account must not be remembered under the names of this one.
+      useUserStore.getState().clearUser();
     };
     return (
       <ErrorBoundary fallback={<AuthenticatedViewFallback />}>

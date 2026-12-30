@@ -24,10 +24,7 @@ export function decryptNonmediaAesGcm(
   );
 }
 
-// Constants for PBKDF2 key derivation (legacy — kept for migration)
-const PBKDF2_ITERATIONS = 600000; // 600k iterations (OWASP 2023)
 const SALT_LENGTH = 16; // 16 bytes
-const DERIVED_KEY_LENGTH = 32; // 32 bytes (256 bits)
 
 // Argon2id parameters — matches server-side (auth/password.go DefaultParams)
 const ARGON2_MEMORY = 64 * 1024; // 64 MB in KiB
@@ -35,7 +32,7 @@ const ARGON2_ITERATIONS = 3;
 const ARGON2_PARALLELISM = 4;
 const ARGON2_HASH_LENGTH = 32; // 256 bits
 
-export type KeyDerivationAlgorithm = 'pbkdf2' | 'argon2id';
+export type KeyDerivationAlgorithm = 'argon2id';
 
 const PREFERENCES_DOMAIN_SEPARATOR = 'concord-preferences-v1';
 
@@ -48,46 +45,6 @@ const RSA_PUBLIC_EXPONENT = new Uint8Array([1, 0, 1]); // 65537
  */
 export function generateSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-}
-
-/**
- * Derive an encryption key from a password using PBKDF2
- * This key is used to wrap/unwrap the user's private key
- *
- * @param password - User's password
- * @param salt - Salt for key derivation
- * @returns Promise<CryptoKey> - Derived AES-GCM key
- */
-export async function deriveKeyFromPassword(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  // Import password as key material
-  const encoder = new TextEncoder();
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  // Derive AES-GCM key from password
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8, // bits
-    },
-    false, // not extractable
-    ['wrapKey', 'unwrapKey']
-  );
 }
 
 /**
@@ -393,109 +350,6 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/**
- * Complete login flow: unwrap private key
- *
- * @param password - User's password
- * @param wrappedPrivateKeyBase64 - Wrapped private key from server
- * @param saltBase64 - Salt from server
- * @returns Promise<CryptoKey> - Unwrapped private key
- */
-export async function unwrapLoginKeys(
-  password: string,
-  wrappedPrivateKeyBase64: string,
-  saltBase64: string,
-  alg: KeyDerivationAlgorithm = 'pbkdf2'
-): Promise<CryptoKey> {
-  const salt = new Uint8Array(base64ToArrayBuffer(saltBase64));
-  const wrappedKey = base64ToArrayBuffer(wrappedPrivateKeyBase64);
-
-  const unwrappingKey =
-    alg === 'argon2id'
-      ? await deriveKeyArgon2id(password, salt)
-      : await deriveKeyFromPassword(password, salt);
-
-  return unwrapPrivateKey(wrappedKey, unwrappingKey);
-}
-
-// ========================================
-// Exportable key derivation (for session persistence via safeStorage)
-// ========================================
-
-/**
- * Derive an EXTRACTABLE wrapping key from password.
- * Used once during login/registration to export raw bytes for safeStorage.
- * The exported bytes are then re-imported as non-extractable for runtime use.
- */
-export async function deriveKeyFromPasswordExportable(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    true, // extractable — for one-time export only
-    ['wrapKey', 'unwrapKey']
-  );
-}
-
-/**
- * Derive an EXTRACTABLE preferences key from password.
- * Same domain-separation as derivePreferencesKey, but extractable for storage.
- */
-export async function derivePreferencesKeyExportable(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-  const separator = encoder.encode(PREFERENCES_DOMAIN_SEPARATOR);
-  const domainSalt = new Uint8Array(salt.length + separator.length);
-  domainSalt.set(salt, 0);
-  domainSalt.set(separator, salt.length);
-
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: domainSalt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    true, // extractable — for one-time export only
-    ['encrypt', 'decrypt']
-  );
-}
-
 // ========================================
 // Channel Symmetric Key (CSK) operations
 // ========================================
@@ -590,47 +444,8 @@ export async function decryptMessage(
 }
 
 // ========================================
-// Encrypted User Preferences (PBKDF2 — legacy, kept for migration)
+// Encrypted User Preferences
 // ========================================
-
-/**
- * Derive an AES-256-GCM key for encrypting user preferences.
- * Uses the same PBKDF2 parameters as deriveKeyFromPassword but with a
- * domain-separated salt to ensure cryptographic independence from the wrapping key.
- */
-export async function derivePreferencesKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-
-  // Domain-separate: append a fixed suffix to the salt
-  const separator = encoder.encode(PREFERENCES_DOMAIN_SEPARATOR);
-  const domainSalt = new Uint8Array(salt.length + separator.length);
-  domainSalt.set(salt, 0);
-  domainSalt.set(separator, salt.length);
-
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: domainSalt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    false,
-    ['encrypt', 'decrypt']
-  );
-}
 
 /**
  * Encrypt a JSON-serializable object with AES-256-GCM.

@@ -54,14 +54,3 @@ export function writeStrictJson(name: string, value: unknown): boolean {
 export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
-
-/** A canonical http(s) origin, no longer than any origin this app can mint. */
-export function isWebOrigin(v: unknown): v is string {
-  if (typeof v !== 'string' || v.length > 320) return false;
-  try {
-    const url = new URL(v);
-    return url.origin === v && (url.protocol === 'https:' || url.protocol === 'http:');
-  } catch {
-    return false;
-  }
-}

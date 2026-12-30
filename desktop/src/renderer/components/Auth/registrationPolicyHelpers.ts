@@ -1,3 +1,4 @@
+import type { AuthText } from '../../utils/crypto/splitCredential';
 import { passwordProblem } from '../../services/auth/passwordProof';
 import type { EffectiveRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 
@@ -138,7 +139,7 @@ export function validateRegistrationFields(
 export function buildRegistrationRequestBody(
   formData: RegistrationFormData,
   policy: EffectiveRegistrationPolicy,
-  credential: Readonly<Record<string, string>>
+  credential: Readonly<Record<string, string>> & { readonly password: AuthText }
 ): Record<string, unknown> {
   const vis = getRegistrationFieldVisibility(policy);
   const body: Record<string, unknown> = { username: formData.username, ...credential };

@@ -5,7 +5,8 @@
 // send a legacy proof, which a hostile server can use to guess the password offline.
 import { createHash } from 'node:crypto';
 import { isRealm, realmAt } from './credentialRealms';
-import { isObject, isWebOrigin, readStrictJson, writeStrictJson } from './strictJsonFile';
+import { isObject, readStrictJson, writeStrictJson } from './strictJsonFile';
+import { isCanonicalHttpOrigin } from '../shared/connectionIdentity';
 import type { AccountRecall, AccountMemoryRefusal } from '../shared/credentialMemory';
 
 const FILE = 'account-memory.json';
@@ -48,7 +49,7 @@ function isMemoryFile(v: unknown): v is MemoryFile {
         names.every(isHash)
     ) &&
     keys.every(([origin, names]) => {
-      if (!isWebOrigin(origin) || !isObject(names)) return false;
+      if (!isCanonicalHttpOrigin(origin) || !isObject(names)) return false;
       const entries = Object.entries(names);
       return (
         entries.length <= MAX_NAMES_PER_GROUP &&

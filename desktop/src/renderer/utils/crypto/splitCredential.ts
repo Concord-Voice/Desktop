@@ -27,8 +27,16 @@ const MAX_DESCRIPTOR_LENGTH = 256;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+/** A sign-in or confirmation that had to stop, with a message for the user. */
+export class SignInStoppedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SignInStoppedError';
+  }
+}
+
 /** One error for every refused value: the server learns nothing from which check failed. */
-export class CredentialError extends Error {
+export class CredentialError extends SignInStoppedError {
   constructor() {
     super('This server sent sign-in details that this app cannot use.');
     this.name = 'CredentialError';
@@ -36,7 +44,7 @@ export class CredentialError extends Error {
 }
 
 /** The password holds text that has no UTF-8 form, so no device could derive the same keys. */
-export class PasswordEncodingError extends Error {
+export class PasswordEncodingError extends SignInStoppedError {
   constructor() {
     super('This password contains a character that cannot be used.');
     this.name = 'PasswordEncodingError';

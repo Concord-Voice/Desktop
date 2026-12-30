@@ -1197,6 +1197,8 @@ describe('App', () => {
     });
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(useE2EEStore.getState().needsSSOUnlock).toBe(false);
+    // Else the next account is remembered under the names of this one.
+    expect(useUserStore.getState().user).toBeNull();
   });
 });
 

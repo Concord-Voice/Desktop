@@ -6,7 +6,11 @@ import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOp
 import { usePhoneMfa, useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 import { eligiblePhoneOffer } from './PhoneChallenge';
 import { unwrapWithRecoveryKey } from '../../utils/crypto/crypto';
-import { passwordProblem, recoveredAccountFields } from '../../services/auth/passwordProof';
+import {
+  RecoveredOtherKeyError,
+  passwordProblem,
+  recoveredAccountFields,
+} from '../../services/auth/passwordProof';
 import {
   apiUrl,
   captureRuntimeServerSelection,
@@ -475,7 +479,14 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       cancelDeviceRecovery();
       setSuccess('Password reset successfully. Please sign in with your new password.');
     } catch (err) {
-      if (recoveryIsCurrent(issued)) setError(err instanceof Error ? err.message : 'Reset failed');
+      if (!recoveryIsCurrent(issued)) return;
+      setError(err instanceof Error ? err.message : 'Reset failed');
+      if (err instanceof RecoveredOtherKeyError) {
+        cancelDeviceRecovery();
+        retainRecoveredPkcs8(null);
+        setAcknowledgeDataLoss(false);
+        setStep('reset-warning');
+      }
     } finally {
       finishLoading(loadingAttempt);
     }
@@ -524,7 +535,7 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
             {step === 'verify' && 'Enter the 6-digit code sent to your email'}
             {step === 'recovery-key' && 'Enter your recovery key to restore your encrypted data'}
             {step === 'device-waiting' && 'Waiting for trusted device approval'}
-            {step === 'reset-warning' && 'No recovery key found'}
+            {step === 'reset-warning' && 'Reset your account'}
             {step === 'new-password' && 'Set your new password'}
           </p>
         </div>

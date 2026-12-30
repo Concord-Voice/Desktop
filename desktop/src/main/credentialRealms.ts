@@ -4,13 +4,8 @@
 //
 // What breaks it: treating a file that cannot be read as an empty one. Then a server that
 // copies another server's realm is new again, and nobody is asked.
-import {
-  isObject,
-  isWebOrigin,
-  readStrictJson,
-  writeStrictJson,
-  type StrictRead,
-} from './strictJsonFile';
+import { isCanonicalHttpOrigin } from '../shared/connectionIdentity';
+import { isObject, readStrictJson, writeStrictJson, type StrictRead } from './strictJsonFile';
 
 const FILE = 'credential-realms.json';
 const MAX_REALMS = 256;
@@ -39,7 +34,10 @@ function isRealmsFile(v: unknown): v is RealmsFile {
     return false;
   }
   const entries = Object.entries(v.realms);
-  return entries.length <= MAX_REALMS && entries.every(([o, r]) => isWebOrigin(o) && isRealm(r));
+  return (
+    entries.length <= MAX_REALMS &&
+    entries.every(([o, r]) => isCanonicalHttpOrigin(o) && isRealm(r))
+  );
 }
 
 const read = (): StrictRead<RealmsFile> => readStrictJson(FILE, isRealmsFile);

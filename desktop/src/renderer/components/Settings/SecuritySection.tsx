@@ -22,6 +22,7 @@ import PasswordChangeForm from '../Profile/PasswordChangeForm';
 import MFATierSelector, { WebAuthnCredential } from './MFATierSelector';
 import MFASetup from './MFASetup';
 import BackupEmailsSection from './BackupEmailsSection';
+import { fetchWithPassword, stoppedMessage } from '../../services/auth/confirmPassword';
 import { submitMfaStepUp, type MfaSeamHandler } from './mfaStepUp';
 import ErrorBanner from './ErrorBanner';
 import BackupCodeDisplay from './BackupCodeDisplay';
@@ -886,16 +887,16 @@ const SecuritySection: React.FC = () => {
     setSsoConfirmLoading(true);
     setSsoConfirmError('');
     try {
-      const body: Record<string, unknown> = { current_passphrase: ssoConfirmPassphrase };
-      body[ssoConfirmField] = ssoConfirmDesiredValue;
-      const res = await apiFetch('/api/v1/users/me/security', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await fetchWithPassword(
+        '/api/v1/users/me/security',
+        'PATCH',
+        { [ssoConfirmField]: ssoConfirmDesiredValue },
+        'current_passphrase',
+        ssoConfirmPassphrase
+      );
       if (!res.ok) {
         const errBody = (await res.json().catch(() => ({}))) as { error_code?: string };
-        setSsoConfirmError(resolveSSOToggleError(errBody.error_code));
+        setSsoConfirmError(stoppedMessage(res) ?? resolveSSOToggleError(errBody.error_code));
         return;
       }
       // Success — update local mirror and close confirm.

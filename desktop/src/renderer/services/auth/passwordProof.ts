@@ -152,7 +152,12 @@ export function nextCredential(body: unknown, expected?: string): NextCredential
   const parsed = CredentialStateSchema.safeParse(body);
   if (!parsed.success) throw new CredentialError();
   const state = parsed.data.credential;
-  if (expected !== undefined && state.descriptor !== expected) throw new CredentialError();
+  if (
+    expected !== undefined &&
+    (state.protocol !== SPLIT_PROTOCOL || state.descriptor !== expected)
+  ) {
+    throw new CredentialError();
+  }
   const current =
     state.protocol === SPLIT_PROTOCOL
       ? parseDescriptor(state.descriptor ?? '', state.realm).generation
@@ -191,8 +196,14 @@ export async function newKeyReplacement(attempt: SignInAttempt): Promise<KeyRepl
   };
 }
 
-const RECOVERED_OTHER_KEY =
-  'The recovered key does not belong to this account any more. Reset the account without it.';
+export class RecoveredOtherKeyError extends SignInStoppedError {
+  constructor() {
+    super(
+      'The recovered key does not belong to this account any more. Reset the account without it.'
+    );
+    this.name = 'RecoveredOtherKeyError';
+  }
+}
 
 /**
  * The key part of `/auth/recovery/reset-password` and `/auth/recovery/reset-account`.
@@ -215,7 +226,7 @@ export async function recoveredAccountFields(
     if (!recovery.public_key) throw new CredentialError();
     const publicKey = await publicKeyOfAccountKey(pkcs8);
     if (publicKey !== (await exportPublicKey(await importPublicKey(recovery.public_key)))) {
-      throw new SignInStoppedError(RECOVERED_OTHER_KEY);
+      throw new RecoveredOtherKeyError();
     }
     made = await rewrapAccountKey(pkcs8, publicKey, password, next, assertCurrent);
   } else {

@@ -58,9 +58,9 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Security
 
-- **Auth:** Your password no longer leaves your device. The app derives two separate secrets from it: one signs you in, and the other unlocks your messages and is never sent. Your account is updated at your next sign-in with a password. After that, app versions from before this one cannot sign in to it, so update Concord Voice on every device.
-- **Auth:** The app remembers the identity of each server, and asks before it signs in when a server answers with a different one.
-- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
+- **Auth:** Your password no longer leaves your device. The app derives two separate secrets from it: one signs you in, and the other unlocks your messages and is never sent. Your account is updated at your next sign-in with a password, or when you next unlock your messages if you sign in with Google or Apple. After that, app versions from before this one cannot sign in to it, so update Concord Voice on every device.
+- **Auth:** The app remembers the identity of each server, and asks you to confirm before it signs in when a server answers with a different one, or when a known server answers at a new address.
+- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before you continue.
 
 ## [0.6.4] - 2026-12-30
 

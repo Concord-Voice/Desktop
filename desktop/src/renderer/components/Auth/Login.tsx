@@ -469,7 +469,6 @@ const Login: React.FC<LoginProps> = ({
   const { emailPolicy } = useRegistrationPolicy();
   const identifierMeta = loginIdentifierMeta(emailPolicy);
   const [passkeyToken, setPasskeyToken] = useState<string | null>(null);
-  const [passkeyEmail, setPasskeyEmail] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const authBusy = isSubmitting || ssoAuthenticating || passkeyBusy;
   const oauthProviders = useClientConfigStore(
@@ -619,10 +618,8 @@ const Login: React.FC<LoginProps> = ({
       }
       if (!runtimeServerSelectionIsCurrent(requestSelection)) return;
       setPasskeyToken(finishData.passkey_token);
-      if (finishData.email) {
-        setPasskeyEmail(finishData.email);
-        setFormData((prev) => ({ ...prev, email: finishData.email ?? prev.email }));
-      }
+      // The answer also names the account. The typed name finds what this device knows about
+      // it, so the server must not suggest one (ADR-0051).
     } catch (err) {
       if (runtimeServerSelectionIsCurrent(requestSelection)) {
         setErrors({
@@ -706,7 +703,8 @@ const Login: React.FC<LoginProps> = ({
 
     if (!response.ok) {
       const why = response.status === 401 ? await explainRefusal(attempt) : '';
-      throw new Error(responseError(data, 'Login failed') + why);
+      const refusal = responseError(data, 'Login failed');
+      throw new Error(why ? refusal.replace(/\.?$/, '.') + why : refusal);
     }
 
     // Check if MFA is required
@@ -1901,8 +1899,8 @@ const Login: React.FC<LoginProps> = ({
         <form className="login-form" onSubmit={handleSubmit}>
           {passkeyToken && (
             <output className="form-success" style={{ display: 'block' }}>
-              Passkey verified{passkeyEmail ? ` for ${passkeyEmail}` : ''}. Enter your password to
-              unlock your encrypted messages.
+              Passkey verified. Enter your sign-in name and password to unlock your encrypted
+              messages.
             </output>
           )}
           {/* Email / Username */}

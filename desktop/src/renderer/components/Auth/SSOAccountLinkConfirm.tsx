@@ -56,11 +56,7 @@ import {
   signInName,
 } from '../../services/auth/credentialSettings';
 import { useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
-import {
-  CredentialError,
-  PasswordEncodingError,
-  deriveSplitCredential,
-} from '../../utils/crypto/splitCredential';
+import { deriveSplitCredential } from '../../utils/crypto/splitCredential';
 import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { VersionCheckError } from '../../utils/runtime/clientVersion';
 import type { CredentialOwner } from '../../../main/ipcContract';
@@ -108,12 +104,7 @@ interface LinkError {
  */
 function mapCompleteLinkError(err: unknown): LinkError {
   // Nothing was sent yet.
-  if (
-    err instanceof VersionCheckError ||
-    err instanceof SignInStoppedError ||
-    err instanceof CredentialError ||
-    err instanceof PasswordEncodingError
-  ) {
+  if (err instanceof VersionCheckError || err instanceof SignInStoppedError) {
     return { message: err.message, terminal: false };
   }
   if (!(err instanceof SSOServiceError) || err.status === 0) {

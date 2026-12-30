@@ -81,6 +81,7 @@ describe('passwordProof', () => {
     ['another realm', { realm: '22222222-2222-4222-8222-222222222222' }],
     ['a skipped generation', { next_generation: 6 }],
     ['a legacy account', { protocol: 'legacy' }],
+    ['a legacy account with a descriptor', { protocol: 'legacy', next_generation: 1 }],
   ])('refuses a key answer with %s', async (_case, change) => {
     apiFetch.mockResolvedValue(json({ credential: { ...state, ...change } }));
     await expect(newKeyReplacement(attempt)).rejects.toMatchObject({ name: 'CredentialError' });

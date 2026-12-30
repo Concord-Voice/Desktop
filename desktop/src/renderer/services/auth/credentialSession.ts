@@ -37,9 +37,11 @@ import {
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { EmailPolicy } from '../../stores/ui/clientConfigStore';
 import type { E2EESessionKeys } from '../e2ee/e2eeService';
+import { apiFetchInContext, type ApiRequestContext } from '../system/requestContext';
 import type { RuntimeServerSelection } from '../system/runtimeServerBase';
 import {
   RATE_LIMITED,
+  SERVER_TOO_OLD,
   SignInStoppedError,
   claimRealm,
   fetchCredentialSettings,
@@ -164,7 +166,8 @@ const KeyAnswerSchema = z.object({
 
 /**
  * The credential that opens the key answer of a session made without the password, or `null`
- * for a legacy account. An account that this device knows as split never becomes legacy again.
+ * for a legacy account, which `upgradeSignedInAccount` must upgrade first. An account that
+ * this device knows as split never becomes legacy again.
  */
 export async function unlockCredential(
   body: unknown,
@@ -175,13 +178,15 @@ export async function unlockCredential(
   const parsed = KeyAnswerSchema.safeParse(body);
   if (!parsed.success) throw new CredentialError();
   const { credential: state, e2ee_keys: keys } = parsed.data;
-  if (state?.protocol !== SPLIT_PROTOCOL) {
-    const known = await globalThis.electron?.credential?.recallAccount(
+  if (!state) throw new SignInStoppedError(SERVER_TOO_OLD);
+  if (state.protocol !== SPLIT_PROTOCOL) {
+    await claimRealm(state.realm, selection);
+    const known = await recall(
       names.filter((name): name is string => !!name),
-      selection.apiBase
+      selection
     );
-    requireCurrentServer(selection);
-    if (known?.status === 'ok' && known.split) throw new CredentialError();
+    if (known.problem) throw new SignInStoppedError((await explainMemory(known.problem)).trim());
+    if (known.split) throw new CredentialError();
     return null;
   }
   const text = state.descriptor ?? '';
@@ -205,18 +210,21 @@ const REFUSED_MEMORY: Readonly<Record<MemoryProblem, string>> = {
     ' What this device knew about your accounts was damaged. An account that has not signed in since the last update cannot sign in until you reset it. Try again to see the question.',
 };
 
+/** Offers to reset a damaged file. */
+async function explainMemory(problem: MemoryProblem): Promise<string> {
+  if (problem === 'failed') return REFUSED_MEMORY.failed;
+  const reset = await globalThis.electron?.credential?.resetAccountMemory().catch(() => null);
+  return reset === true
+    ? ' The damaged account list on this device was reset. Try again.'
+    : REFUSED_MEMORY.damaged;
+}
+
 /**
  * What to add to the server's "invalid credentials" when a random proof went out, because a
- * legacy account is refused then even with the right password. Offers to reset a damaged file.
+ * legacy account is refused then even with the right password.
  */
 export async function explainRefusal(attempt: SignInAttempt): Promise<string> {
-  if (attempt.problem === 'damaged') {
-    const reset = await globalThis.electron?.credential?.resetAccountMemory().catch(() => null);
-    return reset === true
-      ? ' The damaged account list on this device was reset. Try again.'
-      : REFUSED_MEMORY.damaged;
-  }
-  if (attempt.problem) return REFUSED_MEMORY[attempt.problem];
+  if (attempt.problem) return explainMemory(attempt.problem);
   return attempt.decoy && !nameText(attempt.name).includes('@') ? REFUSED_USERNAME : '';
 }
 
@@ -465,6 +473,22 @@ async function submitUpgrade(
   throw new SignInStoppedError(RESULT_UNKNOWN);
 }
 
+/** Moves the account that `body` offers. `null`: the server refused because something changed. */
+async function moveAccount(
+  body: unknown,
+  attempt: SignInAttempt
+): Promise<WrappedAccountKey | null> {
+  const offer = checkOffer(body, attempt);
+  const { pkcs8, publicKey } = await openLegacyKey(offer, attempt);
+  const { password, selection, settings } = attempt;
+  const place = { realm: settings.descriptor.realm, generation: 1 };
+  const next = await rewrapAccountKey(pkcs8, publicKey, password, place, () =>
+    requireCurrentServer(selection)
+  ).finally(() => wipe(pkcs8));
+  const submission = await buildSubmission(offer, next, attempt);
+  return (await submitUpgrade(submission, selection)) === 'completed' ? next : null;
+}
+
 /**
  * Upgrades the account that `body` offers, and prepares the sign-in that must follow. That is
  * a second sign-in with the new credential, or a fresh one when the server refused because
@@ -474,17 +498,9 @@ export async function upgradeAccount(
   body: unknown,
   attempt: SignInAttempt
 ): Promise<SignInAttempt> {
-  const offer = checkOffer(body, attempt);
-  const { pkcs8, publicKey } = await openLegacyKey(offer, attempt);
-  const { name, password, selection, settings: before } = attempt;
-  const place = { realm: before.descriptor.realm, generation: 1 };
-  const next = await rewrapAccountKey(pkcs8, publicKey, password, place, () =>
-    requireCurrentServer(selection)
-  ).finally(() => wipe(pkcs8));
-  const submission = await buildSubmission(offer, next, attempt);
-  if ((await submitUpgrade(submission, selection)) === 'sign-in-again') {
-    return prepareSignIn(name, password, selection);
-  }
+  const { name, password, selection } = attempt;
+  const next = await moveAccount(body, attempt);
+  if (!next) return prepareSignIn(name, password, selection);
   const settings = await fetchCredentialSettings(name, selection);
   if (settings.descriptorText !== next.descriptorText) throw new CredentialError();
   return {
@@ -497,4 +513,73 @@ export async function upgradeAccount(
     password,
     upgraded: true,
   };
+}
+
+/** What came of a request for an upgrade. `status` 0: the app stopped, `body.error` says why. */
+export type SignedInUpgrade =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'refused'; readonly status: number; readonly body: unknown };
+
+/** The code of a stop after which only a new sign-in may go on. */
+export const SIGN_IN_AGAIN = 'sign_in_again';
+const OTHER_NAME =
+  'This is not the sign-in name of the account that you are signed in to. If you are sure that it is right, do not continue.';
+/** No second try under another name: the server called an account legacy that is split. */
+const calledLegacy = (): SignedInUpgrade => ({
+  kind: 'refused',
+  status: 0,
+  body: { error: new CredentialError().message, code: SIGN_IN_AGAIN },
+});
+const UPGRADE_CHANGED = 'Your account changed during the update. Try again.';
+
+/**
+ * Upgrades the legacy account of a session that a provider sign-in made (Desktop design,
+ * section 6). The user types `typed`: every name in the session comes from the server, which
+ * could otherwise hide an account that this device knows as split. So the typed name is looked
+ * up before it is compared with the session's. Success ends the session.
+ */
+export async function upgradeSignedInAccount(
+  typed: string,
+  session: { readonly userId: string; readonly name: SignInName },
+  password: string,
+  mfaCode: string | undefined,
+  context: ApiRequestContext
+): Promise<SignedInUpgrade> {
+  try {
+    const known = await recall([typed.trim()], context.serverSelection);
+    if (known.problem) throw new SignInStoppedError((await explainMemory(known.problem)).trim());
+    if (known.split) return calledLegacy();
+    if (typed.trim().toLowerCase() !== nameText(session.name).toLowerCase()) {
+      throw new SignInStoppedError(OTHER_NAME);
+    }
+    // The server checks the proof over the name as it stores it, so not over the typed spelling.
+    const attempt = await prepareSignIn(session.name, password, context.serverSelection);
+    if (attempt.problem) {
+      throw new SignInStoppedError((await explainMemory(attempt.problem)).trim());
+    }
+    if (attempt.decoy) return calledLegacy();
+    const response = await apiFetchInContext(
+      '/api/v1/users/me/credential-upgrade/ticket',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          legacy_proof: attempt.legacyProof,
+          nonce: attempt.settings.nonceText,
+          ...(mfaCode ? { mfa_code: mfaCode } : {}),
+        }),
+      },
+      context
+    );
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) return { kind: 'refused', status: response.status, body };
+    if (checkOffer(body, attempt).account_id !== session.userId) throw new CredentialError();
+    if (!(await moveAccount(body, attempt))) throw new SignInStoppedError(UPGRADE_CHANGED);
+    return { kind: 'ok' };
+  } catch (error) {
+    if (!(error instanceof SignInStoppedError)) throw error;
+    const code = error.message === RESULT_UNKNOWN ? SIGN_IN_AGAIN : undefined;
+    return { kind: 'refused', status: 0, body: { error: error.message, code } };
+  }
 }

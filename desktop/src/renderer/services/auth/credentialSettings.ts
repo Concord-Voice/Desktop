@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import {
   CredentialError,
+  SignInStoppedError,
   decodeExact,
   parseDescriptor,
   type CredentialDescriptor,
@@ -31,13 +32,7 @@ export interface CredentialSettings {
   readonly nonceText: string;
 }
 
-/** A sign-in that had to stop, with a message for the user. */
-export class SignInStoppedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SignInStoppedError';
-  }
-}
+export { SignInStoppedError };
 
 export const SERVER_TOO_OLD =
   'This server needs an update before this version of Concord Voice can sign in. Ask the person who runs the server to update it.';

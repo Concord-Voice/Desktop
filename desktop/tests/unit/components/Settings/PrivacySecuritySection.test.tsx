@@ -3145,7 +3145,30 @@ describe('PrivacySecuritySection', () => {
     expect(patchCall).toBeDefined();
     const body = JSON.parse((patchCall![1] as RequestInit).body as string);
     expect(body.password_login_disabled).toBe(true);
-    expect(body.current_passphrase).toBe('AnotherPW!'); // pragma: allowlist secret
+    expect(body.current_passphrase).toBe(proofOf('AnotherPW!')); // pragma: allowlist secret
+  });
+
+  it('turning trust off confirms with the proof, never with the password', async () => {
+    mockSecurityGetFetch.mockResolvedValueOnce(
+      Response.json({ password_login_disabled: false, trust_sso_security: true })
+    );
+    mockApiFetch.mockResolvedValueOnce(Response.json({ ok: true }));
+    render(<PrivacySecuritySection />);
+    const trust = await screen.findByRole('switch', { name: /Trust SSO provider verification/i });
+    await vi.waitFor(() => expect(trust).toBeChecked());
+    fireEvent.click(trust);
+
+    const passInput = await screen.findByLabelText(/enter your passphrase to confirm/i);
+    fireEvent.change(passInput, { target: { value: 'TrustOffPW!' } }); // pragma: allowlist secret
+    fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
+
+    const patch = () =>
+      mockApiFetch.mock.calls.find((c) => c[0] === '/api/v1/users/me/security')?.[1] as RequestInit;
+    await vi.waitFor(() => expect(patch()).toBeDefined());
+    expect(JSON.parse(patch().body as string)).toEqual({
+      trust_sso_security: false,
+      current_passphrase: proofOf('TrustOffPW!'), // pragma: allowlist secret
+    });
   });
 
   it('hydrates SSO toggles from GET /users/me/security on mount', async () => {

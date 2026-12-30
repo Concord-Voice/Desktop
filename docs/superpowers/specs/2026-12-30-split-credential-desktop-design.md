@@ -94,6 +94,7 @@ settings -> claim realm -> derive split values and legacy proof (or decoy)
 ```
 
 - Both Argon2id runs always happen, also for a known split account, except in the second sign-in of section 6. Otherwise the time to the request shows the server which kind the app thinks it is.
+- **The typed name finds the split mark.** After a passkey the server names an account. The app does not show or fill in that name, and the user types the sign-in name, because a server that chose the name could choose one this device does not know.
 - A nonce works once. Every new attempt starts at the settings request.
 - **An upgrade offer after a decoy is a protocol error.** An honest server cannot accept 32 random bytes as a proof.
 - **Protocol errors never reach the key reset.** Today any failure to open the key offers it, and the reset destroys the old key. A wrong algorithm, salt, realm or descriptor signs out with its own message. Only an AES-GCM failure under a valid split descriptor may offer the reset, and that sends `auth`.
@@ -117,7 +118,15 @@ The raw key bytes are wiped after step 6, also on an error, with the helpers in 
 
 **What this cannot detect.** The server chooses the salt of the old key. A hostile server that holds the legacy hash can name that hash's salt, and so knows the wrapping key and can offer its own private key. The remembered public key stops this. The salt check of step 1 does not: the same server can send another legacy salt in the settings answer. A device that never opened the account's key cannot notice it. The ADR lists this limit.
 
-**Accounts that sign in with a provider.** They have a session before the app sees the password. When the unlock screen finds a legacy key and the account has no split mark, the app gets a ticket from `POST /users/me/credential-upgrade/ticket` with a legacy proof over the account's stored email address (or its username, when it has no address or the server takes none), and MFA under the purpose `account.credential_upgrade`. The offer's `account_id` must equal the user id of the session. A legacy key on a marked account is a protocol error. The rest is the same. The upgrade ends the session, so the app starts the provider sign-in again.
+**Accounts that sign in with a provider.** They have a session before the app sees the password. When the unlock screen finds a legacy key and the account has no split mark:
+
+1. The user types the sign-in name of the account. Every name in the session came from the server, so only a typed name can find the split mark. The app looks the typed name up first. A mark ends the session, with no second try under another name.
+2. Then the typed name must equal the email address of the session, or its username when it has no address, in any case. The refusal does not show the name of the session, because a user could copy it and so avoid the lookup.
+3. The app gets a ticket from `POST /users/me/credential-upgrade/ticket` with a legacy proof for the name **as the session spells it**, because the server checks the proof over the stored bytes. MFA has the purpose `account.credential_upgrade`.
+4. The offer's `account_id` must equal the user id of the session. The rest is the same as above.
+5. The upgrade ends the session, so the app asks for a new provider sign-in, also when it could not learn the result. It sends no second settings request here.
+
+A legacy key on a marked account is a protocol error, and so is a memory that cannot be read. A key answer without `credential` comes from a server from before the split: the app opens nothing and says that the server needs an update. Only a wrong passphrase counts toward the three attempts before account recovery.
 
 When the unlock screen finds a split key, the order is: read the key answer, claim `credential.realm`, parse the descriptor for that realm, compare its salt with `key_derivation_salt`, derive, open. Nothing is derived before the claim.
 

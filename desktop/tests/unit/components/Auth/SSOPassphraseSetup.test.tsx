@@ -5,6 +5,8 @@ import SSOPassphraseSetup from '@/renderer/components/Auth/SSOPassphraseSetup';
 import { useSSOStore } from '@/renderer/stores/auth/ssoStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
+import { newAccountKey } from '@/renderer/services/auth/passwordProof';
+import { CredentialError } from '@/renderer/utils/crypto/splitCredential';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import {
   resetRuntimeServerBase,
@@ -333,6 +335,15 @@ describe('SSOPassphraseSetup', () => {
     fillAndSubmit();
 
     expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(completeRegistration).not.toHaveBeenCalled();
+  });
+
+  it('says why the app refused the server', async () => {
+    vi.mocked(newAccountKey).mockRejectedValueOnce(new CredentialError());
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    expect(await screen.findByText(/details that this app cannot use/)).toBeInTheDocument();
     expect(completeRegistration).not.toHaveBeenCalled();
   });
 

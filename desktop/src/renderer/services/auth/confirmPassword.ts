@@ -8,8 +8,6 @@ import {
   useClientConfigStore,
 } from '../../stores/ui/clientConfigStore';
 import {
-  CredentialError,
-  PasswordEncodingError,
   deriveSplitCredential,
   parseDescriptor,
   type AuthText,
@@ -72,13 +70,7 @@ export async function proofOrStop(
   try {
     return { proof: await currentPasswordProof(password, context) };
   } catch (error) {
-    if (
-      error instanceof SignInStoppedError ||
-      error instanceof CredentialError ||
-      error instanceof PasswordEncodingError
-    ) {
-      return { stopped: error.message };
-    }
+    if (error instanceof SignInStoppedError) return { stopped: error.message };
     throw error;
   }
 }

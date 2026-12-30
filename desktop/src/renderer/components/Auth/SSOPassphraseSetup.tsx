@@ -132,7 +132,7 @@ function applySSORegistrationError(
     // Registration failed after key material was successfully prepared.
     setError('Registration failed. Please try again.');
   } else {
-    // Key generation/export threw before any server call was made.
+    // Key generation/export threw before the registration was sent.
     setError('Could not prepare encryption keys. Please try again.');
   }
   setSubmitting(false);
@@ -463,12 +463,15 @@ const SSOPassphraseSetup: React.FC = () => {
             value={passphrase}
             onChange={(ev) => setPassphrase(ev.target.value)}
             autoComplete="new-password"
+            aria-describedby={passphraseWeakness ? 'sso-passphrase-weakness' : undefined}
             disabled={submitting}
             placeholder="At least 12 characters"
           />
           <PasswordStrength password={passphrase} />
           {passphrase && passphraseWeakness && (
-            <span className="sso-passphrase-setup__field-error">{passphraseWeakness}</span>
+            <span id="sso-passphrase-weakness" className="sso-passphrase-setup__field-error">
+              {passphraseWeakness}
+            </span>
           )}
         </div>
 

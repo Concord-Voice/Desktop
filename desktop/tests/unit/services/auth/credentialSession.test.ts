@@ -10,9 +10,15 @@ import {
   settleRestoredSession,
   signInFields,
   unlockCredential,
+  upgradeSignedInAccount,
   upgradeAccount,
 } from '@/renderer/services/auth/credentialSession';
 import type { E2EESessionKeys } from '@/renderer/services/e2ee/e2eeService';
+import {
+  apiFetchInContext,
+  type ApiRequestContext,
+} from '@/renderer/services/system/requestContext';
+import type * as RequestContext from '@/renderer/services/system/requestContext';
 import {
   captureRuntimeServerSelection,
   resetRuntimeServerBase,
@@ -39,6 +45,11 @@ import {
   USER_ID,
   type LegacyAccount,
 } from '../../../helpers/splitServer';
+
+vi.mock('@/renderer/services/system/requestContext', async (orig) => ({
+  ...(await orig<typeof RequestContext>()),
+  apiFetchInContext: vi.fn(),
+}));
 
 const EMAIL = 'me@example.com';
 const UPGRADE = '/api/v1/auth/credential-upgrade';
@@ -226,8 +237,94 @@ describe('credentialSession', () => {
       const body = splitAnswer({ protocol: 'legacy' }, { key_derivation_alg: 'argon2id' });
       expect(await unlock(body)).toBeNull();
       expect(bridge.recallAccount).toHaveBeenCalledWith([USER_ID, EMAIL], 'https://chat.example');
+      expect(bridge.claimRealm).toHaveBeenCalledWith(REALM, 'https://chat.example');
       bridge.recallAccount.mockResolvedValue(known(true));
       await expect(unlock(body)).rejects.toMatchObject({ name: 'CredentialError' });
+    });
+
+    it.each(['damaged', 'unreadable', 'invalid-args', 'no-realm'])(
+      'opens no legacy key when the memory answers "%s"',
+      async (reason) => {
+        bridge.recallAccount.mockResolvedValue({ status: 'rejected', reason });
+        const body = splitAnswer({ protocol: 'legacy' }, { key_derivation_alg: 'argon2id' });
+        await expect(unlock(body)).rejects.toMatchObject({ name: 'SignInStoppedError' });
+      }
+    );
+
+    it('stops at a server from before the split', async () => {
+      const body = { e2ee_keys: { key_derivation_salt: b64(descriptor.salt) } };
+      await expect(unlock(body)).rejects.toThrow(/server needs an update/);
+      expect(bridge.recallAccount).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('upgrade of a session made with a provider', () => {
+    const TICKET = '/api/v1/users/me/credential-upgrade/ticket';
+    const run = (mfaCode?: string, userId = USER_ID, typed = ' Me@Example.com ') =>
+      upgradeSignedInAccount(typed, { userId, name: { email: EMAIL } }, PASSWORD, mfaCode, {
+        serverSelection: selection(),
+      } as ApiRequestContext);
+    let answer: () => Response;
+    beforeEach(() => {
+      answer = () => json(server.offer());
+      vi.mocked(apiFetchInContext)
+        .mockReset()
+        .mockImplementation(async () => answer());
+    });
+
+    it('proves the old password, then upgrades the account', async () => {
+      expect(await run('123456')).toEqual({ kind: 'ok' });
+      const [path, init] = vi.mocked(apiFetchInContext).mock.calls[0];
+      expect(path).toBe(TICKET);
+      expect(JSON.parse(String(init.body))).toEqual({
+        legacy_proof: expect.any(String),
+        nonce: expect.any(String),
+        mfa_code: '123456',
+      });
+      expect(String(init.body)).not.toContain(PASSWORD);
+      expect(server.sent(UPGRADE)).toHaveLength(1);
+      // The stored spelling, because the server checks the proof over that. And no sign-in
+      // follows here, so nothing after the upgrade can turn it into a failure.
+      expect(server.sent(SETTINGS)).toEqual([JSON.stringify({ email: EMAIL })]);
+    });
+
+    it('hands on what the server refused', async () => {
+      answer = () => json({ mfa_required: true }, 403);
+      expect(await run()).toEqual({ kind: 'refused', status: 403, body: { mfa_required: true } });
+    });
+
+    it.each(['a marked account', 'a memory that cannot be read'])(
+      'sends no proof for %s',
+      async (which) => {
+        bridge.recallAccount.mockResolvedValue(
+          which === 'a marked account' ? known(true) : { status: 'rejected', reason: 'unreadable' }
+        );
+        expect(await run()).toMatchObject({ kind: 'refused', status: 0 });
+        expect(apiFetchInContext).not.toHaveBeenCalled();
+      }
+    );
+
+    it('looks the typed name up before it compares it with the name of the session', async () => {
+      const typed = 'other@example.com';
+      expect(await run(undefined, USER_ID, typed)).toMatchObject({
+        body: { error: expect.not.stringContaining(EMAIL), code: undefined },
+      });
+      bridge.recallAccount.mockResolvedValue(known(true));
+      expect(await run(undefined, USER_ID, typed)).toMatchObject({
+        body: { code: 'sign_in_again' },
+      });
+      expect(server.sent(SETTINGS)).toEqual([]);
+      expect(apiFetchInContext).not.toHaveBeenCalled();
+    });
+
+    it('upgrades no other account than the one of the session', async () => {
+      expect(await run(undefined, 'user-2')).toMatchObject({ kind: 'refused', status: 0 });
+      expect(server.sent(UPGRADE)).toEqual([]);
+    });
+
+    it('asks to try again when the account changed meanwhile', async () => {
+      server.state.upgradeAnswers.push(() => json({ code: 'conflict' }, 409));
+      expect(await run()).toMatchObject({ status: 0, body: { error: expect.any(String) } });
     });
   });
 

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, fireEvent, waitFor, within } from '../../../test-utils';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import SSOEagerUnlock from '@/renderer/components/Auth/SSOEagerUnlock';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
@@ -6,13 +6,20 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import {
+  rememberAccount,
+  unlockCredential,
+  upgradeSignedInAccount,
+} from '@/renderer/services/auth/credentialSession';
+import type * as CredentialSession from '@/renderer/services/auth/credentialSession';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import type * as ApiClient from '@/renderer/services/system/apiClient';
 
 // Mock global fetch (matches Register.test.tsx / SSOPassphraseSetup.test.tsx pattern)
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
-// Hoisted mock for e2eeService.initialize — swapped per test (happy vs fail).
+// Hoisted mock for e2eeService.initializeFromDerivedKeys — swapped per test (happy vs fail).
 const mockE2eeInitialize = vi.fn();
 const mockE2eeClearKeys = vi.fn();
 const { mockSessionKeys, mockInitializationReceipt } = vi.hoisted(() => {
@@ -29,7 +36,7 @@ const { mockSessionKeys, mockInitializationReceipt } = vi.hoisted(() => {
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: (...args: unknown[]) => mockE2eeInitialize(...args),
+    initializeFromDerivedKeys: (...args: unknown[]) => mockE2eeInitialize(...args),
     captureTeardownEpoch: vi.fn().mockReturnValue(0),
     wasTornDownSince: vi.fn().mockReturnValue(false),
     getSessionKeys: vi.fn().mockReturnValue(mockSessionKeys),
@@ -37,6 +44,17 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
     clearKeys: (...args: unknown[]) => mockE2eeClearKeys(...args),
   },
 }));
+
+// The derivations and the ticket have their own tests (credentialSession.test.ts).
+vi.mock('@/renderer/services/auth/credentialSession', async (orig) => ({
+  ...(await orig<typeof CredentialSession>()),
+  unlockCredential: vi.fn(),
+  upgradeSignedInAccount: vi.fn(),
+  rememberAccount: vi.fn(async () => {}),
+}));
+const CREDENTIAL = { descriptor: 'd', auth: 'a' } as unknown as Awaited<
+  ReturnType<typeof unlockCredential>
+>;
 
 // Partial-mock apiClient: keep the real apiFetch/safeJson the component uses for
 // /users/me/keys, but stub revokeAbortedSession so we can assert it fires on a
@@ -57,15 +75,21 @@ function makeKeysResponse() {
     e2ee_keys: {
       wrapped_private_key: 'BASE64WRAPPED', // pragma: allowlist secret
       key_derivation_salt: 'BASE64SALT', // pragma: allowlist secret
-      key_derivation_alg: 'argon2id',
+      key_derivation_alg: 'split-auth-wrap-v1',
     },
   };
 }
 
+const signedIn = () =>
+  useUserStore.setState({ user: { id: 'u1', username: 'me', email: 'me@example.com' } as never });
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(e2eeService.wasTornDownSince).mockReturnValue(false);
+  vi.mocked(unlockCredential).mockReset().mockResolvedValue(CREDENTIAL);
+  vi.mocked(upgradeSignedInAccount).mockReset();
   resetAllStores();
+  signedIn();
   useAuthStore.getState().beginAuthLifecycle('sso-token-A', 'sso-session-A');
   useE2EEStore.getState().setNeedsSSOUnlock(true, 41);
   mockStoreE2EEKeys.mockResolvedValue(true);
@@ -108,15 +132,11 @@ describe('SSOEagerUnlock', () => {
 
     await waitFor(() => expect(onUnlock).toHaveBeenCalledTimes(1));
     expect(mockE2eeInitialize).toHaveBeenCalledTimes(1);
-    // Verify the passphrase + wrapped material AND the teardown epoch flowed
-    // through — the guard and 6th arg (sinceEpoch) are load-bearing lifecycle
-    // fences, so
-    // assert the full call shape (CodeRabbit, PR #2337).
-    const [pw, wrapped, salt, alg, guard, epoch] = mockE2eeInitialize.mock.calls[0];
-    expect(pw).toBe('CorrectPassphrase!12');
+    expect(vi.mocked(unlockCredential).mock.calls[0][1]).toBe('CorrectPassphrase!12');
+    // The guard and the last argument (sinceEpoch) are lifecycle fences.
+    const [credential, wrapped, guard, epoch] = mockE2eeInitialize.mock.calls[0];
+    expect(credential).toBe(CREDENTIAL);
     expect(wrapped).toBe('BASE64WRAPPED'); // pragma: allowlist secret
-    expect(salt).toBe('BASE64SALT'); // pragma: allowlist secret
-    expect(alg).toBe('argon2id');
     expect(guard).toEqual({
       signal: expect.any(AbortSignal),
       isCurrent: expect.any(Function),
@@ -256,6 +276,7 @@ describe('SSOEagerUnlock', () => {
     // Graceful (rememberMe) teardown: disk state preserved (#1768).
     mockClearTokensIfOwner.mockClear();
     resetAllStores();
+    signedIn();
     useAuthStore.getState().setRememberMe(true);
     await runAttempt();
     expect(mockClearTokensIfOwner).not.toHaveBeenCalled();
@@ -445,5 +466,181 @@ describe('SSOEagerUnlock', () => {
     await waitFor(() => expect(onSocialRecovery).toHaveBeenCalledTimes(1));
     expect(mockClearTokensIfOwner).toHaveBeenCalledWith(41);
     expect(mockClearTokens).not.toHaveBeenCalled();
+  });
+
+  describe('split credential (ADR-0051)', () => {
+    const EMAIL = 'me@example.com';
+    const keysAnswer = () =>
+      mockFetch.mockImplementation(async () => Response.json(makeKeysResponse()));
+    const type = (label: RegExp, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const submit = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+    const show = (onUnlock = vi.fn()) => {
+      keysAnswer();
+      render(<SSOEagerUnlock onUnlock={onUnlock} onSocialRecovery={vi.fn()} />);
+      return onUnlock;
+    };
+    /** Up to the ticket request of a legacy account. */
+    const startUpgrade = async (name = EMAIL) => {
+      vi.mocked(unlockCredential).mockResolvedValue(null);
+      const onUnlock = show();
+      type(/passphrase/i, 'CorrectPassphrase!12');
+      submit(/^unlock$/i);
+      await screen.findByLabelText(/email address/i);
+      expect(upgradeSignedInAccount).not.toHaveBeenCalled();
+      type(/email address/i, name);
+      submit(/update account/i);
+      return onUnlock;
+    };
+
+    it('remembers the account after the unlock', async () => {
+      const onUnlock = show();
+      mockE2eeInitialize.mockResolvedValueOnce(mockInitializationReceipt);
+      type(/passphrase/i, 'CorrectPassphrase!12');
+      submit(/^unlock$/i);
+      await waitFor(() => expect(onUnlock).toHaveBeenCalled());
+      expect(rememberAccount).toHaveBeenCalledWith(
+        ['u1', EMAIL, 'me'],
+        mockSessionKeys,
+        expect.anything()
+      );
+    });
+
+    it('does not count a refused server as a wrong passphrase', async () => {
+      vi.mocked(unlockCredential).mockRejectedValue(new Error('This server was refused.'));
+      show();
+      for (let i = 0; i < 4; i++) {
+        type(/passphrase/i, `Passphrase!${i}`);
+        submit(/^unlock$/i);
+        await screen.findByText('This server was refused.');
+        await screen.findByRole('button', { name: /^unlock$/i });
+      }
+      expect(screen.queryByRole('button', { name: /social recovery/i })).not.toBeInTheDocument();
+    });
+
+    it('upgrades a legacy account under the typed name, then asks for a new sign-in', async () => {
+      vi.mocked(upgradeSignedInAccount).mockResolvedValue({ kind: 'ok' });
+      const onUnlock = await startUpgrade(' Me@Example.com ');
+      await screen.findByText(/your account was updated/i);
+      expect(upgradeSignedInAccount).toHaveBeenCalledWith(
+        ' Me@Example.com ',
+        { userId: 'u1', name: { email: EMAIL } },
+        'CorrectPassphrase!12',
+        undefined,
+        expect.anything()
+      );
+      expect(screen.getByRole('button', { name: /sign in again/i })).toBeEnabled();
+      expect(mockE2eeInitialize).not.toHaveBeenCalled();
+      expect(onUnlock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [undefined, true],
+      ['sign_in_again', false],
+    ])('after a stop with the code %s, another try is allowed: %s', async (code, again) => {
+      vi.mocked(upgradeSignedInAccount).mockResolvedValue({
+        kind: 'refused',
+        status: 0,
+        body: { error: 'Stopped here.', code },
+      });
+      await startUpgrade();
+      await screen.findByText('Stopped here.');
+      expect(screen.queryByRole('button', { name: /update account/i }) !== null).toBe(again);
+      expect(screen.queryByRole('button', { name: /sign in again/i }) !== null).toBe(!again);
+      expect(screen.queryByText(new RegExp(EMAIL))).not.toBeInTheDocument();
+    });
+
+    it('loads the profile again when the first request for it failed', async () => {
+      const onUnlock = show();
+      const { user, fetchUser: original } = useUserStore.getState();
+      const fetchUser = vi.fn(async () => {});
+      act(() => useUserStore.setState({ user: null, fetchUser }));
+      type(/passphrase/i, 'CorrectPassphrase!12');
+      submit(/^unlock$/i);
+      await screen.findByText(/could not load your account/i);
+      expect(unlockCredential).not.toHaveBeenCalled();
+
+      fetchUser.mockImplementation(async () => useUserStore.setState({ user }));
+      mockE2eeInitialize.mockResolvedValueOnce(mockInitializationReceipt);
+      submit(/^unlock$/i);
+      await waitFor(() => expect(onUnlock).toHaveBeenCalled());
+      useUserStore.setState({ fetchUser: original });
+    });
+
+    it('proves the username on a server without email addresses', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { auth: { emailPolicy: 'disabled' } },
+        serviceDescriptor: { service: { instanceType: 'self-hosted' }, capabilities: {} },
+      } as never);
+      vi.mocked(upgradeSignedInAccount).mockResolvedValue({ kind: 'ok' });
+      vi.mocked(unlockCredential).mockResolvedValue(null);
+      show();
+      type(/passphrase/i, 'CorrectPassphrase!12');
+      submit(/^unlock$/i);
+      await screen.findByLabelText(/username/i);
+      type(/username/i, 'me');
+      submit(/update account/i);
+      await screen.findByText(/your account was updated/i);
+      expect(vi.mocked(upgradeSignedInAccount).mock.calls[0][1].name).toEqual({ identifier: 'me' });
+    });
+
+    it('ends the session when the second factor was right but the result is unknown', async () => {
+      vi.mocked(upgradeSignedInAccount)
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          body: { error: 'MFA verification required', mfa_required: true, methods: ['totp'] },
+        })
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 0,
+          body: { error: 'Result unknown.', code: 'sign_in_again' },
+        });
+      await startUpgrade();
+      const dialog = await screen.findByRole('dialog');
+      const code = await within(dialog).findByLabelText(/code/i);
+      fireEvent.change(code, { target: { value: '123456' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: /update account/i }));
+      expect(await screen.findByRole('button', { name: /sign in again/i })).toBeEnabled();
+      expect(screen.getByText('Result unknown.')).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('asks for the second factor and sends it with a new request', async () => {
+      vi.mocked(upgradeSignedInAccount)
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          body: { error: 'MFA verification required', mfa_required: true, methods: ['totp'] },
+        })
+        .mockResolvedValueOnce({ kind: 'ok' });
+      await startUpgrade();
+      const dialog = await screen.findByRole('dialog');
+      const code = await within(dialog).findByLabelText(/code/i);
+      fireEvent.change(code, { target: { value: '123456' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: /update account/i }));
+      await screen.findByText(/your account was updated/i);
+      expect(vi.mocked(upgradeSignedInAccount).mock.calls[1][3]).toBe('123456');
+    });
+
+    it('counts only a wrong proof as a wrong passphrase', async () => {
+      vi.mocked(upgradeSignedInAccount)
+        .mockResolvedValueOnce({ kind: 'refused', status: 0, body: { error: 'Stopped here.' } })
+        .mockResolvedValueOnce({ kind: 'refused', status: 429, body: null })
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          body: { error: 'wrong', code: 'invalid_current_password' },
+        });
+      await startUpgrade();
+      await screen.findByText('Stopped here.');
+      submit(/update account/i);
+      await screen.findByText(/too many attempts/i);
+      submit(/update account/i);
+      await screen.findByText(/couldn't reach the server/i);
+      submit(/update account/i);
+      await screen.findByText(/incorrect passphrase/i);
+    });
   });
 });
