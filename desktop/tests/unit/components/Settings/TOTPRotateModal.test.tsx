@@ -1,297 +1,473 @@
-import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
+import { vi } from 'vitest';
+import { resetAllStores } from '../../../helpers/store-helpers';
+import { deferred } from '../../../helpers/deferred';
+import { bodiesTo, installStepUpApi, jsonResponse, readOffers } from '../../../helpers/stepUpApi';
+import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import TOTPRotateModal from '@/renderer/components/Settings/TOTPRotateModal';
 
-const apiFetchInContextMock = vi.fn();
-
-vi.mock('../../../../src/renderer/services/system/requestContext', () => ({
-  apiFetchInContext: (...args: unknown[]) => apiFetchInContextMock(...args),
-  apiRequestContextIsCurrent: () => true,
-  captureApiRequestContext: () => ({
-    userId: 'u1',
-    authGeneration: 1,
-    serverSelection: { apiBase: 'https://api.example' },
-  }),
-  isAbortError: () => false,
+const mockApiFetch = vi.fn();
+vi.mock('@/renderer/services/system/apiClient', () => ({
+  apiFetch: (...args: unknown[]) => mockApiFetch(...args),
+  refreshAccessToken: vi.fn(async () => true),
 }));
+vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn() } }));
 
-vi.mock('../../../../src/renderer/components/Settings/QRCodeCanvas', () => ({
-  default: ({ ariaLabel }: { ariaLabel?: string }) => (
-    <div data-testid="qr-canvas" aria-label={ariaLabel} />
-  ),
-}));
+const BEGIN = '/api/v1/mfa/totp/rotate/begin';
+const SEND = '/api/v1/mfa/totp/rotate/send-code';
+const FINISH = '/api/v1/mfa/totp/rotate/finish';
+const KEY_BEGIN = '/api/v1/mfa/webauthn/verify-inline/begin';
+const KEY_FINISH = '/api/v1/mfa/webauthn/verify-inline/finish';
+const STARTED = {
+  rotation_id: 'rot-1',
+  secret: 'AAAABBBBCCCCDDDD', // pragma: allowlist secret
+  otpauth_url: 'otpauth://totp/Concord:alice',
+  authenticator_name: 'Old app',
+  expires_in: 600,
+};
+const CHANGED = 'Your session changed. Close this window and try again.';
+const NO_ANSWER = "Couldn't reach the server. Check your connection and try again.";
+const UNCERTAIN = /^We couldn't confirm the switch\. Keep both entries/;
+const UNCERTAIN_ENDED = /^This setup can’t be continued, and the switch may already be done\./;
 
-const useStepUpFactorMock = vi.fn();
-vi.mock('../../../../src/renderer/hooks/auth/useStepUpFactor', () => ({
-  useStepUpFactor: (...args: unknown[]) => useStepUpFactorMock(...args),
-}));
+type Reply = () => Response | Promise<Response>;
+let routes: Record<string, Reply>;
+const onStatusStale = vi.fn();
+const onComplete = vi.fn();
+const onClose = vi.fn();
 
-vi.mock('../../../../src/renderer/components/Auth/StepUpCredentials', () => ({
-  default: ({
-    password,
-    onPasswordChange,
-  }: {
-    password: string;
-    onPasswordChange: (v: string) => void;
-  }) => (
-    <input
-      aria-label="Account password"
-      type="password"
-      value={password}
-      onChange={(e) => onPasswordChange(e.target.value)}
-    />
-  ),
-}));
-
-import { ModalProvider } from '../../../../src/renderer/components/ui/ModalContext';
-import TOTPRotateModal from '../../../../src/renderer/components/Settings/TOTPRotateModal';
-
-function renderWithModal(ui: React.ReactElement) {
-  return render(<ModalProvider>{ui}</ModalProvider>);
-}
-
-function fillTotpDigits(code: string) {
-  code.split('').forEach((digit, idx) => {
-    fireEvent.change(screen.getByLabelText(`Digit ${idx + 1}`), { target: { value: digit } });
-  });
-}
-
-function beginBody(call: number): unknown {
-  const [path, init] = apiFetchInContextMock.mock.calls[call] as [string, RequestInit];
-  expect(path).toBe('/api/v1/mfa/totp/rotate/begin');
-  return JSON.parse(init.body as string);
-}
-
-function pendingResponse() {
-  return new Response(
-    JSON.stringify({
-      rotation_id: 'rot-1',
-      secret: 'AAAABBBB', // pragma: allowlist secret
-      otpauth_url: 'otpauth://totp/Concord:alice',
-    }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } }
-  );
-}
-
-function renderSole(props: { backupCodesRemaining?: number; emailEnabled?: boolean } = {}) {
-  return renderWithModal(
+const open = (over: Partial<React.ComponentProps<typeof TOTPRotateModal>> = {}) =>
+  render(
     <TOTPRotateModal
-      currentName="Old App"
+      currentName="Old app"
       hasWebauthn={false}
       emailEnabled={false}
       phoneEnabled={false}
-      onComplete={vi.fn()}
-      onClose={vi.fn()}
-      {...props}
+      emailPhoneHardened={false}
+      backupCodesRemaining={0}
+      onStatusStale={onStatusStale}
+      onComplete={onComplete}
+      onClose={onClose}
+      {...over}
     />
   );
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const choose = (name: string) => fireEvent.click(screen.getByRole('radio', { name }));
+const typeCode = (code = '123456') =>
+  [...code].forEach((digit, i) =>
+    fireEvent.change(screen.getByLabelText(`Digit ${i + 1}`), { target: { value: digit } })
+  );
+const typePassword = () =>
+  fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'fixture-pw' } });
+
+function beginWithApp() {
+  typePassword();
+  typeCode();
+  click('Verify & Continue');
 }
 
-async function beginWithBackupCode() {
-  apiFetchInContextMock.mockResolvedValueOnce(pendingResponse());
-  renderSole({ backupCodesRemaining: 3 });
-  fireEvent.click(screen.getByRole('radio', { name: 'Backup code' }));
-  fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-  fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
-    target: { value: 'abcd-2345' },
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Verify & Continue' }));
-  await screen.findByTestId('totp-rotate-secret');
+/** Opens the window and reaches the new key. */
+async function openEnroll() {
+  open();
+  beginWithApp();
+  await screen.findByTestId('totp-setup-key');
+}
+
+function confirm(code = '654321') {
+  typeCode(code);
+  click('Confirm & Switch');
 }
 
 describe('TOTPRotateModal', () => {
   beforeEach(() => {
-    apiFetchInContextMock.mockReset();
-    useStepUpFactorMock.mockReturnValue({
-      status: { kind: 'ready' },
-      methods: ['webauthn'],
-      method: 'webauthn',
-      passwordLegShown: true,
-      code: '',
-      attempt: 0,
-      phase: 'idle',
-      notice: null,
-      reread: null,
-      setCode: vi.fn(),
-      switchTo: vi.fn(),
-      retryRead: vi.fn(),
-      firstMissing: () => null,
-      announceMissing: vi.fn(),
-      run: async (submit: (mfa: string | undefined, ctx: unknown) => Promise<unknown>) =>
-        submit('webauthn-token', {
-          userId: 'u1',
-          authGeneration: 1,
-          serverSelection: { apiBase: 'https://api.example' },
-        }),
-      confirmCurrent: () => true,
+    resetAllStores();
+    vi.clearAllMocks();
+    useAuthStore.getState().setAccessToken('mock-token');
+    routes = {
+      [BEGIN]: () => jsonResponse(200, STARTED),
+      [FINISH]: () => jsonResponse(200, { message: 'ok' }),
+    };
+    installStepUpApi(mockApiFetch, {
+      read: () => readOffers(['webauthn']),
+      route: (path) => {
+        const reply = routes[path];
+        if (!reply) throw new Error(`Unexpected request to ${path}`);
+        return reply();
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('without a passkey or security key', () => {
+    it('replaces the app with the password and the current code', async () => {
+      await openEnroll();
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+      ]);
+      expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus();
+
+      fireEvent.change(screen.getByLabelText('Authenticator name'), {
+        target: { value: ' New app ' },
+      });
+      confirm();
+      await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+      expect(bodiesTo(mockApiFetch, FINISH)).toEqual([
+        { rotation_id: 'rot-1', code: '654321', authenticator_name: 'New app' },
+      ]);
+    });
+
+    it('asks for what is missing before it sends anything', () => {
+      open();
+      click('Verify & Continue');
+      expect(screen.getByText('Enter your account password.')).toBeInTheDocument();
+      typePassword();
+      click('Verify & Continue');
+      expect(screen.getByText('Enter the 6-digit verification code.')).toBeInTheDocument();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+    });
+
+    it('offers only the methods the account can use', () => {
+      const { unmount } = open({
+        emailEnabled: true,
+        phoneEnabled: true,
+        backupCodesRemaining: 3,
+      });
+      const names = () => screen.queryAllByRole('radio').map((r) => r.parentElement?.textContent);
+      expect(names()).toEqual([
+        'Current authenticator app',
+        'Email code',
+        'Phone code',
+        'Backup code',
+      ]);
+      unmount();
+
+      const hardened = open({
+        emailEnabled: true,
+        phoneEnabled: true,
+        emailPhoneHardened: true,
+        backupCodesRemaining: undefined,
+      });
+      expect(names()).toEqual(['Current authenticator app', 'Backup code']);
+      hardened.unmount();
+
+      open();
+      expect(names()).toEqual([]);
+    });
+
+    it('accepts the password and a backup code for a lost app', async () => {
+      open({ backupCodesRemaining: 3 });
+      choose('Backup code');
+      typePassword();
+      const field = screen.getByRole('textbox', { name: 'Backup code' });
+      fireEvent.change(field, { target: { value: 'abcd' } });
+      click('Verify & Continue');
+      expect(screen.getByText('Enter one of your 8-character backup codes.')).toBeInTheDocument();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+
+      fireEvent.change(field, { target: { value: 'abcd-1234' } });
+      click('Verify & Continue');
+      expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: 'fixture-pw', method: 'backup_code', code: 'ABCD1234' }, // pragma: allowlist secret
+      ]);
+    });
+
+    it('sends an email code and pairs it with that send', async () => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      typePassword();
+      click('Verify & Continue');
+      expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
+
+      click('Send verification code');
+      expect(
+        await screen.findByText('A verification code was sent to your email address.')
+      ).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'email' }]);
+      typeCode();
+      click('Verify & Continue');
+      expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: 'fixture-pw', method: 'email', code: '123456', challenge_id: 'ch-1' }, // pragma: allowlist secret
+      ]);
+    });
+
+    it('drops the sent code when another method is chosen', async () => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      click('Send verification code');
+      await screen.findByText('A verification code was sent to your email address.');
+      choose('Current authenticator app');
+      beginWithApp();
+      await screen.findByTestId('totp-setup-key');
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+      ]);
+    });
+
+    function servePhoneRoutes(phoneRoutes: ('text' | 'whatsapp')[]) {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-2' });
+      useClientConfigStore.setState({
+        serverCapabilities: {
+          auth: { phoneMfa: { enabled: true, routes: phoneRoutes } },
+        } as unknown as ReturnType<typeof useClientConfigStore.getState>['serverCapabilities'],
+      });
+    }
+
+    it('names the only delivery method a server offers', async () => {
+      servePhoneRoutes(['whatsapp']);
+      open({ phoneEnabled: true });
+      choose('Phone code');
+      expect(screen.queryByText('How should we send your code?')).not.toBeInTheDocument();
+      click('Send verification code');
+      expect(
+        await screen.findByText('A verification code was sent to your phone.')
+      ).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+    });
+
+    it('sends the phone code by the chosen delivery method', async () => {
+      servePhoneRoutes(['text', 'whatsapp']);
+      open({ phoneEnabled: true });
+      choose('Phone code');
+      choose('WhatsApp');
+      click('Send verification code');
+      await screen.findByText('A verification code was sent to your phone.');
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+    });
+
+    it('shows why a code was not sent', async () => {
+      routes[SEND] = () => jsonResponse(429, { error: 'Wait before you ask again.' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      click('Send verification code');
+      expect(await screen.findByText('Wait before you ask again.')).toBeInTheDocument();
+    });
+
+    it.each([
+      [403, 'Wrong code.', ''],
+      [429, 'Too many attempts.', '1'],
+    ])('shows a %i refusal and stays on the form', async (status, error, digit) => {
+      routes[BEGIN] = () => jsonResponse(status, { error, methods: ['totp'] });
+      open();
+      beginWithApp();
+      expect(await screen.findByText(error)).toBeInTheDocument();
+      expect(screen.getByLabelText('Digit 1')).toHaveValue(digit);
+      expect(screen.getByLabelText('Account password')).toHaveValue('fixture-pw');
+      expect(onStatusStale).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Reply, string]>([
+      ['no answer arrives', () => Promise.reject(new TypeError('Failed to fetch')), NO_ANSWER],
+      [
+        'the answer has no key',
+        () => jsonResponse(200, { rotation_id: 'rot-1' }),
+        'The server sent an incomplete setup key. Try again.',
+      ],
+    ])('says so when %s', async (_why, reply, message) => {
+      routes[BEGIN] = reply;
+      open();
+      beginWithApp();
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+    });
+
+    it('shows no key to another account that signed in meanwhile', async () => {
+      const answer = deferred<Response>();
+      routes[BEGIN] = () => answer.promise;
+      open();
+      beginWithApp();
+      await waitFor(() => expect(bodiesTo(mockApiFetch, BEGIN)).toHaveLength(1));
+      useAuthStore.getState().setAccessToken('other-account-token');
+      await act(async () => answer.resolve(jsonResponse(200, STARTED)));
+      expect(screen.getByText(CHANGED)).toBeInTheDocument();
+      expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+    });
+
+    it('asks for the key when the server says the account has one', async () => {
+      routes[BEGIN] = () => jsonResponse(403, { error: 'Key needed.', methods: ['webauthn'] });
+      open();
+      beginWithApp();
+      expect(
+        await screen.findByText(
+          'Your account has a passkey or security key. Use it to replace this authenticator app.'
+        )
+      ).toBeInTheDocument();
+      expect(screen.queryByLabelText('Digit 1')).not.toBeInTheDocument();
+      expect(onStatusStale).toHaveBeenCalledOnce();
     });
   });
 
-  it('restricts useStepUpFactor to webauthn when hasWebauthn is true', () => {
-    renderWithModal(
-      <TOTPRotateModal
-        currentName="Old App"
-        hasWebauthn={true}
-        emailEnabled={true}
-        phoneEnabled={true}
-        onComplete={vi.fn()}
-        onClose={vi.fn()}
-      />
-    );
-
-    expect(useStepUpFactorMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        purpose: 'mfa_settings.totp_rotate',
-        allowedMethods: ['webauthn'],
-        allowBackup: false,
-      })
-    );
-  });
-
-  it('supports sole-TOTP email recovery send-code and atomic finish with renamed label', async () => {
-    apiFetchInContextMock
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ challenge_id: 'ch-1', method: 'email' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-      .mockResolvedValueOnce(pendingResponse())
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ rotated: true }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
-
-    const onComplete = vi.fn();
-    renderWithModal(
-      <TOTPRotateModal
-        currentName="Old App"
-        hasWebauthn={false}
-        emailEnabled={true}
-        phoneEnabled={false}
-        onComplete={onComplete}
-        onClose={vi.fn()}
-      />
-    );
-
-    fireEvent.click(screen.getByLabelText('Email recovery code'));
-    fireEvent.click(screen.getByRole('button', { name: 'Send verification code' }));
-    await waitFor(() => {
-      expect(screen.getByText(/sent to your email/i)).toBeInTheDocument();
+  describe('confirming the new app', () => {
+    it('asks for the new code before it sends anything', async () => {
+      await openEnroll();
+      click('Confirm & Switch');
+      expect(
+        screen.getByText('Enter the 6-digit code from your new authenticator app.')
+      ).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, FINISH)).toEqual([]);
     });
 
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fillTotpDigits('654321');
-    fireEvent.click(screen.getByRole('button', { name: 'Verify & Continue' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('totp-rotate-secret')).toBeInTheDocument();
+    it('keeps the new key after a wrong code', async () => {
+      routes[FINISH] = () => jsonResponse(403, { error: 'Wrong code.' });
+      await openEnroll();
+      confirm();
+      expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
+      expect(screen.getByLabelText('Digit 1')).toHaveValue('');
+      expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
+      expect(onStatusStale).not.toHaveBeenCalled();
+      expect(onComplete).not.toHaveBeenCalled();
     });
 
-    // The server refuses an email or phone code without the send's challenge.
-    expect(beginBody(1)).toEqual({
-      password: 'pw123', // pragma: allowlist secret
-      method: 'email',
-      code: '654321',
-      challenge_id: 'ch-1',
+    it.each([400, 409])('starts again when the server ended the setup (%i)', async (status) => {
+      routes[FINISH] = () => jsonResponse(status, { error: 'Start rotation again.' });
+      await openEnroll();
+      confirm();
+      expect(await screen.findByText('Start rotation again.')).toBeInTheDocument();
+      expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveFocus();
+      expect(onStatusStale).toHaveBeenCalledOnce();
+      expect(onComplete).not.toHaveBeenCalled();
     });
 
-    fireEvent.change(screen.getByLabelText('Authenticator name'), {
-      target: { value: '1Password' },
+    it.each<[string, Reply]>([
+      ['the answer is lost', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ['the server fails', () => jsonResponse(500, { error: 'Not switched.' })],
+    ])('says both entries may be needed when %s', async (_why, reply) => {
+      routes[FINISH] = reply;
+      await openEnroll();
+      confirm();
+      expect(await screen.findByText(UNCERTAIN)).toBeInTheDocument();
+      expect(screen.queryByText('Not switched.')).not.toBeInTheDocument();
+      expect(onStatusStale).toHaveBeenCalledOnce();
+
+      // The retry finds the setup gone: the first try may have switched it.
+      routes[FINISH] = () => jsonResponse(400, { error: 'Start rotation again.' });
+      confirm();
+      expect(await screen.findByText(UNCERTAIN_ENDED)).toBeInTheDocument();
+      expect(screen.queryByText('Start rotation again.')).not.toBeInTheDocument();
     });
-    fillTotpDigits('111222');
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Switch' }));
 
-    await waitFor(() => {
-      expect(onComplete).toHaveBeenCalledTimes(1);
-    });
-    expect(apiFetchInContextMock).toHaveBeenLastCalledWith(
-      '/api/v1/mfa/totp/rotate/finish',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({
-          rotation_id: 'rot-1',
-          code: '111222',
-          authenticator_name: '1Password',
-        }),
-      }),
-      expect.anything()
-    );
-  });
+    /** Reaches the new key under fake timers. */
+    async function enrollWithTimers() {
+      vi.useFakeTimers();
+      open();
+      beginWithApp();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
+    }
 
-  it('replaces a lost authenticator with a backup code', async () => {
-    await beginWithBackupCode();
-    expect(beginBody(0)).toEqual({
-      password: 'pw123', // pragma: allowlist secret
-      method: 'backup_code',
-      code: 'ABCD2345',
-    });
-  });
-
-  it('refuses a short backup code before it sends anything', () => {
-    renderSole({ backupCodesRemaining: 3 });
-    fireEvent.click(screen.getByRole('radio', { name: 'Backup code' }));
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
-      target: { value: 'ABC' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Verify & Continue' }));
-    expect(screen.getByText('Enter one of your 8-character backup codes.')).toBeInTheDocument();
-    expect(apiFetchInContextMock).not.toHaveBeenCalled();
-  });
-
-  it('asks for a send before it accepts an email code', () => {
-    renderSole({ emailEnabled: true });
-    fireEvent.click(screen.getByLabelText('Email recovery code'));
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fillTotpDigits('654321');
-    fireEvent.click(screen.getByRole('button', { name: 'Verify & Continue' }));
-    expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
-    expect(apiFetchInContextMock).not.toHaveBeenCalled();
-  });
-
-  it('does not offer a backup code when none is left', () => {
-    renderSole({ backupCodesRemaining: 0 });
-    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
-  });
-
-  it('covers the key when the window loses focus and keeps the rotation', async () => {
-    await beginWithBackupCode();
-    fireEvent.blur(window);
-    expect(screen.queryByTestId('totp-rotate-secret')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('qr-canvas')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Show setup key' }));
-    expect(screen.getByTestId('totp-rotate-secret')).toBeInTheDocument();
-
-    fireEvent.blur(window);
-    apiFetchInContextMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
-    fillTotpDigits('111222');
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & Switch' }));
-    await waitFor(() => {
-      expect(apiFetchInContextMock).toHaveBeenLastCalledWith(
-        '/api/v1/mfa/totp/rotate/finish',
-        expect.objectContaining({ body: expect.stringContaining('"rotation_id":"rot-1"') }),
-        expect.anything()
-      );
-    });
-  });
-
-  it('covers the key after a minute and drops the rotation after ten', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      await beginWithBackupCode();
-      await act(async () => {}); // the timers start in an effect
-      act(() => vi.advanceTimersByTime(60_000));
-      expect(screen.getByRole('button', { name: 'Show setup key' })).toBeInTheDocument();
-      act(() => vi.advanceTimersByTime(540_000));
+    it('removes the new key after ten minutes', async () => {
+      await enrollWithTimers();
+      act(() => vi.advanceTimersByTime(599_000));
+      expect(screen.getByLabelText('Authenticator name')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1000));
       expect(
         screen.getByText('This setup key expired. Start again to continue.')
       ).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
+      expect(screen.queryByLabelText('Authenticator name')).not.toBeInTheDocument();
+    });
+
+    it('does not call an unanswered switch expired', async () => {
+      routes[FINISH] = () => jsonResponse(503);
+      await enrollWithTimers();
+      confirm();
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText(UNCERTAIN)).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(600_000));
+      expect(screen.getByText(UNCERTAIN_ENDED)).toBeInTheDocument();
+    });
+
+    it('removes the new key when the account changes', async () => {
+      await enrollWithTimers();
+      act(() => {
+        useAuthStore.getState().setAccessToken('other-account-token');
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText(CHANGED)).toBeInTheDocument();
+      expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('with a passkey or security key', () => {
+    beforeEach(() => {
+      routes[KEY_BEGIN] = () =>
+        jsonResponse(200, {
+          publicKey: { challenge: 'AQID', rpId: 'localhost', allowCredentials: [] },
+        });
+      routes[KEY_FINISH] = () => jsonResponse(200, { mfa_token: 'inline-token' });
+      const bytes = new Uint8Array([1, 2, 3]).buffer;
+      Object.defineProperty(navigator, 'credentials', {
+        value: {
+          get: vi.fn(async () => ({
+            id: 'credential-id',
+            rawId: bytes,
+            type: 'public-key',
+            response: {
+              authenticatorData: bytes,
+              clientDataJSON: bytes,
+              signature: bytes,
+              userHandle: null,
+            },
+          })),
+        },
+        writable: true,
+        configurable: true,
+      });
+    });
+
+    async function verifyWithKey() {
+      const primary = screen.getByRole('button', { name: 'Verify & Continue' });
+      fireEvent.change(await screen.findByLabelText('Password'), {
+        target: { value: 'fixture-pw' },
+      });
+      await waitFor(() => expect(primary).toHaveAttribute('aria-disabled', 'false'));
+      fireEvent.click(primary);
     }
+
+    it('needs the password and that key, and offers nothing weaker', async () => {
+      open({ hasWebauthn: true, emailEnabled: true, backupCodesRemaining: 3 });
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+      await verifyWithKey();
+      expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, KEY_BEGIN)).toEqual([{ purpose: 'mfa_settings.totp_rotate' }]);
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { method: 'webauthn', password: 'fixture-pw', mfa_code: 'inline-token' }, // pragma: allowlist secret
+      ]);
+    });
+
+    it('says so when the answer has no key', async () => {
+      routes[BEGIN] = () => jsonResponse(200, {});
+      open({ hasWebauthn: true });
+      await verifyWithKey();
+      expect(
+        await screen.findByText('The server sent an incomplete setup key. Try again.')
+      ).toBeInTheDocument();
+    });
+
+    it('offers the other methods when the key is gone', async () => {
+      installStepUpApi(mockApiFetch, {
+        read: () => readOffers(['totp']),
+        route: () => jsonResponse(500),
+      });
+      open({ hasWebauthn: true });
+      expect(await screen.findByText(/^Your passkey or security key can’t be used/)).toBeVisible();
+      expect(screen.getByLabelText('Digit 1')).toBeInTheDocument();
+      expect(onStatusStale).toHaveBeenCalledOnce();
+    });
+
+    it('offers the other methods when the server refuses the key', async () => {
+      routes[BEGIN] = () =>
+        jsonResponse(403, { error: 'Refused.', mfa_required: true, methods: ['totp'] });
+      open({ hasWebauthn: true });
+      await verifyWithKey();
+      expect(await screen.findByText(/^Your passkey or security key can’t be used/)).toBeVisible();
+      expect(onStatusStale).toHaveBeenCalledOnce();
+    });
   });
 });

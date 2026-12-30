@@ -1,17 +1,32 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Modal from '../ui/Modal';
 import TOTPInput from '../Auth/TOTPInput';
-import StepUpCredentials from '../Auth/StepUpCredentials';
+import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
+import { PhoneRoutePicker } from '../Auth/PhoneDelivery';
 import ErrorBanner from './ErrorBanner';
-import QRCodeCanvas from './QRCodeCanvas';
+import TOTPSetupKey from './TOTPSetupKey';
 import {
-  apiFetchInContext,
+  NETWORK_ERROR_TEXT,
+  readSetupKey,
+  serverText,
+  SESSION_CHANGED_TEXT,
+  totpRequest,
+} from './totpRequest';
+import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
-  isAbortError,
+  type ApiRequestContext,
 } from '../../services/system/requestContext';
-import { useStepUpFactor, type StepUpSubmitOutcome } from '../../hooks/auth/useStepUpFactor';
-import { mapMfaStepUpResponse, toStepUpSubmitOutcome } from './mfaStepUp';
+import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
+import { usePhoneMfa, type PhoneRoute } from '../../stores/ui/clientConfigStore';
+import {
+  isStepUpLocked,
+  stepUpBanner,
+  stepUpPasswordError,
+  submitMfaStepUp,
+  toStepUpSubmitOutcome,
+  type MfaStepUpResult,
+} from './mfaStepUp';
 
 type SoleRotateMethod = 'totp' | 'email' | 'phone' | 'backup_code';
 
@@ -20,633 +35,653 @@ interface TOTPRotateModalProps {
   hasWebauthn: boolean;
   emailEnabled: boolean;
   phoneEnabled: boolean;
+  /** Hardened Mode: an emailed or phoned code alone is not enough. */
+  emailPhoneHardened: boolean;
   /** `undefined` when the server did not report a count. */
   backupCodesRemaining?: number;
+  /** The server knows something about the factors that this window does not. */
+  onStatusStale: () => void;
   onComplete: () => void;
   onClose: () => void;
 }
 
-/** How long the new key stays on screen before it is covered. */
-const KEY_VISIBLE_MS = 60_000;
 /** The server drops a pending rotation after 10 minutes. */
 const ROTATION_LIFETIME_MS = 10 * 60_000;
 const BACKUP_CODE_LENGTH = 8;
 const DEFAULT_NAME = 'Authenticator App';
+const BEGIN_PATH = '/api/v1/mfa/totp/rotate/begin';
+const INCOMPLETE_TEXT = 'The server sent an incomplete setup key. Try again.';
+const KEY_NEEDED_TEXT =
+  'Your account has a passkey or security key. Use it to replace this authenticator app.';
+const KEY_NOT_USABLE_TEXT =
+  'Your passkey or security key can’t be used for this. Choose another way to confirm.';
+const UNCERTAIN_TEXT =
+  "We couldn't confirm the switch. Keep both entries in your authenticator app, then try again with a new code.";
+const UNCERTAIN_ENDED_TEXT =
+  'This setup can’t be continued, and the switch may already be done. Keep both entries in your authenticator app until you know which one works.';
+
+const SOLE_METHOD_LABELS: Record<SoleRotateMethod, string> = {
+  totp: 'Current authenticator app',
+  email: 'Email code',
+  phone: 'Phone code',
+  backup_code: 'Backup code',
+};
 
 interface PendingRotation {
   rotationId: string;
   secret: string;
-  qrCodeUrl: string;
+  otpauthUrl: string;
+  name: string;
 }
 
-const SOLE_METHOD_LABELS: Record<SoleRotateMethod, string> = {
-  totp: 'Current Authenticator App',
-  email: 'Email recovery code',
-  phone: 'Phone recovery code',
-  backup_code: 'Backup code',
-};
-
-function maskSecret(secret: string): string {
-  if (secret.length <= 4) return '••••';
-  return `${'•'.repeat(Math.min(secret.length - 4, 16))}${secret.slice(-4)}`;
+function readRotation(data: unknown, fallbackName: string): PendingRotation | null {
+  if (data === null || typeof data !== 'object') return null;
+  const fields = data as Record<string, unknown>;
+  const key = readSetupKey(fields);
+  if (!key || typeof fields.rotation_id !== 'string') return null;
+  const name = typeof fields.authenticator_name === 'string' ? fields.authenticator_name : '';
+  return { ...key, rotationId: fields.rotation_id, name: name.trim() || fallbackName };
 }
 
-export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
+interface VerifyFormProps {
+  context: ApiRequestContext;
+  currentName: string;
+  introId: string;
+  passwordRef: React.RefObject<HTMLInputElement | null>;
+  /** Why the window is showing this form again, or ''. */
+  notice: string;
+  onBusy: (busy: boolean) => void;
+  onStarted: (pending: PendingRotation) => void;
+  /** The account needs the other form. */
+  onSwitch: (keyRequired: boolean) => void;
+  onClose: () => void;
+}
+
+/** Password plus a passkey or security key: the only way in for an account that has one. */
+const KeyVerifyForm: React.FC<VerifyFormProps> = ({
+  context,
   currentName,
-  hasWebauthn,
-  emailEnabled,
-  phoneEnabled,
-  backupCodesRemaining,
-  onComplete,
+  introId,
+  passwordRef,
+  notice,
+  onBusy,
+  onStarted,
+  onSwitch,
   onClose,
 }) => {
-  const captureRef = useRef(captureApiRequestContext());
   const primaryRef = useRef<HTMLButtonElement>(null);
-  const copiedRef = useRef(false);
-  const [step, setStep] = useState<'verify' | 'enroll'>('verify');
   const [password, setPassword] = useState('');
-  const [soleMethod, setSoleMethod] = useState<SoleRotateMethod>('totp');
-  const [verifyCode, setVerifyCode] = useState('');
-  const [sendingCode, setSendingCode] = useState(false);
-  const [codeSentNotice, setCodeSentNotice] = useState<string | null>(null);
-
-  /** Pairs an email or phone code with the send that produced it. */
-  const [challengeId, setChallengeId] = useState('');
-
-  const [pending, setPending] = useState<PendingRotation | null>(null);
-  const [authenticatorName, setAuthenticatorName] = useState(currentName || DEFAULT_NAME);
-  const [confirmCode, setConfirmCode] = useState('');
-  const [keyCovered, setKeyCovered] = useState(false);
-  const [showPlainSecret, setShowPlainSecret] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const clearClipboardIfCopied = useCallback(() => {
-    if (copiedRef.current) {
-      copiedRef.current = false;
-      void navigator.clipboard?.writeText('').catch(() => undefined);
-    }
-  }, []);
-
-  const wipePending = useCallback(
-    (reason?: string) => {
-      setPending(null);
-      setShowPlainSecret(false);
-      setCopied(false);
-      setPassword('');
-      setVerifyCode('');
-      setConfirmCode('');
-      clearClipboardIfCopied();
-      if (reason) {
-        setStep('verify');
-        setError(reason);
-      }
-    },
-    [clearClipboardIfCopied]
-  );
-
-  const handleClose = useCallback(() => {
-    wipePending();
-    onClose();
-  }, [wipePending, onClose]);
-
-  // Losing focus covers the key but keeps the rotation: the user leaves this
-  // window to paste the key into an authenticator app, and starting again would
-  // cost another backup code or recovery code.
-  useEffect(() => {
-    if (!pending) return;
-    const cover = () => {
-      setKeyCovered(true);
-      setShowPlainSecret(false);
-    };
-    const onVisibilityChange = () => {
-      if (document.hidden) cover();
-    };
-    window.addEventListener('blur', cover);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    const interval = window.setInterval(() => {
-      if (!apiRequestContextIsCurrent(captureRef.current)) {
-        wipePending('Your session changed. Please reopen to replace your authenticator.');
-      }
-    }, 1000);
-    const lifetime = window.setTimeout(() => {
-      wipePending('This setup key expired. Start again to continue.');
-    }, ROTATION_LIFETIME_MS);
-    return () => {
-      window.removeEventListener('blur', cover);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.clearInterval(interval);
-      window.clearTimeout(lifetime);
-    };
-  }, [pending, wipePending]);
-
-  useEffect(() => {
-    if (!pending || keyCovered) return;
-    const timeout = window.setTimeout(() => {
-      setKeyCovered(true);
-      setShowPlainSecret(false);
-    }, KEY_VISIBLE_MS);
-    return () => window.clearTimeout(timeout);
-  }, [pending, keyCovered]);
-
-  useEffect(() => {
-    return () => {
-      setPending(null);
-      setShowPlainSecret(false);
-      clearClipboardIfCopied();
-    };
-  }, [clearClipboardIfCopied]);
-
-  // When a usable WebAuthn credential exists, Option B1 strictly requires
-  // Password + WebAuthn inline proof with purpose `mfa_settings.totp_rotate`.
-  const webauthnFactor = useStepUpFactor({
-    enabled: hasWebauthn && step === 'verify',
+  const [result, setResult] = useState<MfaStepUpResult | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
+  const factor = useStepUpFactor({
+    enabled: true,
     purpose: 'mfa_settings.totp_rotate',
     passwordLeg: 'always', // pragma: allowlist secret
     readFailure: 'block',
     allowBackup: false,
     allowedMethods: ['webauthn'],
   });
+  // The key can be gone when the window opens, or be refused later.
+  const noKey =
+    factor.status.kind === 'noUsableMethod' ||
+    (factor.status.kind === 'ready' && factor.methods.length === 0);
 
-  /** Moves to the enroll step, or reports a payload it cannot use. */
-  const acceptPending = (data: Record<string, unknown>): boolean => {
-    if (
-      typeof data.rotation_id !== 'string' ||
-      typeof data.secret !== 'string' || // pragma: allowlist secret
-      typeof data.otpauth_url !== 'string'
-    ) {
-      setError('Server returned an incomplete authenticator rotation payload.');
-      return false;
+  useEffect(() => {
+    if (noKey) onSwitch(false);
+  }, [noKey, onSwitch]);
+
+  const submit: StepUpSubmit = async (mfaCode, runContext) => {
+    onBusy(true);
+    setIncomplete(false);
+    const answer = await submitMfaStepUp(
+      BEGIN_PATH,
+      'POST',
+      { method: 'webauthn' },
+      { password, mfaCode },
+      { context: runContext }
+    );
+    onBusy(false);
+    if (!apiRequestContextIsCurrent(runContext)) return { kind: 'aborted' };
+    setResult(answer);
+    if (stepUpPasswordError(answer) !== undefined) setPassword('');
+    if (answer.kind === 'accepted') {
+      const pending = readRotation(answer.data, currentName || DEFAULT_NAME);
+      if (!pending) {
+        setIncomplete(true);
+        return { kind: 'answered' };
+      }
+      onStarted(pending);
     }
-    const name = typeof data.authenticator_name === 'string' ? data.authenticator_name.trim() : '';
-    setPassword('');
-    setVerifyCode('');
-    setChallengeId('');
-    setCodeSentNotice(null);
-    setKeyCovered(false);
-    setPending({
-      rotationId: data.rotation_id,
-      secret: data.secret,
-      qrCodeUrl: data.otpauth_url,
+    return toStepUpSubmitOutcome(answer);
+  };
+
+  const locked = isStepUpLocked(result);
+  const { ariaDisabled, activate } = stepUpActivation(factor, password, submit, {
+    capture: context,
+  });
+  const label = {
+    idle: 'Verify & Continue',
+    ceremony: 'Waiting for key…',
+    submitting: 'Starting…',
+  };
+
+  return (
+    <div className="mfa-modal-content">
+      <p id={introId} className="mfa-modal-description">
+        Replace your authenticator app without turning off MFA. Your current app keeps working until
+        you verify the new one, and your backup codes are kept.
+      </p>
+      <p className="mfa-modal-hint">
+        Because you have a passkey or security key, confirm with your password and that key.
+      </p>
+      <StepUpCredentials
+        factor={factor}
+        password={password}
+        onPasswordChange={setPassword}
+        primaryRef={primaryRef}
+        passwordRef={passwordRef}
+        capture={context}
+      />
+      <ErrorBanner error={incomplete ? INCOMPLETE_TEXT : (stepUpBanner(result) ?? notice)} />
+      <div className="mfa-modal-actions">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={onClose}
+          disabled={factor.phase === 'submitting'}
+        >
+          Cancel
+        </button>
+        <button
+          ref={primaryRef}
+          type="button"
+          className="btn btn-primary"
+          aria-disabled={locked || ariaDisabled}
+          onClick={() => {
+            if (!locked) activate();
+          }}
+        >
+          {label[factor.phase]}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+interface SoleVerifyFormProps extends VerifyFormProps {
+  methods: readonly SoleRotateMethod[];
+}
+
+/** What is wrong with the entered code, or '' when it can be sent. */
+function codeProblem(method: SoleRotateMethod, code: string, challengeId: string): string {
+  if (method === 'backup_code') {
+    return code.length === BACKUP_CODE_LENGTH ? '' : 'Enter one of your 8-character backup codes.';
+  }
+  if (method !== 'totp' && !challengeId) return 'Send a verification code first.';
+  return /^\d{6}$/.test(code) ? '' : 'Enter the 6-digit verification code.';
+}
+
+/** Password plus one enabled factor, for an account with no passkey or security key. */
+const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
+  context,
+  currentName,
+  introId,
+  passwordRef,
+  notice,
+  methods,
+  onBusy,
+  onStarted,
+  onSwitch,
+  onClose,
+}) => {
+  const id = useId();
+  const phoneRoutes = usePhoneMfa()?.routes ?? [];
+  const [password, setPassword] = useState('');
+  const [chosen, setChosen] = useState<SoleRotateMethod>('totp');
+  const method = methods.includes(chosen) ? chosen : 'totp';
+  const [code, setCode] = useState('');
+  // Remounts the digits, which hold their own state, when a code is refused.
+  const [codeRound, setCodeRound] = useState(0);
+  /** Pairs an email or phone code with the send that produced it. */
+  const [challengeId, setChallengeId] = useState('');
+  const [sentNotice, setSentNotice] = useState('');
+  const [chosenRoute, setChosenRoute] = useState<PhoneRoute | null>(null);
+  const [busy, setBusy] = useState<'sending' | 'submitting' | null>(null);
+  const [error, setError] = useState(notice);
+  const route = chosenRoute ?? phoneRoutes[0];
+
+  const clearCode = () => {
+    setCode('');
+    setCodeRound((round) => round + 1);
+  };
+  const run = async (
+    kind: 'sending' | 'submitting',
+    path: string,
+    body: Record<string, unknown>
+  ) => {
+    setBusy(kind);
+    onBusy(true);
+    setError('');
+    const result = await totpRequest(path, 'POST', body, context);
+    setBusy(null);
+    onBusy(false);
+    if (result.kind === 'answered') return result;
+    setError(result.kind === 'stale' ? SESSION_CHANGED_TEXT : NETWORK_ERROR_TEXT);
+    return null;
+  };
+
+  const sendCode = async () => {
+    setSentNotice('');
+    const answer = await run('sending', '/api/v1/mfa/totp/rotate/send-code', {
+      method,
+      ...(method === 'phone' && route && { route }),
     });
-    setAuthenticatorName(name || currentName || DEFAULT_NAME);
-    setStep('enroll');
-    return true;
-  };
-
-  const selectMethod = (method: SoleRotateMethod) => {
-    setSoleMethod(method);
-    setVerifyCode('');
-    setChallengeId('');
-    setCodeSentNotice(null);
-  };
-
-  const handleBeginWithWebAuthn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const missing = webauthnFactor.firstMissing(password);
-    if (missing) {
-      webauthnFactor.announceMissing(missing);
+    if (!answer) return;
+    if (!answer.ok || typeof answer.data.challenge_id !== 'string') {
+      setError(serverText(answer.data, 'Could not send a verification code.'));
       return;
     }
-    setError(null);
-    await webauthnFactor.run(async (mfaCode, ctx): Promise<StepUpSubmitOutcome> => {
-      try {
-        const res = await apiFetchInContext(
-          '/api/v1/mfa/totp/rotate/begin',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              password,
-              method: 'webauthn',
-              mfa_code: mfaCode,
-            }),
-          },
-          ctx
-        );
-        if (!apiRequestContextIsCurrent(ctx)) {
-          return { kind: 'aborted' };
-        }
-        const mapped = await mapMfaStepUpResponse(res);
-        if (mapped.kind === 'accepted') {
-          if (!acceptPending((mapped.data ?? {}) as Record<string, unknown>)) {
-            return { kind: 'answered' };
-          }
-          return { kind: 'success' };
-        }
-        if (
-          mapped.kind === 'failed' ||
-          mapped.kind === 'unavailable' ||
-          mapped.kind === 'inlineFactorRequired'
-        ) {
-          setError(
-            mapped.kind === 'unavailable'
-              ? 'MFA service temporarily unavailable.'
-              : (mapped.message ?? 'Could not start rotation.')
-          );
-        }
-        return toStepUpSubmitOutcome(mapped);
-      } catch (err) {
-        if (isAbortError(err)) return { kind: 'aborted' };
-        setError('Network error. Please try again.');
-        return { kind: 'transport' };
-      }
-    }, captureRef.current);
+    setChallengeId(answer.data.challenge_id);
+    clearCode();
+    setSentNotice(
+      method === 'email'
+        ? 'A verification code was sent to your email address.'
+        : 'A verification code was sent to your phone.'
+    );
   };
 
-  const handleSendRecoveryCode = async () => {
-    if (soleMethod !== 'email' && soleMethod !== 'phone') return;
-    if (!apiRequestContextIsCurrent(captureRef.current)) {
-      setError('Your session changed. Close this dialog and try again.');
+  const begin = async () => {
+    const cleanCode = code.replace(/[ -]/g, '').toUpperCase();
+    const problem = password
+      ? codeProblem(method, cleanCode, challengeId)
+      : 'Enter your account password.';
+    if (problem) {
+      setError(problem);
       return;
     }
-    setSendingCode(true);
-    setError(null);
-    setCodeSentNotice(null);
-    try {
-      const res = await apiFetchInContext(
-        '/api/v1/mfa/totp/rotate/send-code',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: soleMethod }),
-        },
-        captureRef.current
+    const answer = await run('submitting', BEGIN_PATH, {
+      password,
+      method,
+      code: cleanCode,
+      ...(challengeId && { challenge_id: challengeId }),
+    });
+    if (!answer) return;
+    if (answer.ok) {
+      const pending = readRotation(answer.data, currentName || DEFAULT_NAME);
+      if (pending) onStarted(pending);
+      else setError(INCOMPLETE_TEXT);
+      return;
+    }
+    const required = answer.data.methods;
+    if (answer.status === 403 && Array.isArray(required) && required.includes('webauthn')) {
+      onSwitch(true);
+      return;
+    }
+    if (answer.status === 403) clearCode();
+    setError(serverText(answer.data, 'Could not start. Try again.'));
+  };
+
+  return (
+    <form
+      className="mfa-modal-content"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy === null) void begin();
+      }}
+    >
+      <p id={introId} className="mfa-modal-description">
+        Your current authenticator app keeps working until you verify the new one, and your backup
+        codes are kept.
+      </p>
+      {methods.length > 1 && (
+        <fieldset className="mfa-rotate-method-picker" disabled={busy !== null}>
+          <legend>Verification method</legend>
+          {methods.map((option) => (
+            <label key={option} className="mfa-radio-pill">
+              <input
+                type="radio"
+                name={`${id}-method`}
+                checked={method === option}
+                onChange={() => {
+                  setChosen(option);
+                  setChallengeId('');
+                  setSentNotice('');
+                  clearCode();
+                }}
+              />
+              <span>{SOLE_METHOD_LABELS[option]}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {method === 'backup_code' && (
+        <p className="mfa-modal-hint">
+          Use this if you lost your authenticator app. It uses up the backup code, even if you do
+          not finish.
+        </p>
+      )}
+      <p className="mfa-modal-hint" role="status">
+        {sentNotice}
+      </p>
+      <ErrorBanner error={error} />
+      <div className="form-group">
+        <label htmlFor={`${id}-password`}>Account password</label>
+        <input
+          id={`${id}-password`}
+          ref={passwordRef}
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
+          readOnly={busy !== null}
+        />
+      </div>
+      {method === 'phone' && phoneRoutes.length > 1 && (
+        <PhoneRoutePicker
+          routes={phoneRoutes}
+          value={route ?? null}
+          onChange={setChosenRoute}
+          disabled={busy !== null}
+        />
+      )}
+      {(method === 'email' || method === 'phone') && (
+        <div className="form-group">
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            aria-disabled={busy !== null}
+            onClick={() => {
+              if (busy === null) void sendCode();
+            }}
+          >
+            {busy === 'sending' ? 'Sending…' : 'Send verification code'}
+          </button>
+        </div>
+      )}
+      {method === 'backup_code' ? (
+        <div className="form-group">
+          <label htmlFor={`${id}-backup`}>Backup code</label>
+          <input
+            id={`${id}-backup`}
+            type="text"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            readOnly={busy !== null}
+          />
+        </div>
+      ) : (
+        <div className="form-group" role="group" aria-labelledby={`${id}-code`}>
+          <span id={`${id}-code`} className="mfa-field-label">
+            {method === 'totp' ? 'Current 6-digit authenticator code' : `6-digit ${method} code`}
+          </span>
+          <TOTPInput
+            key={codeRound}
+            onSubmit={setCode}
+            onCodeChange={setCode}
+            disabled={busy !== null}
+            autoFocus={false}
+          />
+        </div>
+      )}
+      <div className="mfa-modal-actions">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={onClose}
+          disabled={busy !== null}
+        >
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-primary" aria-disabled={busy !== null}>
+          {busy === 'submitting' ? 'Starting…' : 'Verify & Continue'}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+interface EnrollFormProps {
+  context: ApiRequestContext;
+  pending: PendingRotation;
+  introId: string;
+  onBusy: (busy: boolean) => void;
+  onStatusStale: () => void;
+  /** The pending rotation is over without a confirmed switch. */
+  onEnded: (reason: string) => void;
+  onComplete: () => void;
+  onClose: () => void;
+}
+
+/** The new key, and the code that proves it was saved. */
+const EnrollForm: React.FC<EnrollFormProps> = ({
+  context,
+  pending,
+  introId,
+  onBusy,
+  onStatusStale,
+  onEnded,
+  onComplete,
+  onClose,
+}) => {
+  const id = useId();
+  const introRef = useRef<HTMLParagraphElement>(null);
+  const [name, setName] = useState(pending.name);
+  const [code, setCode] = useState('');
+  const [codeRound, setCodeRound] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  // An answer was lost: the switch may be done, so nothing may say it is not.
+  const uncertainRef = useRef(false);
+
+  useEffect(() => {
+    introRef.current?.focus();
+  }, []);
+
+  // Read at the moment the setup ends, so an unanswered finish is reported too.
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (!apiRequestContextIsCurrent(context)) onEnded(SESSION_CHANGED_TEXT);
+    }, 1000);
+    const lifetime = window.setTimeout(() => {
+      onEnded(
+        uncertainRef.current
+          ? UNCERTAIN_ENDED_TEXT
+          : 'This setup key expired. Start again to continue.'
       );
-      if (!apiRequestContextIsCurrent(captureRef.current)) return;
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(typeof data.error === 'string' ? data.error : 'Could not send verification code.');
-        return;
-      }
-      setChallengeId(typeof data.challenge_id === 'string' ? data.challenge_id : '');
-      setCodeSentNotice(
-        soleMethod === 'email'
-          ? 'A verification code was sent to your email address.'
-          : 'A verification code was sent to your phone.'
-      );
-    } catch (err) {
-      if (!isAbortError(err)) setError('Network error. Please try again.');
-    } finally {
-      setSendingCode(false);
-    }
+    }, ROTATION_LIFETIME_MS);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(lifetime);
+    };
+  }, [context, onEnded]);
+
+  const clearCode = () => {
+    setCode('');
+    setCodeRound((round) => round + 1);
   };
 
-  const handleBeginSoleFactor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCode = verifyCode.replace(/[ -]/g, '').toUpperCase();
-    if (!password) {
-      setError('Enter your account password.');
-      return;
-    }
-    if (soleMethod === 'backup_code') {
-      if (cleanCode.length !== BACKUP_CODE_LENGTH) {
-        setError('Enter one of your 8-character backup codes.');
-        return;
-      }
-    } else if (!/^\d{6}$/.test(cleanCode)) {
-      setError('Enter the 6-digit verification code.');
-      return;
-    } else if (soleMethod !== 'totp' && !challengeId) {
-      setError('Send a verification code first.');
-      return;
-    }
-    if (!apiRequestContextIsCurrent(captureRef.current)) {
-      setError('Your session changed. Close this dialog and try again.');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const res = await apiFetchInContext(
-        '/api/v1/mfa/totp/rotate/begin',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            password,
-            method: soleMethod,
-            code: cleanCode,
-            ...(challengeId && { challenge_id: challengeId }),
-          }),
-        },
-        captureRef.current
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(typeof data.error === 'string' ? data.error : 'Could not start rotation.');
-        return;
-      }
-      acceptPending(data as Record<string, unknown>);
-    } catch (err) {
-      if (!isAbortError(err)) setError('Network error. Please try again.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleFinishRotation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCode = confirmCode.replace(/[ -]/g, '');
-    if (!/^\d{6}$/.test(cleanCode)) {
+  const finish = async () => {
+    if (!code) {
       setError('Enter the 6-digit code from your new authenticator app.');
       return;
     }
-    if (!apiRequestContextIsCurrent(captureRef.current)) {
-      wipePending();
-      setError('Your session changed. Close this dialog and try again.');
-      return;
-    }
     setSubmitting(true);
-    setError(null);
-    try {
-      const res = await apiFetchInContext(
-        '/api/v1/mfa/totp/rotate/finish',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            rotation_id: pending?.rotationId,
-            code: cleanCode,
-            authenticator_name: authenticatorName.trim() || DEFAULT_NAME,
-          }),
-        },
-        captureRef.current
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(
-          typeof data.error === 'string'
-            ? data.error
-            : 'Could not complete authenticator rotation. Your previous authenticator is still active.'
-        );
-        return;
-      }
-      wipePending();
-      onComplete();
-    } catch (err) {
-      if (!isAbortError(err)) setError('Network error. Please try again.');
-    } finally {
-      setSubmitting(false);
+    onBusy(true);
+    setError('');
+    const result = await totpRequest(
+      '/api/v1/mfa/totp/rotate/finish',
+      'POST',
+      {
+        rotation_id: pending.rotationId,
+        code,
+        authenticator_name: name.trim() || DEFAULT_NAME,
+      },
+      context
+    );
+    setSubmitting(false);
+    onBusy(false);
+    if (result.kind === 'stale') return onEnded(SESSION_CHANGED_TEXT);
+    if (result.kind === 'lost' || result.status >= 500) {
+      uncertainRef.current = true;
+      clearCode();
+      setError(UNCERTAIN_TEXT);
+      return onStatusStale();
     }
-  };
-
-  const handleCopy = async () => {
-    if (!pending) return;
-    try {
-      await navigator.clipboard.writeText(pending.secret);
-      copiedRef.current = true;
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('Could not copy setup key to clipboard.');
+    if (result.ok) return onComplete();
+    const message = serverText(result.data, 'Could not confirm the new authenticator app.');
+    // 400 and 409 end the setup on the server, so only a new start can work.
+    if (result.status === 400 || result.status === 409) {
+      onStatusStale();
+      return onEnded(uncertainRef.current ? UNCERTAIN_ENDED_TEXT : message);
     }
+    if (result.status === 403) clearCode();
+    setError(message);
   };
-
-  const soleMethods: SoleRotateMethod[] = [
-    'totp',
-    ...(emailEnabled ? (['email'] as const) : []),
-    ...(phoneEnabled ? (['phone'] as const) : []),
-    ...(backupCodesRemaining === 0 ? [] : (['backup_code'] as const)),
-  ];
 
   return (
-    <Modal isOpen={true} onClose={handleClose} title="Rotate Authenticator Token">
-      <div className="mfa-modal-content">
-        {step === 'verify' && hasWebauthn && (
-          <form onSubmit={(e) => void handleBeginWithWebAuthn(e)} className="mfa-modal-form">
-            <p className="mfa-modal-description">
-              Replace your authenticator app secret without turning off MFA. Your current
-              authenticator stays active until you verify the new one, and your backup codes are
-              kept.
-            </p>
-            <p className="mfa-modal-hint">
-              Because you have a passkey or security key enrolled, confirm with your password and
-              that key to rotate.
-            </p>
-            {error && <ErrorBanner error={error} />}
-            <StepUpCredentials
-              factor={webauthnFactor}
-              password={password}
-              onPasswordChange={setPassword}
-              primaryRef={primaryRef}
-            />
-            <div className="mfa-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleClose}
-                disabled={webauthnFactor.phase !== 'idle'}
-              >
-                Cancel
-              </button>
-              <button
-                ref={primaryRef}
-                type="submit"
-                className="btn btn-primary"
-                disabled={webauthnFactor.phase !== 'idle'}
-              >
-                {webauthnFactor.phase === 'ceremony'
-                  ? 'Waiting for key…'
-                  : webauthnFactor.phase === 'submitting'
-                    ? 'Starting…'
-                    : 'Verify & Continue'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === 'verify' && !hasWebauthn && (
-          <form onSubmit={(e) => void handleBeginSoleFactor(e)} className="mfa-modal-form">
-            <p className="mfa-modal-description">
-              Your current authenticator stays active until the new one is verified, and your backup
-              codes are preserved.
-            </p>
-            {soleMethods.length > 1 && (
-              <div
-                className="mfa-rotate-method-picker"
-                role="radiogroup"
-                aria-label="Verification method"
-              >
-                {soleMethods.map((method) => (
-                  <label key={method} className="mfa-radio-pill">
-                    <input
-                      type="radio"
-                      name="rotate-method"
-                      checked={soleMethod === method}
-                      disabled={submitting || sendingCode}
-                      onChange={() => selectMethod(method)}
-                    />
-                    <span>{SOLE_METHOD_LABELS[method]}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-            {soleMethod === 'backup_code' && (
-              <p className="mfa-modal-hint">
-                Use this if you lost your authenticator app. It uses up the backup code, even if you
-                do not finish.
-              </p>
-            )}
-            {codeSentNotice && (
-              <div className="mfa-info-banner" role="status">
-                {codeSentNotice}
-              </div>
-            )}
-            {error && <ErrorBanner error={error} />}
-            <div className="form-group">
-              <label htmlFor="totp-rotate-password-sole">Account password</label>
-              <input
-                id="totp-rotate-password-sole"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                disabled={submitting}
-                required
-              />
-            </div>
-            {(soleMethod === 'email' || soleMethod === 'phone') && (
-              <div className="form-group">
-                <button
-                  type="button"
-                  className="btn btn-sm btn-secondary"
-                  onClick={() => void handleSendRecoveryCode()}
-                  disabled={sendingCode || submitting}
-                >
-                  {sendingCode ? 'Sending…' : 'Send verification code'}
-                </button>
-              </div>
-            )}
-            {soleMethod === 'backup_code' ? (
-              <div className="form-group">
-                <label htmlFor="totp-rotate-backup-code">Backup code</label>
-                <input
-                  id="totp-rotate-backup-code"
-                  type="text"
-                  value={verifyCode}
-                  onChange={(e) => setVerifyCode(e.target.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={submitting}
-                />
-              </div>
-            ) : (
-              <div className="form-group" key={soleMethod}>
-                <label htmlFor="totp-rotate-verify-code">
-                  {soleMethod === 'totp'
-                    ? 'Current 6-digit authenticator code'
-                    : `6-digit ${soleMethod} recovery code`}
-                </label>
-                <TOTPInput
-                  onSubmit={(c) => setVerifyCode(c)}
-                  onCodeChange={setVerifyCode}
-                  disabled={submitting}
-                  autoFocus={false}
-                />
-              </div>
-            )}
-            <div className="mfa-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleClose}
-                disabled={submitting}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? 'Starting…' : 'Verify & Continue'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {step === 'enroll' && pending && (
-          <form onSubmit={(e) => void handleFinishRotation(e)} className="mfa-modal-form">
-            <p className="mfa-modal-description">
-              Scan the new QR code or enter the setup key in your authenticator app. Your old
-              authenticator stays active until you confirm a code below.
-            </p>
-            {keyCovered ? (
-              <div className="form-group">
-                <p className="mfa-modal-hint">The setup key is hidden for your security.</p>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-secondary"
-                  onClick={() => setKeyCovered(false)}
-                >
-                  Show setup key
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="mfa-qr-container">
-                  <QRCodeCanvas value={pending.qrCodeUrl} ariaLabel="New authenticator QR code" />
-                </div>
-                <div className="mfa-secret-row">
-                  <code className="mfa-secret-code" data-testid="totp-rotate-secret">
-                    {showPlainSecret ? pending.secret : maskSecret(pending.secret)}
-                  </code>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-secondary"
-                    onClick={() => setShowPlainSecret((v) => !v)}
-                  >
-                    {showPlainSecret ? 'Hide' : 'Show'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-secondary"
-                    onClick={() => void handleCopy()}
-                  >
-                    {copied ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-              </>
-            )}
-            <div className="form-group">
-              <label htmlFor="totp-rotate-name">Authenticator name</label>
-              <input
-                id="totp-rotate-name"
-                type="text"
-                maxLength={64}
-                value={authenticatorName}
-                onChange={(e) => setAuthenticatorName(e.target.value)}
-                placeholder="e.g. 1Password, Authy, Google Authenticator"
-                disabled={submitting}
-              />
-            </div>
-            <div className="form-group">
-              <label htmlFor="totp-rotate-confirm-code">
-                Enter the 6-digit code from your new authenticator app
-              </label>
-              <TOTPInput
-                onSubmit={(c) => setConfirmCode(c)}
-                onCodeChange={setConfirmCode}
-                disabled={submitting}
-                autoFocus={false}
-              />
-            </div>
-            {error && <ErrorBanner error={error} />}
-            <div className="mfa-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleClose}
-                disabled={submitting}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? 'Confirming…' : 'Confirm & Switch'}
-              </button>
-            </div>
-          </form>
-        )}
+    <form
+      className="mfa-modal-content"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!submitting) void finish();
+      }}
+    >
+      <p id={introId} ref={introRef} tabIndex={-1} className="mfa-modal-description">
+        Scan the new QR code or enter the setup key in your authenticator app. Your old
+        authenticator keeps working until you confirm a code below.
+      </p>
+      <TOTPSetupKey
+        secret={pending.secret}
+        otpauthUrl={pending.otpauthUrl}
+        qrLabel="New authenticator QR code"
+      />
+      <div className="form-group">
+        <label htmlFor={`${id}-name`}>Authenticator name</label>
+        <input
+          id={`${id}-name`}
+          type="text"
+          maxLength={64}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g. Work phone"
+          readOnly={submitting}
+        />
       </div>
+      <div className="form-group" role="group" aria-labelledby={`${id}-code`}>
+        <span id={`${id}-code`} className="mfa-field-label">
+          6-digit code from your new authenticator app
+        </span>
+        <TOTPInput
+          key={codeRound}
+          onSubmit={setCode}
+          onCodeChange={setCode}
+          disabled={submitting}
+          autoFocus={false}
+        />
+      </div>
+      <ErrorBanner error={error} />
+      <div className="mfa-modal-actions">
+        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-primary" aria-disabled={submitting}>
+          {submitting ? 'Confirming…' : 'Confirm & Switch'}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
+  currentName,
+  hasWebauthn,
+  emailEnabled,
+  phoneEnabled,
+  emailPhoneHardened,
+  backupCodesRemaining,
+  onStatusStale,
+  onComplete,
+  onClose,
+}) => {
+  const [context] = useState(captureApiRequestContext);
+  const introId = useId();
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  // Modal-local only: never persisted to Zustand, localStorage, or logs.
+  const [pending, setPending] = useState<PendingRotation | null>(null);
+  const [notice, setNotice] = useState('');
+  /** The server's answer to which form applies, once it has corrected ours. */
+  const [keyOverride, setKeyOverride] = useState<boolean | null>(null);
+  const keyRequired = keyOverride ?? hasWebauthn;
+
+  // Moving between the forms removes the control that had focus.
+  useEffect(() => {
+    if (!pending) passwordRef.current?.focus();
+  }, [pending, keyRequired]);
+
+  const switchForm = useCallback(
+    (needsKey: boolean) => {
+      setKeyOverride(needsKey);
+      setNotice(needsKey ? KEY_NEEDED_TEXT : KEY_NOT_USABLE_TEXT);
+      onStatusStale();
+    },
+    [onStatusStale]
+  );
+  const endPending = useCallback((reason: string) => {
+    setPending(null);
+    setNotice(reason);
+  }, []);
+
+  const codesAllowed = !emailPhoneHardened;
+  const methods: SoleRotateMethod[] = ['totp'];
+  if (emailEnabled && codesAllowed) methods.push('email');
+  if (phoneEnabled && codesAllowed) methods.push('phone');
+  if (backupCodesRemaining !== 0) methods.push('backup_code');
+
+  const verifyProps: VerifyFormProps = {
+    context,
+    currentName,
+    introId,
+    passwordRef,
+    notice,
+    onBusy: setBusy,
+    onStarted: setPending,
+    onSwitch: switchForm,
+    onClose,
+  };
+  const verifyForm = keyRequired ? (
+    <KeyVerifyForm {...verifyProps} />
+  ) : (
+    <SoleVerifyForm {...verifyProps} methods={methods} />
+  );
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Rotate Authenticator Token"
+      dismissable={!busy}
+      initialFocusRef={passwordRef}
+      describedById={introId}
+    >
+      {pending ? (
+        <EnrollForm
+          context={context}
+          pending={pending}
+          introId={introId}
+          onBusy={setBusy}
+          onStatusStale={onStatusStale}
+          onEnded={endPending}
+          onComplete={onComplete}
+          onClose={onClose}
+        />
+      ) : (
+        verifyForm
+      )}
     </Modal>
   );
 };

@@ -6,7 +6,7 @@ Phone verification requires a compatible Desktop release and a server that has e
 
 ## Add or replace a phone
 
-1. Open **Settings → Security**. Set up a Standard or stronger method first if prompted.
+1. Open **Settings → Security**. Set up a passkey, security key or authenticator app first if prompted.
 2. Open phone verification and enter a number with its country code. Choose **WhatsApp** or **Text message (RCS when available)** from the available options.
 3. Read the Terms of Service, Privacy Policy, and Mobile Verification Policy linked on the screen and check how long the server keeps your consent record. Then select the consent box for your chosen option to confirm policy acceptance. The box names who sends the codes: Concord Voice on the hosted service, or your server operator on a self-hosted server. If WhatsApp cannot deliver a code, it may arrive as a text message instead. Standard message and data rates may apply. Selecting a route alone sends nothing.
 4. Follow the prompts to confirm your identity and request a code. Check the masked destination. If the app also asks for an email code, use the code sent to your primary email address. Enter both codes in their labeled fields.
@@ -27,6 +27,8 @@ If you already have phone verification enabled, the app can still show your mask
 3. Select a delivery option and choose **Send code**. Enter the six-digit code when it arrives. If your server accepts the request, delivery can still take time.
 
 For recovery, verify your email first. If the server requests more proof, complete each remaining check. A successful phone check alone may leave another step. If you cannot complete a required check, contact your server operator.
+
+If you have no passkey or security key, a phone code and your password can also replace your authenticator app. In **Settings → Security**, choose **Rotate** on the **Authenticator App** card. This is not available while Hardened Mode is on.
 
 ## If a code does not arrive
 

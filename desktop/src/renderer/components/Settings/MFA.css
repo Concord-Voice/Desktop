@@ -948,10 +948,72 @@
   margin-bottom: 12px;
 }
 
-.mfa-qr-container {
+.mfa-modal-content {
   display: flex;
-  justify-content: center;
-  margin: 12px 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mfa-modal-content .form-group {
+  margin: 0;
+}
+
+.mfa-modal-description,
+.mfa-modal-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.mfa-modal-description {
+  font-size: 0.9rem;
+}
+
+.mfa-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mfa-field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+
+.mfa-setup-key {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.mfa-qr-canvas {
+  display: block;
+}
+
+.mfa-qr-canvas[hidden] {
+  display: none;
+}
+
+.mfa-qr-fallback {
+  max-width: 220px;
+  color: #1e1e1e;
+  font-size: 0.85rem;
+}
+
+.btn-link {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+
+.btn-link:hover {
+  color: var(--text-primary);
 }
 
 .mfa-secret-row {
@@ -959,7 +1021,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
 }
 
 .mfa-secret-code {
@@ -1002,7 +1063,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-bottom: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
 }
 
 .mfa-radio-pill {

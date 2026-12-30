@@ -1,13 +1,18 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import Modal from '../ui/Modal';
 import TOTPInput from '../Auth/TOTPInput';
 import ErrorBanner from './ErrorBanner';
-import QRCodeCanvas from './QRCodeCanvas';
+import TOTPSetupKey from './TOTPSetupKey';
 import {
-  apiFetchInContext,
+  NETWORK_ERROR_TEXT,
+  readSetupKey,
+  serverText,
+  SESSION_CHANGED_TEXT,
+  totpRequest,
+} from './totpRequest';
+import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
-  isAbortError,
 } from '../../services/system/requestContext';
 
 const REVEAL_DURATION_SECONDS = 60;
@@ -15,18 +20,14 @@ const REVEAL_DURATION_SECONDS = 60;
 interface TOTPRevealModalProps {
   authenticatorName: string;
   onClose: () => void;
+  /** The code was accepted, so the server's "last used" time moved. */
   onVerified?: () => void;
 }
 
-interface RevealedMaterial {
+interface RevealedKey {
   secret: string;
-  qrCodeUrl: string;
-  authenticatorName: string;
-}
-
-function maskSecret(secret: string): string {
-  if (secret.length <= 4) return '••••';
-  return `${'•'.repeat(Math.min(secret.length - 4, 16))}${secret.slice(-4)}`;
+  otpauthUrl: string;
+  name: string;
 }
 
 export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
@@ -34,267 +35,180 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
   onClose,
   onVerified,
 }) => {
-  const captureRef = useRef(captureApiRequestContext());
-  const copiedRef = useRef(false);
+  const [context] = useState(captureApiRequestContext);
+  const introId = useId();
+  const passwordId = useId();
+  const codeLabelId = useId();
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const introRef = useRef<HTMLParagraphElement>(null);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  // Remounts the digits, which hold their own state, when a code is refused.
+  const [codeRound, setCodeRound] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
+  const [error, setError] = useState('');
+  const [wipedReason, setWipedReason] = useState('');
   // Modal-local only: never persisted to Zustand, localStorage, or logs.
-  const [revealed, setRevealed] = useState<RevealedMaterial | null>(null);
-  const [showPlainSecret, setShowPlainSecret] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [revealed, setRevealed] = useState<RevealedKey | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(REVEAL_DURATION_SECONDS);
-  const [wipedReason, setWipedReason] = useState<string | null>(null);
 
-  const wipeSecret = useCallback((reason?: string) => {
-    setRevealed(null);
-    setShowPlainSecret(false);
-    setCopied(false);
-    setPassword('');
-    setCode('');
-    if (copiedRef.current) {
-      copiedRef.current = false;
-      void navigator.clipboard?.writeText('').catch(() => undefined);
-    }
-    if (reason) setWipedReason(reason);
-  }, []);
-
-  const handleClose = useCallback(() => {
-    wipeSecret();
-    onClose();
-  }, [wipeSecret, onClose]);
-
-  // Wipe secret when window loses focus, tab becomes hidden, or component unmounts.
+  // The countdown wipes the key. It reads the clock, because a hidden window
+  // gets its timer ticks late.
   useEffect(() => {
     if (!revealed) return;
-    const onBlur = () => wipeSecret('Setup key hidden because the window lost focus.');
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        wipeSecret('Setup key hidden because the window was moved to the background.');
-      }
-    };
-    window.addEventListener('blur', onBlur);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.removeEventListener('blur', onBlur);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [revealed, wipeSecret]);
-
-  // Wipe secret on unmount.
-  useEffect(() => {
-    return () => {
+    introRef.current?.focus();
+    const deadline = Date.now() + REVEAL_DURATION_SECONDS * 1000;
+    const wipe = (reason: string) => {
       setRevealed(null);
-      setShowPlainSecret(false);
+      setWipedReason(reason);
     };
-  }, []);
-
-  // 60-second countdown timer.
-  useEffect(() => {
-    if (!revealed) return;
     const interval = window.setInterval(() => {
-      if (!apiRequestContextIsCurrent(captureRef.current)) {
-        wipeSecret('Your session changed. Please reopen to reveal the setup key.');
-        return;
-      }
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          wipeSecret('Setup key hidden after 60 seconds.');
-          return 0;
-        }
-        return prev - 1;
-      });
+      const left = Math.ceil((deadline - Date.now()) / 1000);
+      if (!apiRequestContextIsCurrent(context)) wipe(SESSION_CHANGED_TEXT);
+      else if (left <= 0) wipe('Setup key hidden after 60 seconds.');
+      else setSecondsLeft(left);
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [revealed, wipeSecret]);
+  }, [revealed, context]);
 
-  const handleRevealSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCode = code.replace(/[ -]/g, '');
-    if (!password) {
-      setError('Enter your account password.');
-      return;
-    }
-    if (!/^\d{6}$/.test(cleanCode)) {
-      setError('Enter the 6-digit code from this authenticator app.');
-      return;
-    }
-    if (!apiRequestContextIsCurrent(captureRef.current)) {
-      setError('Your session changed. Close this dialog and try again.');
-      return;
-    }
+  // The countdown removed the control that had focus.
+  useEffect(() => {
+    if (wipedReason) passwordRef.current?.focus();
+  }, [wipedReason]);
 
+  const clearCode = () => {
+    setCode('');
+    setCodeRound((round) => round + 1);
+  };
+
+  const submit = async () => {
+    if (!password) return setError('Enter your account password.');
+    if (!code) return setError('Enter the 6-digit code from this authenticator app.');
     setSubmitting(true);
-    setError(null);
-    setWipedReason(null);
-    try {
-      const res = await apiFetchInContext(
-        '/api/v1/mfa/totp/reveal',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password, code: cleanCode }),
-        },
-        captureRef.current
-      );
-      if (!apiRequestContextIsCurrent(captureRef.current)) {
-        wipeSecret('Your session changed. Please try again.');
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(
-          typeof data.error === 'string' && data.error.trim()
-            ? data.error
-            : 'Unable to reveal the authenticator setup key.'
-        );
-        return;
-      }
-      if (typeof data.secret !== 'string' || typeof data.otpauth_url !== 'string') {
-        setError('Server returned an incomplete setup key.');
-        return;
-      }
+    setError('');
+    setWipedReason('');
+    const result = await totpRequest(
+      '/api/v1/mfa/totp/reveal',
+      'POST',
+      { password, code },
+      context
+    );
+    setSubmitting(false);
+    if (result.kind === 'stale') {
       setPassword('');
-      setCode('');
-      setSecondsLeft(REVEAL_DURATION_SECONDS);
-      setRevealed({
-        secret: data.secret,
-        qrCodeUrl: data.otpauth_url,
-        authenticatorName:
-          typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-            ? data.authenticator_name
-            : authenticatorName,
-      });
-      onVerified?.();
-    } catch (err) {
-      if (!isAbortError(err)) {
-        setError('Network error. Please try again.');
-      }
-    } finally {
-      setSubmitting(false);
+      clearCode();
+      return setError(SESSION_CHANGED_TEXT);
     }
-  };
-
-  const handleCopy = async () => {
-    if (!revealed) return;
-    try {
-      await navigator.clipboard.writeText(revealed.secret);
-      copiedRef.current = true;
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('Could not copy setup key to clipboard.');
+    if (result.kind === 'lost') return setError(NETWORK_ERROR_TEXT);
+    if (!result.ok) {
+      clearCode();
+      return setError(serverText(result.data, 'Unable to reveal the authenticator setup key.'));
     }
+    const key = readSetupKey(result.data);
+    setPassword('');
+    clearCode();
+    onVerified?.();
+    if (!key) return setError('Server returned an incomplete setup key.');
+    const { authenticator_name: name } = result.data;
+    setSecondsLeft(REVEAL_DURATION_SECONDS);
+    setRevealed({ ...key, name: typeof name === 'string' && name ? name : authenticatorName });
   };
-
-  const progressPct = Math.max(0, Math.min(100, (secondsLeft / REVEAL_DURATION_SECONDS) * 100));
 
   return (
-    <Modal isOpen={true} onClose={handleClose} title="Reveal Current Token">
-      <div className="mfa-modal-content">
-        {!revealed ? (
-          <form onSubmit={(e) => void handleRevealSubmit(e)} className="mfa-modal-form">
-            <p className="mfa-modal-description">
-              To reveal the setup key for <strong>{authenticatorName}</strong>, confirm your
-              password and enter the current 6-digit code from{' '}
-              <strong>this exact authenticator app</strong>.
-            </p>
-            <p className="mfa-modal-hint">
-              Passkeys, security keys, backup codes, email, and phone cannot be used to reveal this
-              token.
-            </p>
-            {wipedReason && (
-              <div className="mfa-info-banner" role="status">
-                {wipedReason}
-              </div>
-            )}
-            {error && <ErrorBanner error={error} />}
-            <div className="form-group">
-              <label htmlFor="totp-reveal-password">Account password</label>
-              <input
-                id="totp-reveal-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                disabled={submitting}
-                required
+    <Modal
+      isOpen
+      onClose={onClose}
+      title="Reveal Current Token"
+      dismissable={!submitting}
+      initialFocusRef={passwordRef}
+      describedById={introId}
+    >
+      {revealed ? (
+        <div className="mfa-modal-content">
+          <p id={introId} ref={introRef} tabIndex={-1} className="mfa-modal-description">
+            Scan this QR code or enter the setup key in your authenticator app. The key is covered
+            when you switch windows and removed after 60 seconds.
+          </p>
+          <TOTPSetupKey
+            secret={revealed.secret}
+            otpauthUrl={revealed.otpauthUrl}
+            qrLabel={`QR code for ${revealed.name}`}
+          />
+          <div className="mfa-reveal-countdown" role="timer" aria-live="off">
+            <div className="mfa-reveal-countdown-bar">
+              <div
+                className="mfa-reveal-countdown-fill"
+                style={{ width: `${(secondsLeft / REVEAL_DURATION_SECONDS) * 100}%` }}
               />
             </div>
-            <div className="form-group">
-              <label htmlFor="totp-reveal-code">
-                Current 6-digit code from {authenticatorName}
-              </label>
-              <TOTPInput
-                onSubmit={(c) => setCode(c)}
-                onCodeChange={setCode}
-                disabled={submitting}
-                autoFocus={false}
-              />
-            </div>
-            <div className="mfa-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleClose}
-                disabled={submitting}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? 'Verifying…' : 'Reveal Token'}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <div className="mfa-reveal-body">
-            <p className="mfa-modal-description">
-              Scan this QR code or enter the setup key in your authenticator app. This key hides
-              automatically after 60 seconds or if you switch windows.
-            </p>
-            <div className="mfa-qr-container">
-              <QRCodeCanvas
-                value={revealed.qrCodeUrl}
-                ariaLabel={`QR code for ${revealed.authenticatorName}`}
-              />
-            </div>
-            <div className="mfa-secret-row">
-              <code className="mfa-secret-code" data-testid="totp-reveal-secret">
-                {showPlainSecret ? revealed.secret : maskSecret(revealed.secret)}
-              </code>
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={() => setShowPlainSecret((v) => !v)}
-              >
-                {showPlainSecret ? 'Hide' : 'Show'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={() => void handleCopy()}
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-            <div className="mfa-reveal-countdown" role="timer" aria-live="off">
-              <div className="mfa-reveal-countdown-bar">
-                <div className="mfa-reveal-countdown-fill" style={{ width: `${progressPct}%` }} />
-              </div>
-              <span className="mfa-reveal-countdown-text">Auto-hiding in {secondsLeft}s</span>
-            </div>
-            {error && <ErrorBanner error={error} />}
-            <div className="mfa-modal-actions">
-              <button type="button" className="btn btn-primary" onClick={handleClose}>
-                Done
-              </button>
-            </div>
+            <span className="mfa-reveal-countdown-text">Auto-hiding in {secondsLeft}s</span>
           </div>
-        )}
-      </div>
+          <div className="mfa-modal-actions">
+            <button type="button" className="btn btn-primary" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form
+          className="mfa-modal-content"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!submitting) void submit();
+          }}
+        >
+          <p id={introId} className="mfa-modal-description">
+            To reveal the setup key for <strong>{authenticatorName}</strong>, confirm your password
+            and enter the current 6-digit code from <strong>this exact authenticator app</strong>.
+          </p>
+          <p className="mfa-modal-hint">
+            Passkeys, security keys, backup codes, email, and phone cannot be used to reveal this
+            token.
+          </p>
+          <p className="mfa-modal-hint" role="status">
+            {wipedReason}
+          </p>
+          <ErrorBanner error={error} />
+          <div className="form-group">
+            <label htmlFor={passwordId}>Account password</label>
+            <input
+              id={passwordId}
+              ref={passwordRef}
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              readOnly={submitting}
+            />
+          </div>
+          <div className="form-group" role="group" aria-labelledby={codeLabelId}>
+            <span id={codeLabelId} className="mfa-field-label">
+              Current 6-digit code from {authenticatorName}
+            </span>
+            <TOTPInput
+              key={codeRound}
+              onSubmit={setCode}
+              onCodeChange={setCode}
+              disabled={submitting}
+              autoFocus={false}
+            />
+          </div>
+          <div className="mfa-modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onClose}
+              disabled={submitting}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" aria-disabled={submitting}>
+              {submitting ? 'Verifying…' : 'Reveal Token'}
+            </button>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 };

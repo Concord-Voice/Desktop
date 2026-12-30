@@ -5,6 +5,10 @@ import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import RecoveryApprovalModal from '../Auth/RecoveryApprovalModal';
 import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
+import TOTPCredentialRow, {
+  type RefreshMFAStatus,
+  type RenameTOTPHandler,
+} from './TOTPCredentialRow';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { usePasskeysSupported } from '../../stores/ui/clientConfigStore';
@@ -27,8 +31,6 @@ import {
   captureApiRequestContext,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
-const TOTPRevealModal = React.lazy(() => import('./TOTPRevealModal'));
-const TOTPRotateModal = React.lazy(() => import('./TOTPRotateModal'));
 import {
   useStepUpFactor,
   type StepUpPhase,
@@ -48,7 +50,6 @@ export interface WebAuthnCredential {
   credential_name: string;
   credential_type: string; // 'hardware' | 'platform' | 'passkey'
   is_passkey?: boolean;
-  effective_kind?: 'passkey' | 'security_key';
   backup_eligible?: boolean;
   backup_state?: boolean;
   created_at: string;
@@ -425,9 +426,7 @@ interface ActionModalProps {
  * action is open, so every open starts from a fresh password, factor and
  * result. The title is fixed at open and never mutated (WCAG 4.1.2 / 3.2.2).
  *
- * Five actions take the password and a code through `StepUpCredentials`.
- * Revoking a key takes the password alone, so its factor hook is disabled and
- * the password is collected and sent here (D10).
+ * Every action takes the password and a code through `StepUpCredentials`.
  */
 const ActionModal: React.FC<ActionModalProps> = ({
   modal,
@@ -580,11 +579,7 @@ function getTierCredentials(
 }
 
 function isPasskeyCredential(cred: WebAuthnCredential): boolean {
-  return (
-    cred.effective_kind === 'passkey' ||
-    cred.is_passkey === true ||
-    cred.credential_type === 'passkey'
-  );
+  return cred.is_passkey ?? cred.credential_type === 'passkey';
 }
 
 function disableTargetFor(
@@ -622,16 +617,16 @@ interface MFATierSelectorProps extends ActionHandlers {
   backupCodesRemaining?: number;
   webauthnCredentials?: WebAuthnCredential[];
   backupEmail?: string;
+  /** `undefined` on a server without the authenticator rename, reveal and rotate routes. */
   authenticatorName?: string;
   totpCreatedAt?: string | null;
   totpConfirmedAt?: string | null;
   totpLastUsedAt?: string | null;
-  minMfaRequired?: boolean;
   onSetupTOTP: () => void;
-  onSetupWebAuthn: (credentialType: 'hardware' | 'platform' | 'passkey') => void;
+  onSetupWebAuthn: (credentialType: 'hardware' | 'passkey') => void;
   onSetupEmailSms?: () => void;
-  onRenameTOTP?: (name: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-  onRefreshMFAStatus?: () => void;
+  onRenameTOTP?: RenameTOTPHandler;
+  onRefreshMFAStatus?: RefreshMFAStatus;
   /** Capability-gated phone controls owned by SecuritySection. */
   phoneMfaSetup?: React.ReactNode;
   /** An SMS method can be a legacy marker even on a phone-capable server. */
@@ -646,11 +641,10 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   backupCodesRemaining,
   webauthnCredentials = [],
   backupEmail,
-  authenticatorName = 'Authenticator App',
+  authenticatorName,
   totpCreatedAt,
   totpConfirmedAt,
   totpLastUsedAt,
-  minMfaRequired: _minMfaRequired = false,
   onSetupTOTP,
   onSetupWebAuthn,
   onSetupEmailSms,
@@ -674,15 +668,11 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   const hasSms = activeMethods.includes('sms');
   const hasEmailOrSms = hasEmail || hasSms;
   const hasRealMFA = hasTotp || hasWebauthn;
-  const realFactorCount = (hasTotp ? 1 : 0) + webauthnCredentials.length;
-  // Server 409 min_mfa_required remains authoritative; UI fails closed at <= 1.
-  const isSoleRealFactor = hasRealMFA && realFactorCount <= 1;
-  const [showRevealModal, setShowRevealModal] = useState(false);
-  const [showRotateModal, setShowRotateModal] = useState(false);
-  const [editingTotpName, setEditingTotpName] = useState(false);
-  const [totpNameDraft, setTotpNameDraft] = useState(authenticatorName);
-  const [totpNameError, setTotpNameError] = useState('');
-  const [savingTotpName, setSavingTotpName] = useState(false);
+  // The server refuses to remove the last one; a listed method counts even
+  // when its credentials did not come back.
+  const realFactorCount =
+    (hasTotp ? 1 : 0) + (hasWebauthn ? Math.max(1, webauthnCredentials.length) : 0);
+  const isSoleRealFactor = realFactorCount === 1;
   const independent = emailPhoneHardened !== undefined;
   const pairReady =
     independent &&
@@ -704,9 +694,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     if (phoneEnrolled !== true) return 'Set up phone verification first.';
     return 'Turn off recovery only for email and phone to use them together at sign-in.';
   }
-  // Min-1 invariant: at least one real MFA factor must stay enabled.
-  void realFactorCount;
-
   function tierOptions(tier: MFATier) {
     const isLocked = tier.locked && !hasRealMFA;
     const isActive = isTierActive(tier, hasTotp, hasWebauthn, hasEmailOrSms);
@@ -1001,134 +988,21 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               </div>
             )}
 
-            {/* Active Authenticator App row with Rename, Reveal, Rotate, Revoke */}
             {tier.level === 'standard' && isActive && (
-              <div className="mfa-credential-list">
-                <div className="mfa-credential-row">
-                  <div className="mfa-credential-info">
-                    {editingTotpName ? (
-                      <div className="mfa-totp-rename-row">
-                        <input
-                          type="text"
-                          className="mfa-totp-rename-input"
-                          maxLength={64}
-                          value={totpNameDraft}
-                          onChange={(e) => {
-                            setTotpNameDraft(e.target.value);
-                            setTotpNameError('');
-                          }}
-                          aria-label="Authenticator name"
-                          disabled={savingTotpName}
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-primary"
-                          disabled={savingTotpName}
-                          onClick={() => {
-                            const trimmed = totpNameDraft.trim();
-                            if (!trimmed) {
-                              setTotpNameError('Enter a name.');
-                              return;
-                            }
-                            if (!onRenameTOTP) return;
-                            setSavingTotpName(true);
-                            void onRenameTOTP(trimmed).then((res) => {
-                              setSavingTotpName(false);
-                              if (!res.ok) {
-                                setTotpNameError(res.error);
-                                return;
-                              }
-                              setEditingTotpName(false);
-                            });
-                          }}
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-secondary"
-                          disabled={savingTotpName}
-                          onClick={() => {
-                            setEditingTotpName(false);
-                            setTotpNameDraft(authenticatorName);
-                            setTotpNameError('');
-                          }}
-                        >
-                          Cancel
-                        </button>
-                        {totpNameError && (
-                          <FieldError id="mfa-totp-name-error">{totpNameError}</FieldError>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="mfa-credential-title-row">
-                        <span className="mfa-credential-name">{authenticatorName}</span>
-                        <span className="mfa-kind-badge mfa-badge-totp">TOTP</span>
-                        {onRenameTOTP && (
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-link"
-                            onClick={() => {
-                              setTotpNameDraft(authenticatorName);
-                              setTotpNameError('');
-                              setEditingTotpName(true);
-                            }}
-                          >
-                            Rename
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    <span className="mfa-credential-meta">
-                      {(() => {
-                        const addedAt = totpConfirmedAt ?? totpCreatedAt;
-                        return addedAt ? `Added ${new Date(addedAt).toLocaleDateString()}` : null;
-                      })()}
-                      {totpLastUsedAt &&
-                        ` · Last used ${new Date(totpLastUsedAt).toLocaleDateString()}`}
-                      {backupCodesRemaining !== undefined &&
-                        ` · ${backupCodesRemaining} backup code${backupCodesRemaining === 1 ? '' : 's'} remaining`}
-                    </span>
-                  </div>
-                  <div className="mfa-totp-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-secondary"
-                      onClick={() => setShowRevealModal(true)}
-                    >
-                      Reveal
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-secondary"
-                      onClick={() => setShowRotateModal(true)}
-                    >
-                      Rotate
-                    </button>
-                    {onResetTOTP && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger-outline"
-                        aria-disabled={isSoleRealFactor ? 'true' : undefined}
-                        aria-describedby={isSoleRealFactor ? 'mfa-sole-factor-hint' : undefined}
-                        onClick={() => {
-                          if (isSoleRealFactor) return;
-                          setActionModal({ type: 'reset-totp' });
-                        }}
-                      >
-                        Revoke
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {isSoleRealFactor && hasTotp && !hasWebauthn && (
-                  <p id="mfa-sole-factor-hint" className="mfa-action-hint">
-                    A minimum of one authenticator app, passkey, or security key is required on your
-                    account for security purposes. Add another method before revoking this one, or
-                    use Rotate to switch to a new app.
-                  </p>
-                )}
-              </div>
+              <TOTPCredentialRow
+                authenticatorName={authenticatorName}
+                addedAt={totpConfirmedAt ?? totpCreatedAt}
+                lastUsedAt={totpLastUsedAt}
+                backupCodesRemaining={backupCodesRemaining}
+                isSoleFactor={isSoleRealFactor}
+                hasWebauthn={hasWebauthn}
+                emailEnabled={hasEmail}
+                phoneEnabled={phoneEnrolled === true}
+                emailPhoneHardened={emailPhoneHardened === true}
+                onRename={onRenameTOTP}
+                onRevoke={onResetTOTP && (() => setActionModal({ type: 'reset-totp' }))}
+                onRefreshMFAStatus={onRefreshMFAStatus}
+              />
             )}
 
             {/* WebAuthn credential list with server-authoritative kind badges */}
@@ -1136,8 +1010,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               <div className="mfa-credential-list">
                 {tierCredentials.map((cred) => {
                   const isPasskey = isPasskeyCredential(cred);
-                  const disableRemove =
-                    isSoleRealFactor && !hasTotp && webauthnCredentials.length === 1;
                   return (
                     <div key={cred.id} className="mfa-credential-row">
                       <div className="mfa-credential-info">
@@ -1164,10 +1036,10 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                         <button
                           type="button"
                           className="btn btn-uniform btn-danger-outline"
-                          aria-disabled={disableRemove ? 'true' : undefined}
-                          aria-describedby={disableRemove ? 'mfa-sole-factor-hint' : undefined}
+                          aria-disabled={isSoleRealFactor ? 'true' : undefined}
+                          aria-describedby={isSoleRealFactor ? 'mfa-sole-factor-hint' : undefined}
                           onClick={() => {
-                            if (disableRemove) return;
+                            if (isSoleRealFactor) return;
                             setActionModal({
                               type: 'revoke-webauthn',
                               credentialId: cred.id,
@@ -1181,7 +1053,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     </div>
                   );
                 })}
-                {isSoleRealFactor && !hasTotp && webauthnCredentials.length === 1 && (
+                {isSoleRealFactor && (
                   <p id="mfa-sole-factor-hint" className="mfa-action-hint">
                     A minimum of one authenticator app, passkey, or security key is required on your
                     account for security purposes. Add another method before removing this one.
@@ -1595,34 +1467,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           onClose={clearActionModal}
           onAccepted={closeAcceptedAction}
         />
-      )}
-      {/* Reveal Current TOTP Token Modal */}
-      {showRevealModal && (
-        <React.Suspense fallback={null}>
-          <TOTPRevealModal
-            authenticatorName={authenticatorName}
-            onClose={() => setShowRevealModal(false)}
-            onVerified={onRefreshMFAStatus}
-          />
-        </React.Suspense>
-      )}
-
-      {/* Rotate TOTP Token Modal */}
-      {showRotateModal && (
-        <React.Suspense fallback={null}>
-          <TOTPRotateModal
-            currentName={authenticatorName}
-            hasWebauthn={hasWebauthn}
-            emailEnabled={hasEmail}
-            phoneEnabled={phoneEnrolled === true}
-            backupCodesRemaining={backupCodesRemaining}
-            onComplete={() => {
-              setShowRotateModal(false);
-              onRefreshMFAStatus?.();
-            }}
-            onClose={() => setShowRotateModal(false)}
-          />
-        </React.Suspense>
       )}
     </div>
   );

@@ -8,7 +8,6 @@ import { hasPendingDrafts, useDraftSettingsStore } from '../../stores/ui/draftSe
 import { apiFetch } from '../../services/system/apiClient';
 import { getApiBase } from '../../services/system/runtimeServerBase';
 import {
-  apiFetchInContext,
   apiRequestContextIsCurrent,
   captureApiRequestContext,
 } from '../../services/system/requestContext';
@@ -22,6 +21,9 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import PasswordChangeForm from '../Profile/PasswordChangeForm';
 import MFATierSelector, { WebAuthnCredential } from './MFATierSelector';
 import MFASetup from './MFASetup';
+import type { RefreshMFAStatus, RenameTOTPHandler } from './TOTPCredentialRow';
+import { NETWORK_ERROR_TEXT, serverText, SESSION_CHANGED_TEXT, totpRequest } from './totpRequest';
+import BackupEmailsSection from './BackupEmailsSection';
 import { submitMfaStepUp, type MfaSeamHandler } from './mfaStepUp';
 import ErrorBanner from './ErrorBanner';
 import BackupCodeDisplay from './BackupCodeDisplay';
@@ -113,11 +115,11 @@ interface MFAStatusFetchResult {
   recoveryHardened: boolean;
   backupRemaining: number | undefined;
   backupEmail: string;
-  authenticatorName: string;
+  /** `undefined` on a server that does not name authenticators. */
+  authenticatorName: string | undefined;
   totpCreatedAt: string | null;
   totpConfirmedAt: string | null;
   totpLastUsedAt: string | null;
-  minMfaRequired: boolean;
   credentials: WebAuthnCredential[];
 }
 
@@ -141,13 +143,12 @@ async function fetchMFAStatusData(): Promise<MFAStatusFetchResult | null> {
       backupRemaining: data.backup_codes_remaining,
       backupEmail: data.backup_email || '',
       authenticatorName:
-        typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
-          ? data.authenticator_name
-          : 'Authenticator App',
+        typeof data.authenticator_name === 'string'
+          ? data.authenticator_name.trim() || 'Authenticator App'
+          : undefined,
       totpCreatedAt: typeof data.totp_created_at === 'string' ? data.totp_created_at : null,
       totpConfirmedAt: typeof data.totp_confirmed_at === 'string' ? data.totp_confirmed_at : null,
       totpLastUsedAt: typeof data.totp_last_used_at === 'string' ? data.totp_last_used_at : null,
-      minMfaRequired: data.min_mfa_required === true,
       credentials: [],
     };
     const credRes = await apiFetch('/api/v1/mfa/webauthn/credentials');
@@ -322,11 +323,12 @@ const SessionCardActions: React.FC<{
 
 /** Inline display of backup code count with low-count warning styling. */
 const BackupCodesCount: React.FC<{ remaining: number | undefined }> = ({ remaining }) => {
-  const isLow = (remaining ?? 0) <= 2;
+  if (remaining === undefined) return <>Unknown</>;
+  const isLow = remaining <= 2;
   return (
     <>
       <strong className={isLow ? 'mfa-status-warn' : ''}>
-        {isLow ? `⚠ ${remaining ?? 0}` : remaining}
+        {isLow ? `⚠ ${remaining}` : remaining}
       </strong>{' '}
       / 8
     </>
@@ -686,11 +688,10 @@ const SecuritySection: React.FC = () => {
   const [mfaBackupRemaining, setMfaBackupRemaining] = useState<number | undefined>();
   const [mfaWebauthnCredentials, setMfaWebauthnCredentials] = useState<WebAuthnCredential[]>([]);
   const [mfaBackupEmail, setMfaBackupEmail] = useState('');
-  const [mfaAuthenticatorName, setMfaAuthenticatorName] = useState('Authenticator App');
+  const [mfaAuthenticatorName, setMfaAuthenticatorName] = useState<string>();
   const [mfaTotpCreatedAt, setMfaTotpCreatedAt] = useState<string | null>(null);
   const [mfaTotpConfirmedAt, setMfaTotpConfirmedAt] = useState<string | null>(null);
   const [mfaTotpLastUsedAt, setMfaTotpLastUsedAt] = useState<string | null>(null);
-  const [mfaMinMfaRequired, setMfaMinMfaRequired] = useState(false);
   // Whether the MFA state above is the server's (F8). Until it is, the tier
   // controls stay hidden: the empty defaults would read as "MFA is off",
   // undoing the server's fail-closed 500 on a status read it could not do.
@@ -698,11 +699,14 @@ const SecuritySection: React.FC = () => {
   const [mfaSetupMethod, setMfaSetupMethod] = useState<'totp' | 'webauthn' | 'email-sms' | null>(
     null
   );
-  const [webauthnCredentialType, setWebauthnCredentialType] = useState<
-    'hardware' | 'platform' | 'passkey'
-  >('hardware');
+  const [webauthnCredentialType, setWebauthnCredentialType] = useState<'hardware' | 'passkey'>(
+    'hardware'
+  );
   // A TOTP or key setup finished in this visit: what lets "Back to …" appear.
   const [mfaSetupCompleted, setMfaSetupCompleted] = useState(false);
+
+  // Loads the backup emails on first open only.
+  const [backupEmailsOpened, setBackupEmailsOpened] = useState(false);
 
   // Backup code reset modal
   const [showBackupReset, setShowBackupReset] = useState(false);
@@ -742,31 +746,39 @@ const SecuritySection: React.FC = () => {
     }
   }, [accessToken]);
 
-  const fetchMFAStatus = useCallback(async () => {
-    if (!accessToken) return;
-    const data = await fetchMFAStatusData();
-    // A failed read keeps the prior values (never clobbered with defaults) but
-    // is reported, and the controls built on them are hidden until a read
-    // succeeds — after a change, the prior values are known to be stale.
-    if (!data) {
-      setMfaStatusLoad('error');
-      return;
-    }
-    setMfaStatusLoad('ready');
-    setMfaMethods(data.methods);
-    useAuthStore.getState().setHasMfaEnabled?.(data.methods.length > 0);
-    setMfaRecoveryOnly(data.recoveryOnly);
-    setEmailPhoneHardened(data.emailPhoneHardened);
-    setRecoveryHardened(data.recoveryHardened);
-    setMfaBackupRemaining(data.backupRemaining);
-    setMfaBackupEmail(data.backupEmail);
-    setMfaAuthenticatorName(data.authenticatorName);
-    setMfaTotpCreatedAt(data.totpCreatedAt);
-    setMfaTotpConfirmedAt(data.totpConfirmedAt);
-    setMfaTotpLastUsedAt(data.totpLastUsedAt);
-    setMfaMinMfaRequired(data.minMfaRequired);
-    setMfaWebauthnCredentials(data.credentials);
-  }, [accessToken]);
+  const fetchMFAStatus = useCallback<(o?: { keepOnFailure?: boolean }) => Promise<void>>(
+    async ({ keepOnFailure = false } = {}) => {
+      if (!accessToken) return;
+      const data = await fetchMFAStatusData();
+      // A failed read keeps the prior values (never clobbered with defaults) but
+      // is reported, and the controls built on them are hidden until a read
+      // succeeds — after a change, the prior values are known to be stale.
+      // An open authenticator window asks to be kept: hiding the controls would
+      // close it, and lose the setup key it shows.
+      if (!data) {
+        if (!keepOnFailure) setMfaStatusLoad('error');
+        return;
+      }
+      setMfaStatusLoad('ready');
+      setMfaMethods(data.methods);
+      useAuthStore.getState().setHasMfaEnabled?.(data.methods.length > 0);
+      setMfaRecoveryOnly(data.recoveryOnly);
+      setEmailPhoneHardened(data.emailPhoneHardened);
+      setRecoveryHardened(data.recoveryHardened);
+      setMfaBackupRemaining(data.backupRemaining);
+      setMfaBackupEmail(data.backupEmail);
+      setMfaAuthenticatorName(data.authenticatorName);
+      setMfaTotpCreatedAt(data.totpCreatedAt);
+      setMfaTotpConfirmedAt(data.totpConfirmedAt);
+      setMfaTotpLastUsedAt(data.totpLastUsedAt);
+      setMfaWebauthnCredentials(data.credentials);
+    },
+    [accessToken]
+  );
+  const refreshMFAStatus = useCallback<RefreshMFAStatus>(
+    (options) => void fetchMFAStatus(options),
+    [fetchMFAStatus]
+  );
 
   // Hydrate the SSO Security toggle states from GET /users/me/security so the
   // switches reflect actual server state on mount. Preserves last-known state
@@ -1066,42 +1078,21 @@ const SecuritySection: React.FC = () => {
     return result;
   };
 
-  const handleRenameTOTP = async (
-    name: string
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
-    const capture = captureApiRequestContext();
-    try {
-      const res = await apiFetchInContext(
-        '/api/v1/mfa/totp',
-        {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ authenticator_name: name }),
-        },
-        capture
-      );
-      if (!apiRequestContextIsCurrent(capture)) {
-        return { ok: false, error: 'Your session changed. Please try again.' };
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        return {
-          ok: false,
-          error:
-            typeof data.error === 'string' && data.error.trim()
-              ? data.error
-              : 'Failed to rename authenticator.',
-        };
-      }
-      if (typeof data.authenticator_name === 'string' && data.authenticator_name.trim()) {
-        setMfaAuthenticatorName(data.authenticator_name);
-      } else {
-        setMfaAuthenticatorName(name.trim());
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error. Please try again.' };
+  const handleRenameTOTP: RenameTOTPHandler = async (name) => {
+    const result = await totpRequest(
+      '/api/v1/mfa/totp',
+      'PATCH',
+      { authenticator_name: name },
+      captureApiRequestContext()
+    );
+    if (result.kind === 'stale') return { ok: false, error: SESSION_CHANGED_TEXT };
+    if (result.kind === 'lost') return { ok: false, error: NETWORK_ERROR_TEXT };
+    if (!result.ok) {
+      return { ok: false, error: serverText(result.data, 'Failed to rename authenticator.') };
     }
+    const saved = result.data.authenticator_name;
+    setMfaAuthenticatorName((typeof saved === 'string' && saved.trim()) || name);
+    return { ok: true };
   };
 
   // MFA setup area — three-way branch extracted from the render tree so its
@@ -1161,7 +1152,6 @@ const SecuritySection: React.FC = () => {
           totpCreatedAt={mfaTotpCreatedAt}
           totpConfirmedAt={mfaTotpConfirmedAt}
           totpLastUsedAt={mfaTotpLastUsedAt}
-          minMfaRequired={mfaMinMfaRequired}
           onSetupTOTP={() => setMfaSetupMethod('totp')}
           onSetupWebAuthn={(credType) => {
             setWebauthnCredentialType(credType);
@@ -1170,7 +1160,7 @@ const SecuritySection: React.FC = () => {
           onSetupEmailSms={() => setMfaSetupMethod('email-sms')}
           onResetTOTP={handleResetTOTP}
           onRenameTOTP={handleRenameTOTP}
-          onRefreshMFAStatus={() => void fetchMFAStatus()}
+          onRefreshMFAStatus={refreshMFAStatus}
           onRevokeWebAuthnKey={handleRevokeWebAuthnKey}
           onDisableEmailSms={handleDisableEmailSms}
           onSetBackupEmail={handleSetBackupEmail}
@@ -1190,6 +1180,18 @@ const SecuritySection: React.FC = () => {
           }
         />
       )}
+      <details
+        className="backup-emails-disclosure"
+        onToggle={(e) => {
+          if (e.currentTarget.open && !backupEmailsOpened) setBackupEmailsOpened(true);
+        }}
+      >
+        <summary>Account &amp; Backup Emails</summary>
+        <BackupEmailsSection
+          autoLoad={backupEmailsOpened}
+          onChanged={() => void fetchMFAStatus()}
+        />
+      </details>
     </>
   );
 

@@ -6,6 +6,7 @@ import { deferred } from '../../../helpers/deferred';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { apiRequestContextIsCurrent } from '@/renderer/services/system/requestContext';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 // ── Service mock ─────────────────────────────────────────────────────────────
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -209,7 +210,18 @@ describe('MFATierSelector', () => {
   it('calls onSetupWebAuthn when unified Passkeys & Security Keys Set Up is clicked', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
     fireEvent.click(screen.getByRole('button', { name: 'Set Up Passkey or Security Key' }));
-    expect(defaultProps.onSetupWebAuthn).toHaveBeenCalled();
+    expect(defaultProps.onSetupWebAuthn).toHaveBeenCalledWith('hardware');
+  });
+
+  it('starts with a passkey on a server that supports them', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: { auth: { passkeysSupported: true } } as unknown as ReturnType<
+        typeof useClientConfigStore.getState
+      >['serverCapabilities'],
+    });
+    render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up Passkey or Security Key' }));
+    expect(defaultProps.onSetupWebAuthn).toHaveBeenCalledWith('passkey');
   });
 
   it('calls onSetupEmailSms when last resort Set Up is clicked', () => {
@@ -598,7 +610,6 @@ describe('MFATierSelector', () => {
             credential_name: 'MacBook Passkey',
             credential_type: 'platform',
             is_passkey: true,
-            effective_kind: 'passkey',
             backup_eligible: true,
             backup_state: true,
             created_at: '2026-01-01T00:00:00Z',

@@ -11,6 +11,7 @@ import {
   readOffers,
 } from '../../../helpers/stepUpApi';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import {
   apiRequestContextIsCurrent,
   type ApiRequestContext,
@@ -27,9 +28,7 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
 }));
 
 vi.mock('qrcode', () => ({
-  default: {
-    toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,mockQRCode'),
-  },
+  default: { toCanvas: vi.fn() },
 }));
 
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
@@ -138,6 +137,7 @@ const PATHS = {
   keyBegin: '/api/v1/mfa/webauthn/register/begin',
   inlineBegin: '/api/v1/mfa/webauthn/verify-inline/begin',
   keyFinish: '/api/v1/mfa/webauthn/register/finish',
+  keyFallback: '/api/v1/mfa/webauthn/register/fallback',
 } as const;
 
 const FIXTURE_PW = 'mypassword';
@@ -172,6 +172,8 @@ interface Scenario {
   recoveryKey?: Route;
   keyBegin?: Route;
   keyFinish?: Route;
+  /** Swaps a passkey registration for a security key's. */
+  keyFallback?: Route;
   /** The step-up's own security-key begin (`verify-inline`), not the registration's. */
   inlineBegin?: Route;
 }
@@ -193,6 +195,7 @@ function serve(scenario: Scenario = {}): Api {
     [PATHS.recoveryKey]: scenario.recoveryKey ?? ok,
     [PATHS.keyBegin]: scenario.keyBegin ?? (() => jsonResponse(200, CREATION_OPTIONS)),
     [PATHS.keyFinish]: scenario.keyFinish ?? ok,
+    [PATHS.keyFallback]: scenario.keyFallback ?? (() => jsonResponse(200, CREATION_OPTIONS)),
     ...(scenario.inlineBegin ? { [PATHS.inlineBegin]: scenario.inlineBegin } : {}),
   };
   installStepUpApi(mockApiFetch, {
@@ -302,6 +305,17 @@ function stubCreate(create: () => Promise<unknown>) {
   });
 }
 
+/** A server that advertises passkey sign-in. */
+function setPasskeysSupported() {
+  const current = useClientConfigStore.getState().serverCapabilities;
+  useClientConfigStore.setState({
+    serverCapabilities: {
+      ...current,
+      auth: { ...current?.auth, passkeysSupported: true },
+    } as typeof current,
+  });
+}
+
 const mockCredential = () => {
   const buffer = new Uint8Array([1, 2, 3]).buffer;
   return {
@@ -311,13 +325,6 @@ const mockCredential = () => {
     response: { attestationObject: buffer, clientDataJSON: buffer },
   };
 };
-
-/** Controls the browser capability exposed to the platform-enrollment gate. */
-function stubPlatformAuthenticator(available: boolean | Promise<boolean> = true) {
-  const isUserVerifyingPlatformAuthenticatorAvailable = vi.fn(() => Promise.resolve(available));
-  vi.stubGlobal('PublicKeyCredential', { isUserVerifyingPlatformAuthenticatorAvailable });
-  return isUserVerifyingPlatformAuthenticatorAvailable;
-}
 
 /** Password (and code) typed and Register Key pressed. */
 async function beginKey(withCode = false) {
@@ -333,7 +340,6 @@ describe('MFASetup', () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     vi.stubGlobal('isSecureContext', true);
-    stubPlatformAuthenticator();
     mockApiFetch.mockReset();
     useAuthStore.getState().setAccessToken('mock-token');
     serve();
@@ -1353,8 +1359,8 @@ describe('MFASetup', () => {
       expect(field).toHaveAttribute('placeholder', 'Key name (e.g. YubiKey 5, Google Titan)');
     });
 
-    it('gives the key name field an accessible label, with the platform placeholder', async () => {
-      renderKey({ credentialType: 'platform' });
+    it('gives the key name field an accessible label, with the passkey placeholder', async () => {
+      renderKey({ credentialType: 'passkey' });
       expect(await screen.findByLabelText('Key name')).toHaveAttribute(
         'placeholder',
         'Key name (e.g. MacBook Touch ID, Windows Hello)'
@@ -1437,17 +1443,17 @@ describe('MFASetup', () => {
     it('sends the typed key name, the credential type and the code on begin and finish', async () => {
       serve({ offers: ['totp'] });
       stubCreate(() => Promise.resolve(mockCredential()));
-      renderKey({ mfaActive: true, credentialType: 'platform' });
+      renderKey({ mfaActive: true, credentialType: 'passkey' });
       fireEvent.change(await screen.findByLabelText('Key name'), {
         target: { value: 'My Touch ID' },
       });
       await beginKey(true);
 
-      await screen.findByText('Security Key Registered!');
+      await screen.findByText('Passkey Registered!');
       expect(bodiesTo(mockApiFetch, PATHS.keyBegin)[0]).toEqual({
         credential_name: 'My Touch ID',
-        credential_type: 'platform',
-        allow_passkey_login: false,
+        credential_type: 'passkey',
+        allow_passkey_login: true,
         password: FIXTURE_PW,
         mfa_code: FIXTURE_OTP,
       });
@@ -1550,12 +1556,12 @@ describe('MFASetup', () => {
       expect(onComplete).toHaveBeenCalled();
     });
 
-    it('reaches the done step for a platform authenticator too', async () => {
+    it('reaches the done step for a passkey too', async () => {
       stubCreate(() => Promise.resolve(mockCredential()));
-      renderKey({ credentialType: 'platform' });
+      renderKey({ credentialType: 'passkey' });
       await screen.findByLabelText('Password');
       await beginKey();
-      expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
+      expect(await screen.findByText('Passkey Registered!')).toBeInTheDocument();
     });
 
     // The server exempts the registering session from the pre-MFA challenge for
@@ -1599,6 +1605,170 @@ describe('MFASetup', () => {
   // Begin spent the code or token that gated it, so a retry has to start at the
   // credentials step, with its banner. The stage remounts there: its read runs
   // again and the password and code it held are gone.
+
+  // ── Origins that cannot run WebAuthn, and what the key is for ──────────
+
+  it.each([
+    ['app://concord/index.html', true],
+    ['spa-cache://concord/index.html', true],
+    ['http://example.test', false],
+  ] as const)('offers no key registration on %s', (url, secure) => {
+    const original = location.href;
+    try {
+      jsdom.reconfigure({ url });
+      vi.stubGlobal('isSecureContext', secure);
+      renderKey();
+      expect(screen.getByText(/this page cannot register security keys/i)).toBeVisible();
+      expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+      expect(callsTo(PATHS.keyBegin)).toHaveLength(0);
+      click('Back to authentication methods');
+      expect(onCancel).toHaveBeenCalledOnce();
+    } finally {
+      jsdom.reconfigure({ url: original });
+    }
+  });
+
+  describe('choosing what the key is for', () => {
+    const passkey = () => screen.getByRole('radio', { name: /passkey/i });
+    const secondStep = () => screen.getByRole('radio', { name: /second-step/i });
+
+    it('registers a passkey when the person picks one', async () => {
+      setPasskeysSupported();
+      stubCreate(() => Promise.resolve(mockCredential()));
+      renderKey();
+      fireEvent.click(passkey());
+      expect(screen.getByRole('heading', { name: 'Add Passkey' })).toBeInTheDocument();
+      await beginKey();
+
+      expect(await screen.findByText('Passkey Registered!')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, PATHS.keyBegin)[0]).toMatchObject({
+        credential_name: 'Passkey',
+        credential_type: 'passkey',
+        allow_passkey_login: true,
+      });
+    });
+
+    it('registers a security key when the person switches away from a passkey', async () => {
+      setPasskeysSupported();
+      stubCreate(() => Promise.resolve(mockCredential()));
+      renderKey({ credentialType: 'passkey' });
+      fireEvent.click(secondStep());
+      await beginKey();
+
+      expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
+      expect(bodiesTo(mockApiFetch, PATHS.keyBegin)[0]).toMatchObject({
+        credential_type: 'hardware',
+        allow_passkey_login: false,
+      });
+    });
+
+    it('offers no passkey on a server without passkey sign-in', () => {
+      renderKey();
+      expect(passkey()).toBeDisabled();
+      expect(screen.getByText('This server does not support passkeys.')).toBeInTheDocument();
+      expect(secondStep()).toBeChecked();
+    });
+  });
+
+  describe('a passkey that becomes a security key', () => {
+    const DOWNGRADED = /could not complete passkey verification/i;
+    const domError = (name: string) => Promise.reject(new DOMException('refused', name));
+
+    /** The first ceremony fails as named; the next one succeeds. */
+    function failFirstCeremony(name: string) {
+      let ceremonies = 0;
+      stubCreate(() => (++ceremonies === 1 ? domError(name) : Promise.resolve(mockCredential())));
+    }
+
+    it.each(['ConstraintError', 'NotSupportedError'])(
+      'switches by itself, and says so, when the device answers %s',
+      async (name) => {
+        failFirstCeremony(name);
+        renderKey({ credentialType: 'passkey' });
+        await beginKey();
+
+        expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
+        expect(screen.getByText(DOWNGRADED)).toBeInTheDocument();
+        expect(callsTo(PATHS.keyFallback)).toHaveLength(1);
+        expect(callsTo(PATHS.keyBegin)).toHaveLength(1);
+        expect(bodiesTo(mockApiFetch, PATHS.keyFinish)).toEqual([
+          expect.objectContaining({ credential_name: 'Security Key' }),
+        ]);
+      }
+    );
+
+    it('waits for the person after a closed prompt, and then blames no device', async () => {
+      failFirstCeremony('NotAllowedError');
+      renderKey({ credentialType: 'passkey' });
+      await beginKey();
+
+      const choose = await screen.findByRole('button', {
+        name: 'Register as Security Key instead',
+      });
+      expect(callsTo(PATHS.keyFallback)).toHaveLength(0);
+      fireEvent.click(choose);
+
+      expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
+      expect(screen.queryByText(DOWNGRADED)).not.toBeInTheDocument();
+      expect(callsTo(PATHS.keyFallback)).toHaveLength(1);
+    });
+
+    it('never retries a security key that the device refuses', async () => {
+      stubCreate(() => domError('ConstraintError'));
+      renderKey();
+      await beginKey();
+
+      // jsdom's DOMException is no `Error`, so the generic text shows here.
+      expect(await screen.findByText(/^(refused|Registration failed)$/)).toBeInTheDocument();
+      expect(callsTo(PATHS.keyFallback)).toHaveLength(0);
+    });
+
+    it.each([
+      ['the server refuses', () => jsonResponse(409, { error: 'Start again.' }), 'Start again.'],
+      [
+        'the server answers without options',
+        () => jsonResponse(200, {}),
+        'Server returned invalid Security Key registration options.',
+      ],
+    ] as const)('returns to the password step when %s', async (_why, keyFallback, message) => {
+      serve({ keyFallback });
+      failFirstCeremony('ConstraintError');
+      renderKey({ credentialType: 'passkey' });
+      await beginKey();
+
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.getByLabelText('Password')).toBeInTheDocument();
+      expect(navigator.credentials.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no second prompt when Cancel is pressed during the switch', async () => {
+      const fallback = deferred<Response>();
+      serve({ keyFallback: () => fallback.promise });
+      failFirstCeremony('ConstraintError');
+      renderKey({ credentialType: 'passkey' });
+      await beginKey();
+      await waitFor(() => expect(callsTo(PATHS.keyFallback)).toHaveLength(1));
+
+      click('Cancel');
+      await act(async () => fallback.resolve(jsonResponse(200, CREATION_OPTIONS)));
+
+      expect(screen.getByLabelText('Password')).toBeInTheDocument();
+      expect(navigator.credentials.create).toHaveBeenCalledTimes(1);
+      expect(callsTo(PATHS.keyFinish)).toHaveLength(0);
+    });
+
+    it('believes the server when it stored a passkey as a security key', async () => {
+      serve({
+        keyFinish: () => jsonResponse(200, { is_passkey: false, downgraded_from_passkey: true }),
+      });
+      stubCreate(() => Promise.resolve(mockCredential()));
+      renderKey({ credentialType: 'passkey' });
+      await beginKey();
+
+      expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
+      expect(screen.getByText(DOWNGRADED)).toBeInTheDocument();
+    });
+  });
 
   describe('a failed key ceremony returns to the password step', () => {
     it('on a generic credentials.create error', async () => {

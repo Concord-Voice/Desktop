@@ -1,133 +1,157 @@
-import React from 'react';
-import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
+import { vi } from 'vitest';
+import { resetAllStores } from '../../../helpers/store-helpers';
+import { deferred } from '../../../helpers/deferred';
+import { bodiesTo, jsonResponse } from '../../../helpers/stepUpApi';
+import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import TOTPRevealModal from '@/renderer/components/Settings/TOTPRevealModal';
 
-const apiFetchInContextMock = vi.fn();
-const apiRequestContextIsCurrentMock = vi.fn(() => true);
-
-vi.mock('../../../../src/renderer/services/system/requestContext', () => ({
-  apiFetchInContext: (...args: unknown[]) => apiFetchInContextMock(...args),
-  apiRequestContextIsCurrent: () => apiRequestContextIsCurrentMock(),
-  captureApiRequestContext: () => ({
-    userId: 'u1',
-    authGeneration: 1,
-    serverSelection: { apiBase: 'https://api.example' },
-  }),
-  isAbortError: () => false,
+const mockApiFetch = vi.fn();
+vi.mock('@/renderer/services/system/apiClient', () => ({
+  apiFetch: (...args: unknown[]) => mockApiFetch(...args),
 }));
+vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn() } }));
 
-vi.mock('../../../../src/renderer/components/Settings/QRCodeCanvas', () => ({
-  default: ({ ariaLabel }: { ariaLabel?: string }) => (
-    <div data-testid="qr-canvas" aria-label={ariaLabel} />
-  ),
-}));
+const PATH = '/api/v1/mfa/totp/reveal';
+const KEY = 'AAAABBBBCCCCDDDD'; // pragma: allowlist secret
+const REVEALED = {
+  secret: KEY,
+  otpauth_url: 'otpauth://totp/Concord:alice',
+  authenticator_name: 'Work app',
+};
+const CHANGED = 'Your session changed. Close this window and try again.';
 
-import { ModalProvider } from '../../../../src/renderer/components/ui/ModalContext';
-import TOTPRevealModal from '../../../../src/renderer/components/Settings/TOTPRevealModal';
-
-function renderWithModal(ui: React.ReactElement) {
-  return render(<ModalProvider>{ui}</ModalProvider>);
-}
-
-function fillTotpDigits(code: string) {
-  code.split('').forEach((digit, idx) => {
-    fireEvent.change(screen.getByLabelText(`Digit ${idx + 1}`), { target: { value: digit } });
-  });
-}
-
-function mockRevealResponse() {
-  apiFetchInContextMock.mockResolvedValueOnce(
-    new Response(
-      JSON.stringify({
-        secret: 'JBSWY3DPEHPK3PXP',
-        qr_code_url: undefined,
-        otpauth_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
-        authenticator_name: '1Password',
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
-    )
+const onClose = vi.fn();
+const onVerified = vi.fn();
+const open = () =>
+  render(
+    <TOTPRevealModal authenticatorName="Old name" onClose={onClose} onVerified={onVerified} />
   );
+const passwordField = () => screen.getByLabelText<HTMLInputElement>('Account password');
+const typeCode = () =>
+  [...'123456'].forEach((digit, i) =>
+    fireEvent.change(screen.getByLabelText(`Digit ${i + 1}`), { target: { value: digit } })
+  );
+const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Reveal Token' }));
+
+function fillAndSubmit() {
+  fireEvent.change(passwordField(), { target: { value: 'fixture-pw' } });
+  typeCode();
+  submit();
 }
 
 describe('TOTPRevealModal', () => {
   beforeEach(() => {
-    apiFetchInContextMock.mockReset();
-    apiRequestContextIsCurrentMock.mockReturnValue(true);
+    resetAllStores();
+    vi.clearAllMocks();
+    mockApiFetch.mockReset().mockImplementation(async () => jsonResponse(200, REVEALED));
+    useAuthStore.getState().setAccessToken('mock-token');
   });
-
   afterEach(() => {
-    cleanup();
     vi.useRealTimers();
   });
 
-  it('reveals masked secret after password + exact 6-digit TOTP and toggles visibility', async () => {
-    mockRevealResponse();
-    renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
+  it('shows the key for the password and the exact current code', async () => {
+    open();
+    fillAndSubmit();
 
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fillTotpDigits('123456');
-    fireEvent.click(screen.getByRole('button', { name: 'Reveal Token' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
-    });
-
-    expect(apiFetchInContextMock).toHaveBeenCalledWith(
-      '/api/v1/mfa/totp/reveal',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ password: 'pw123', code: '123456' }),
-      }),
-      expect.anything()
-    );
-
-    expect(screen.getByTestId('totp-reveal-secret').textContent).toContain('3PXP');
-    expect(screen.getByTestId('totp-reveal-secret').textContent).not.toBe('JBSWY3DPEHPK3PXP');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
-    expect(screen.getByTestId('totp-reveal-secret').textContent).toBe('JBSWY3DPEHPK3PXP');
+    expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'QR code for Work app' })).toBeInTheDocument();
+    expect(bodiesTo(mockApiFetch, PATH)).toEqual([{ password: 'fixture-pw', code: '123456' }]); // pragma: allowlist secret
+    expect(onVerified).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('wipes revealed secret on window blur', async () => {
-    mockRevealResponse();
-    renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fillTotpDigits('123456');
-    fireEvent.click(screen.getByRole('button', { name: 'Reveal Token' }));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
-    });
-
-    act(() => {
-      window.dispatchEvent(new Event('blur'));
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
-    });
-    expect(screen.getByText(/hidden because the window lost focus/i)).toBeInTheDocument();
+  it('asks for what is missing before it sends anything', () => {
+    open();
+    submit();
+    expect(screen.getByText('Enter your account password.')).toBeInTheDocument();
+    fireEvent.change(passwordField(), { target: { value: 'fixture-pw' } });
+    submit();
+    expect(
+      screen.getByText('Enter the 6-digit code from this authenticator app.')
+    ).toBeInTheDocument();
+    expect(mockApiFetch).not.toHaveBeenCalled();
   });
 
-  it('auto-wipes revealed secret after 60 seconds', async () => {
-    mockRevealResponse();
-    renderWithModal(<TOTPRevealModal authenticatorName="1Password" onClose={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Account password'), { target: { value: 'pw123' } });
-    fillTotpDigits('123456');
+  it('shows a refusal, keeps the password and empties the code', async () => {
+    mockApiFetch.mockImplementation(async () => jsonResponse(403, { error: 'Wrong code.' }));
+    open();
+    fillAndSubmit();
 
+    expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
+    expect(passwordField().value).toBe('fixture-pw');
+    expect(screen.getByLabelText('Digit 1')).toHaveValue('');
+    expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'no answer arrives',
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      "Couldn't reach the server. Check your connection and try again.",
+    ],
+    [
+      'the answer has no key',
+      () => Promise.resolve(jsonResponse(200, { secret: KEY })),
+      'Server returned an incomplete setup key.',
+    ],
+    [
+      'the refusal has no text',
+      () => Promise.resolve(jsonResponse(500)),
+      'Unable to reveal the authenticator setup key.',
+    ],
+  ])('says so when %s', async (_why, answer, message) => {
+    mockApiFetch.mockImplementation(answer);
+    open();
+    fillAndSubmit();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+  });
+
+  it('shows no key to another account that signed in meanwhile', async () => {
+    const answer = deferred<Response>();
+    mockApiFetch.mockImplementation(() => answer.promise);
+    open();
+    fillAndSubmit();
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledOnce());
+    useAuthStore.getState().setAccessToken('other-account-token');
+    await act(async () => answer.resolve(jsonResponse(200, REVEALED)));
+
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+    expect(passwordField().value).toBe('');
+    expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  /** Reveals under fake timers. */
+  async function revealWithTimers() {
     vi.useFakeTimers();
-    fireEvent.click(screen.getByRole('button', { name: 'Reveal Token' }));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
+    open();
+    fillAndSubmit();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
+  }
 
+  it('removes the key after 60 seconds and asks again', async () => {
+    await revealWithTimers();
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(screen.getByText('Auto-hiding in 30s')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(30_000));
+
+    expect(screen.getByText('Setup key hidden after 60 seconds.')).toBeInTheDocument();
+    expect(passwordField()).toHaveFocus();
+    expect(passwordField().value).toBe('');
+  });
+
+  it('removes the key when the account changes', async () => {
+    await revealWithTimers();
     act(() => {
-      vi.advanceTimersByTime(61_000);
+      useAuthStore.getState().setAccessToken('other-account-token');
+      vi.advanceTimersByTime(1000);
     });
-
-    expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
-    expect(screen.getByText(/hidden after 60 seconds/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
   });
 });
