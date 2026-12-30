@@ -84,6 +84,7 @@ describe('requireSupportedVersion', () => {
 
   it.each([
     ['an error', { error: 'rate limited' }, 429],
+    ['a missing route', {}, 404],
     ['an unusable body', { minVersion: 7 }, 200],
     ['a malformed minimum', { minVersion: 'v9.0.0' }, 200],
   ])('refuses on %s from the server', async (_name, body, status) => {

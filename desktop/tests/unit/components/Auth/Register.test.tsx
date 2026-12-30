@@ -1,6 +1,9 @@
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
-import { setRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
+import {
+  resetRuntimeServerBase,
+  setRuntimeServerBase,
+} from '@/renderer/services/system/runtimeServerBase';
 import { vi } from 'vitest';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
@@ -123,6 +126,7 @@ describe('Register', () => {
     vi.clearAllMocks();
     e2eeState.initialized = false;
     resetAllStores();
+    resetRuntimeServerBase();
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
       features: {},
