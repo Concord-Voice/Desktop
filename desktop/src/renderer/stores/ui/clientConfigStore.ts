@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { createStore } from '../../utils/runtime/createStore';
-import type { ServiceDescriptorSnapshot } from '../../../shared/serviceDescriptor';
+import {
+  defaultLocalRecoveryModes,
+  type AgePolicy,
+  type EmailPolicy,
+  type LocalRecoveryMode,
+  type ServiceDescriptorSnapshot,
+} from '../../../shared/serviceDescriptor';
+
+export type { AgePolicy, EmailPolicy, LocalRecoveryMode };
 
 // Mirrors the backend ClientConfigResponse from services/control-plane/internal/clientconfig/handlers.go
 
@@ -82,11 +90,24 @@ export type PhoneMfaCapability = z.infer<typeof phoneMfaSchema>;
  * than in clientConfigService because the service already imports the store,
  * and the reverse edge would be a cycle.
  */
+const localRecoveryModeSchema = z.enum(['email', 'recovery_key', 'trusted_device', 'admin_token']);
+
 export const ServerCapabilitiesSchema = z.object({
   auth: z.object({
     oauthProviders: z.array(z.string()),
     // A bad optional disclosure must disable only phone, preserving email and OAuth.
     phoneMfa: phoneMfaSchema.optional().catch(undefined),
+    emailVerificationRequired: z.boolean().optional(),
+    serviceInviteRequired: z.boolean().optional(),
+    emailPolicy: z.enum(['required', 'optional', 'disabled']).optional().catch(undefined),
+    agePolicy: z.enum(['enabled', 'disabled']).optional().catch(undefined),
+    localRecoveryModes: z
+      .array(z.string())
+      .transform((modes) =>
+        modes.filter((m): m is LocalRecoveryMode => localRecoveryModeSchema.safeParse(m).success)
+      )
+      .optional()
+      .catch(undefined),
     mfaRequiredAtSignup: z.boolean().optional(),
     passkeysSupported: z.boolean().optional(),
     termsUrl: disclosureUrl.optional(),
@@ -459,6 +480,71 @@ export function useLegalUrls(): {
     privacyPolicyUrl: privacyPolicyUrl ?? DEFAULT_PRIVACY_POLICY_URL,
     mobilePolicyUrl: mobilePolicyUrl ?? DEFAULT_MOBILE_POLICY_URL,
   };
+}
+
+export interface EffectiveRegistrationPolicy {
+  emailPolicy: EmailPolicy;
+  agePolicy: AgePolicy;
+  serviceInviteRequired: boolean;
+  localRecoveryModes: readonly LocalRecoveryMode[];
+  isSelfHosted: boolean;
+  hasServerTermsUrl: boolean;
+  hasServerPrivacyPolicyUrl: boolean;
+}
+
+export function selectEffectiveRegistrationPolicy(state: {
+  serverCapabilities: ServerCapabilities | null;
+  serviceDescriptor: ServiceDescriptorSnapshot | null;
+}): EffectiveRegistrationPolicy {
+  const capAuth = state.serverCapabilities?.auth;
+  const reg = state.serviceDescriptor?.registration;
+  const isSelfHosted =
+    state.serviceDescriptor?.service.instanceType === 'self-hosted' ||
+    state.serviceDescriptor?.capabilities.entitlementMode === 'self-hosted-unlocked';
+  const emailVerificationRequired =
+    capAuth?.emailVerificationRequired ?? reg?.emailVerificationRequired ?? true;
+  const emailPolicy: EmailPolicy =
+    capAuth?.emailPolicy ??
+    reg?.emailPolicy ??
+    (emailVerificationRequired ? 'required' : 'optional');
+  const agePolicy: AgePolicy = capAuth?.agePolicy ?? reg?.agePolicy ?? 'enabled';
+  const serviceInviteRequired =
+    capAuth?.serviceInviteRequired ?? reg?.serviceInviteRequired ?? false;
+  const rawModes = capAuth?.localRecoveryModes;
+  const localRecoveryModes =
+    rawModes && rawModes.length > 0
+      ? rawModes
+      : (reg?.localRecoveryModes ?? defaultLocalRecoveryModes(emailPolicy, isSelfHosted));
+  const hasServerTermsUrl = Boolean(capAuth?.termsUrl || reg?.termsUrl);
+  const hasServerPrivacyPolicyUrl = Boolean(capAuth?.privacyPolicyUrl || reg?.privacyPolicyUrl);
+  return {
+    emailPolicy,
+    agePolicy,
+    serviceInviteRequired,
+    localRecoveryModes,
+    isSelfHosted,
+    hasServerTermsUrl,
+    hasServerPrivacyPolicyUrl,
+  };
+}
+
+export function useRegistrationPolicy(): EffectiveRegistrationPolicy {
+  const serverCapabilities = useClientConfigStore((s) => s.serverCapabilities);
+  const serviceDescriptor = useClientConfigStore((s) => s.serviceDescriptor);
+  return selectEffectiveRegistrationPolicy({ serverCapabilities, serviceDescriptor });
+}
+
+export function isEmailVerificationGateSatisfied(
+  user: { email_verified?: boolean; has_email?: boolean; email?: string } | null | undefined,
+  emailPolicy: EmailPolicy
+): boolean {
+  if (emailPolicy === 'disabled') return true;
+  const userHasEmail =
+    typeof user?.has_email === 'boolean'
+      ? user.has_email
+      : Boolean(typeof user?.email === 'string' && user.email.trim());
+  if (emailPolicy === 'optional' && !userHasEmail) return true;
+  return user?.email_verified !== false;
 }
 
 /** The per-file attachment limit a self-hosted operator set for everyone, or

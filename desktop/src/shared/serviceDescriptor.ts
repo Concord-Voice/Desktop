@@ -25,6 +25,54 @@ const CONTROL_OR_BIDI_RE =
 export const SUPPORTED_DESCRIPTOR_SCHEMA_VERSION = 1;
 export const SUPPORTED_PROTOCOL_VERSION = 1;
 
+export type EmailPolicy = 'required' | 'optional' | 'disabled';
+export type AgePolicy = 'enabled' | 'disabled';
+export type LocalRecoveryMode = 'email' | 'recovery_key' | 'trusted_device' | 'admin_token';
+
+const EmailPolicySchema = z.enum(['required', 'optional', 'disabled']);
+const AgePolicySchema = z.enum(['enabled', 'disabled']);
+const LocalRecoveryModeSchema = z.enum(['email', 'recovery_key', 'trusted_device', 'admin_token']);
+
+export function defaultLocalRecoveryModes(
+  emailPolicy: EmailPolicy,
+  isSelfHosted: boolean
+): LocalRecoveryMode[] {
+  if (emailPolicy === 'disabled') {
+    return isSelfHosted
+      ? ['recovery_key', 'trusted_device', 'admin_token']
+      : ['recovery_key', 'trusted_device'];
+  }
+  if (emailPolicy === 'optional' && isSelfHosted) {
+    return ['email', 'recovery_key', 'trusted_device', 'admin_token'];
+  }
+  return ['email', 'recovery_key', 'trusted_device'];
+}
+
+function resolveEmailPolicy(raw: unknown, emailVerificationRequired: boolean): EmailPolicy {
+  const parsed = EmailPolicySchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  return emailVerificationRequired ? 'required' : 'optional';
+}
+
+function resolveAgePolicy(raw: unknown): AgePolicy {
+  const parsed = AgePolicySchema.safeParse(raw);
+  return parsed.success ? parsed.data : 'enabled';
+}
+
+function resolveLocalRecoveryModes(
+  raw: unknown,
+  emailPolicy: EmailPolicy,
+  isSelfHosted: boolean
+): LocalRecoveryMode[] {
+  if (Array.isArray(raw)) {
+    const valid = raw.filter(
+      (m): m is LocalRecoveryMode => LocalRecoveryModeSchema.safeParse(m).success
+    );
+    if (valid.length > 0) return valid;
+  }
+  return defaultLocalRecoveryModes(emailPolicy, isSelfHosted);
+}
+
 function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   if (depth > 8) return undefined;
   if (
@@ -90,6 +138,10 @@ const ServiceDescriptorPayloadSchema = z.object({
   registration: z.object({
     mode: z.string().min(1).max(32),
     emailVerificationRequired: z.boolean(),
+    serviceInviteRequired: z.boolean().optional(),
+    emailPolicy: EmailPolicySchema.optional(),
+    agePolicy: AgePolicySchema.optional(),
+    localRecoveryModes: z.array(z.string().max(32)).max(8).optional(),
     mfaRequiredAtSignup: z.boolean(),
     termsUrl: OptionalHttpUrl.optional(),
     privacyPolicyUrl: OptionalHttpUrl.optional(),
@@ -146,7 +198,13 @@ export interface ServiceDescriptorSnapshot {
   readonly registration: {
     readonly mode: string;
     readonly emailVerificationRequired: boolean;
+    readonly serviceInviteRequired: boolean;
+    readonly emailPolicy: EmailPolicy;
+    readonly agePolicy: AgePolicy;
+    readonly localRecoveryModes: readonly LocalRecoveryMode[];
     readonly mfaRequiredAtSignup: boolean;
+    readonly termsUrl?: string | null;
+    readonly privacyPolicyUrl?: string | null;
   };
   readonly auth: {
     readonly oauthProviders: readonly string[];
@@ -222,11 +280,29 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
             : null,
         minSpaVersion: d.compatibility.minSpaVersion || null,
       },
-      registration: {
-        mode: d.registration.mode,
-        emailVerificationRequired: d.registration.emailVerificationRequired,
-        mfaRequiredAtSignup: d.registration.mfaRequiredAtSignup,
-      },
+      registration: (() => {
+        const isSelfHosted = d.service.instanceType === 'self-hosted';
+        const emailPolicy = resolveEmailPolicy(
+          d.registration.emailPolicy,
+          d.registration.emailVerificationRequired
+        );
+        return {
+          mode: d.registration.mode,
+          emailVerificationRequired: d.registration.emailVerificationRequired,
+          serviceInviteRequired:
+            d.registration.serviceInviteRequired ?? d.registration.mode === 'invite_only',
+          emailPolicy,
+          agePolicy: resolveAgePolicy(d.registration.agePolicy),
+          localRecoveryModes: resolveLocalRecoveryModes(
+            d.registration.localRecoveryModes,
+            emailPolicy,
+            isSelfHosted
+          ),
+          mfaRequiredAtSignup: d.registration.mfaRequiredAtSignup,
+          termsUrl: d.registration.termsUrl || null,
+          privacyPolicyUrl: d.registration.privacyPolicyUrl || null,
+        };
+      })(),
       auth: {
         oauthProviders: [...d.auth.oauthProviders],
         ...(d.auth.phoneMfa !== undefined ? { phoneMfa: d.auth.phoneMfa } : {}),
@@ -328,11 +404,32 @@ export function synthesizeLegacyServiceDescriptor(
       minIpcContract: null,
       minSpaVersion: null,
     },
-    registration: {
-      mode: 'open',
-      emailVerificationRequired: auth.emailVerificationRequired !== false,
-      mfaRequiredAtSignup: auth.mfaRequiredAtSignup === true,
-    },
+    registration: (() => {
+      const isSelfHosted = instanceType === 'self-hosted';
+      const emailVerificationRequired = auth.emailVerificationRequired !== false;
+      const emailPolicy = resolveEmailPolicy(auth.emailPolicy, emailVerificationRequired);
+      return {
+        mode: isSelfHosted ? 'invite_only' : 'open',
+        emailVerificationRequired,
+        serviceInviteRequired:
+          typeof auth.serviceInviteRequired === 'boolean'
+            ? auth.serviceInviteRequired
+            : isSelfHosted,
+        emailPolicy,
+        agePolicy: resolveAgePolicy(auth.agePolicy),
+        localRecoveryModes: resolveLocalRecoveryModes(
+          auth.localRecoveryModes,
+          emailPolicy,
+          isSelfHosted
+        ),
+        mfaRequiredAtSignup: auth.mfaRequiredAtSignup === true,
+        termsUrl: typeof auth.termsUrl === 'string' && auth.termsUrl ? auth.termsUrl : null,
+        privacyPolicyUrl:
+          typeof auth.privacyPolicyUrl === 'string' && auth.privacyPolicyUrl
+            ? auth.privacyPolicyUrl
+            : null,
+      };
+    })(),
     auth: {
       oauthProviders: Array.isArray(auth.oauthProviders)
         ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)

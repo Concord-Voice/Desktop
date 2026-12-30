@@ -243,6 +243,47 @@ only be in one call.
 or self-hosted service you connect to (settled by
 [#88](https://github.com/Concord-Voice/Desktop/issues/88)).
 
+## Local Email, Age, and Recovery Policies
+
+Self-hosted control planes advertise their admission and account policies in
+`GET /api/v1/service/descriptor` (`registration`) and `GET /api/v1/server/capabilities`
+(`auth`). Desktop reads these fields (`emailPolicy`, `agePolicy`,
+`serviceInviteRequired`, `localRecoveryModes`) and adapts local authentication
+forms without weakening CVNet (SaaS) defaults:
+
+- **Email policy (`EMAIL_POLICY`):**
+  - `required` (mandatory on CVNet/SaaS): Email is collected, validated, and
+    verified before entering the app.
+  - `optional` (self-hosted default): Email is optional on registration; users
+    may sign in with either their email or username. Accounts without an email
+    (`has_email: false`) bypass the email-verification screen.
+  - `disabled` (self-hosted only): Registration hides the email input and never
+    collects or transmits an email address; sign-in accepts only a username (any
+    `@` input is rejected before submit). Direct no-email registration admits
+    the session immediately after E2EE key initialization and keychain storage.
+- **Age policy (`AGE_POLICY`):**
+  - `enabled` (mandatory on CVNet/SaaS): Registration enforces the 16+ checkbox
+    and regional jurisdiction checks; Settings offers DOB verification.
+  - `disabled` (self-hosted default): Registration omits the 16+ checkbox,
+    residency certification, and age-policy fetch; **Settings › Account** displays
+    an informational notice instead of DOB inputs. Servers return
+    `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
+- **Service invite code (`serviceInviteRequired`):** When advertised by a
+  self-hosted server, registration displays a required **Service Invite Code**
+  field and transmits `service_invite_code`.
+- **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
+  Policy checkboxes are displayed and required only when the server advertises
+  the corresponding URL. CVNet always displays and requires both.
+- **Operator local recovery tokens (`localRecoveryModes`):** When email recovery
+  is disabled (or when `admin_token` is advertised alongside `optional` email),
+  **Account Recovery** supports redeeming a single-use, credential-epoch-bound
+  token issued by the server operator (`control-plane admin issue-user-recovery`)
+  via `POST /api/v1/auth/recovery/verify-local`. Enrolled MFA challenges,
+  recovery-key unwrapping, and reset-account flows remain enforced identically.
+
+Implemented across `Concord-Voice/Self-Hosted#935` and `Concord-Voice/Desktop`
+for [Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116).
+
 ## TLS Modes
 
 - **Let's Encrypt / public CA:** supported.

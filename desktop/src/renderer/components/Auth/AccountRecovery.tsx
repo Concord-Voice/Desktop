@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { useMFAChallengeStore } from '../../stores/auth/mfaChallengeStore';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
-import { usePhoneMfa } from '../../stores/ui/clientConfigStore';
+import { usePhoneMfa, useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 import { eligiblePhoneOffer } from './PhoneChallenge';
 import {
   unwrapWithRecoveryKey,
@@ -36,7 +36,13 @@ import './Login.css';
 import ConcordWordmark from './ConcordWordmark';
 
 type RecoveryStep =
-  'email' | 'verify' | 'recovery-key' | 'device-waiting' | 'reset-warning' | 'new-password';
+  | 'email'
+  | 'local-token'
+  | 'verify'
+  | 'recovery-key'
+  | 'device-waiting'
+  | 'reset-warning'
+  | 'new-password';
 
 interface AccountRecoveryProps {
   onBack: () => void;
@@ -69,8 +75,14 @@ const RecoveryChallengeSchema = z.object({
 
 const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete }) => {
   const phoneMfa = usePhoneMfa();
-  const [step, setStep] = useState<RecoveryStep>('email');
+  const { emailPolicy, localRecoveryModes } = useRegistrationPolicy();
+  const supportsEmailRecovery = emailPolicy !== 'disabled' && localRecoveryModes.includes('email');
+  const supportsAdminTokenRecovery = localRecoveryModes.includes('admin_token');
+  const initialStep: RecoveryStep = supportsEmailRecovery ? 'email' : 'local-token';
+  const [step, setStep] = useState<RecoveryStep>(initialStep);
   const [email, setEmail] = useState('');
+  const [localUsername, setLocalUsername] = useState('');
+  const [localRecoveryToken, setLocalRecoveryToken] = useState('');
   const [code, setCode] = useState('');
   const [recoveryToken, setRecoveryToken] = useState('');
   const [hasRecoveryKey, setHasRecoveryKey] = useState(false);
@@ -144,13 +156,14 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       setConfirmPassword('');
       setAcknowledgeDataLoss(false);
       setCode('');
-      setStep('email');
+      setLocalRecoveryToken('');
+      setStep(supportsEmailRecovery ? 'email' : 'local-token');
       loadingAttemptRef.current++;
       setLoading(false);
       setError('Recovery context changed. Start again.');
       return false;
     },
-    [cancelDeviceRecovery, retainRecoveredPkcs8]
+    [cancelDeviceRecovery, retainRecoveredPkcs8, supportsEmailRecovery]
   );
   const continueRecovery = (next: RecoveryStep) => {
     if (recoveryIsCurrent()) setStep(next);
@@ -220,8 +233,13 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     );
     if (offered.length === 0 || (offered.includes('webauthn') && !webauthn)) {
       setCode('');
-      setStep('email');
-      throw new Error('Recovery verification is unavailable. Request a new email code.');
+      setLocalRecoveryToken('');
+      setStep(supportsEmailRecovery ? 'email' : 'local-token');
+      throw new Error(
+        supportsEmailRecovery
+          ? 'Recovery verification is unavailable. Request a new email code.'
+          : 'Recovery verification is unavailable. Request a new recovery token.'
+      );
     }
     recordChallengeIssuer(token, selection);
     recoveryChallengeRef.current = token;
@@ -246,13 +264,59 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
         useMFAChallengeStore.getState().completeChallenge({ verified: false }, challengeToken);
       }
       setCode('');
-      setStep('email');
+      setLocalRecoveryToken('');
+      setStep(supportsEmailRecovery ? 'email' : 'local-token');
     }
     setError(err instanceof Error ? err.message : 'Verification failed');
   };
 
-  // Step 2: Verify code
-  const handleVerifyCode = async () => {
+  const applyVerifiedRecoveryResponse = async (
+    res: Response,
+    selection: ReturnType<typeof captureRuntimeServerSelection>,
+    assertCurrent: () => void,
+    fallbackError: string
+  ) => {
+    let payload: unknown = await res.json();
+    assertCurrent();
+    if (!res.ok) {
+      const failure = z.object({ error: z.string() }).safeParse(payload);
+      throw new Error(failure.success ? failure.data.error : fallbackError);
+    }
+    const challenge = RecoveryChallengeSchema.safeParse(payload);
+    if (challenge.success) {
+      const result = await completeRecoveryChallenge(challenge.data, selection, assertCurrent);
+      if (!result.verified || !('payload' in result)) {
+        issuanceRef.current = null;
+        setCode('');
+        setLocalRecoveryToken('');
+        setStep(supportsEmailRecovery ? 'email' : 'local-token');
+        return;
+      }
+      payload = result.payload;
+    }
+    const verified = RecoveryResponseSchema.safeParse(payload);
+    if (!verified.success) throw new Error('Recovery verification is incomplete. Start again.');
+    const data = verified.data;
+
+    setRecoveryToken(data.recovery_token);
+    setHasRecoveryKey(data.has_recovery_key || false);
+    setHasTrustedDevices(data.has_trusted_devices || false);
+    setHasRecoveryCircle(data.has_recovery_circle || false);
+    setRecoveryData({
+      recovery_wrapped_private_key: data.recovery_wrapped_private_key,
+      recovery_key_salt: data.recovery_key_salt,
+      recovery_wrapped_prefs_key: data.recovery_wrapped_prefs_key,
+      recovery_prefs_key_salt: data.recovery_prefs_key_salt,
+    });
+
+    setStep(data.has_recovery_key ? 'recovery-key' : 'reset-warning');
+  };
+
+  const runRecoveryVerification = async (
+    endpoint: string,
+    body: Record<string, string>,
+    fallbackError: string
+  ) => {
     const loadingAttempt = startLoading();
     setError('');
     const selection = captureRuntimeServerSelection();
@@ -267,55 +331,31 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       }
     };
     try {
-      const res = await fetch(`${selection.apiBase}/api/v1/auth/recovery/verify-code`, {
+      const res = await fetch(`${selection.apiBase}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify(body),
       });
       proofConsumed = res.ok;
-      let payload: unknown = await res.json();
-      assertCurrent();
-      if (!res.ok) {
-        const failure = z.object({ error: z.string() }).safeParse(payload);
-        throw new Error(failure.success ? failure.data.error : 'Invalid code');
-      }
-      const challenge = RecoveryChallengeSchema.safeParse(payload);
-      if (challenge.success) {
-        const result = await completeRecoveryChallenge(challenge.data, selection, assertCurrent);
-        if (!result.verified || !('payload' in result)) {
-          issuanceRef.current = null;
-          setCode('');
-          setStep('email');
-          return;
-        }
-        payload = result.payload;
-      }
-      const verified = RecoveryResponseSchema.safeParse(payload);
-      if (!verified.success) throw new Error('Recovery verification is incomplete. Start again.');
-      const data = verified.data;
-
-      setRecoveryToken(data.recovery_token);
-      setHasRecoveryKey(data.has_recovery_key || false);
-      setHasTrustedDevices(data.has_trusted_devices || false);
-      setHasRecoveryCircle(data.has_recovery_circle || false);
-      setRecoveryData({
-        recovery_wrapped_private_key: data.recovery_wrapped_private_key,
-        recovery_key_salt: data.recovery_key_salt,
-        recovery_wrapped_prefs_key: data.recovery_wrapped_prefs_key,
-        recovery_prefs_key_salt: data.recovery_prefs_key_salt,
-      });
-
-      if (data.has_recovery_key) {
-        setStep('recovery-key');
-      } else {
-        setStep('reset-warning');
-      }
+      await applyVerifiedRecoveryResponse(res, selection, assertCurrent, fallbackError);
     } catch (err) {
       handleVerificationError(err, issued, proofConsumed);
     } finally {
       finishLoading(loadingAttempt);
     }
   };
+
+  // Step 2: Verify email code
+  const handleVerifyCode = () =>
+    runRecoveryVerification('/api/v1/auth/recovery/verify-code', { email, code }, 'Invalid code');
+
+  // Step 1b/2b: Verify operator-issued local recovery token (self-hosted)
+  const handleVerifyLocalToken = () =>
+    runRecoveryVerification(
+      '/api/v1/auth/recovery/verify-local',
+      { username: localUsername.trim(), recovery_token: localRecoveryToken.trim() },
+      'Invalid or expired recovery token'
+    );
 
   // Step 3a: Verify recovery key
   const handleRecoveryKeySubmit = async () => {
@@ -548,6 +588,93 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
                   'Send Recovery Code'
                 )}
               </button>
+              {supportsAdminTokenRecovery && (
+                <button
+                  type="button"
+                  className="mfa-choose-another"
+                  onClick={() => {
+                    setError('');
+                    setStep('local-token');
+                  }}
+                  disabled={loading}
+                  style={{ marginTop: 8 }}
+                >
+                  Use operator recovery token instead
+                </button>
+              )}
+            </>
+          )}
+
+          {step === 'local-token' && (
+            <>
+              <p className="settings-section-description">
+                Enter the one-time recovery token issued by your server operator via{' '}
+                <code>control-plane admin issue-user-recovery</code>.
+              </p>
+              <div className="form-group">
+                <label htmlFor="recovery-username" className="form-label">
+                  Username
+                </label>
+                <input
+                  id="recovery-username"
+                  type="text"
+                  autoComplete="username"
+                  className="form-input"
+                  placeholder="your_username"
+                  value={localUsername}
+                  onChange={(e) => setLocalUsername(e.target.value)}
+                  disabled={loading}
+                  autoFocus
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="recovery-local-token" className="form-label">
+                  Operator Recovery Token
+                </label>
+                <input
+                  id="recovery-local-token"
+                  type="text"
+                  autoComplete="off"
+                  className="form-input"
+                  placeholder="Paste single-use recovery token"
+                  value={localRecoveryToken}
+                  onChange={(e) => setLocalRecoveryToken(e.target.value)}
+                  disabled={loading}
+                />
+              </div>
+              {error && (
+                <div className="form-error-banner" role="alert">
+                  <span>{error}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                className="login-submit-btn"
+                disabled={loading || !localUsername.trim() || !localRecoveryToken.trim()}
+                onClick={handleVerifyLocalToken}
+              >
+                {loading ? (
+                  <>
+                    Verifying... <LoadingSpinner size="small" inline />
+                  </>
+                ) : (
+                  'Verify Recovery Token'
+                )}
+              </button>
+              {supportsEmailRecovery && (
+                <button
+                  type="button"
+                  className="mfa-choose-another"
+                  onClick={() => {
+                    setError('');
+                    setStep('email');
+                  }}
+                  disabled={loading}
+                  style={{ marginTop: 8 }}
+                >
+                  Use email recovery instead
+                </button>
+              )}
             </>
           )}
 

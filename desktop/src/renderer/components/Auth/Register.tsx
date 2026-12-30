@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { z } from 'zod';
 import PasswordStrength from './PasswordStrength';
 import InfoTooltip from './InfoTooltip';
 import LoadingSpinner from './LoadingSpinner';
@@ -7,14 +8,17 @@ import NegativeCertificationField from './NegativeCertificationField';
 import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
-import { ensureMachineId } from '../../services/system/apiClient';
+import { ensureMachineId, revokeAbortedSession } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { stageRegistrationE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
+import {
+  persistE2EESessionKeys,
+  stageRegistrationE2EESessionKeys,
+} from '../../utils/crypto/persistE2EESessionKeys';
 import { abandonSSOReservation } from '../../services/system/ssoService';
 import { ensureAgeJurisdictionPolicyLoaded } from '../../services/system/ageClaim/jurisdictionPolicyService';
 import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
@@ -22,51 +26,126 @@ import {
   estimateJurisdictionObligation,
   type NegativeCertificationResponse,
 } from '../../../shared/age';
-import { useClientConfigStore, useLegalUrls } from '../../stores/ui/clientConfigStore';
+import { useAuthStore } from '../../stores/auth/authStore';
+import { useUserStore, type UserProfile } from '../../stores/auth/userStore';
+import {
+  useClientConfigStore,
+  useLegalUrls,
+  useRegistrationPolicy,
+} from '../../stores/ui/clientConfigStore';
+import { isServerUserId } from '../../../shared/serverUserId';
+import type { CredentialOwner } from '../../../main/ipcContract';
 import SafeLink from '../Markdown/SafeLink';
 import {
   usePendingRegistrationStore,
   type PendingRegistrationResponse,
 } from '../../stores/auth/pendingRegistrationStore';
+import {
+  buildRegistrationRequestBody,
+  getRegistrationFieldVisibility,
+  validateRegistrationFields,
+  type RegistrationFormData,
+  type RegistrationFormErrors,
+} from './registrationPolicyHelpers';
 import './Register.css';
 import ConcordWordmark from './ConcordWordmark';
 
 export interface RegisterProps {
   onBack: () => void;
   onSuccess: (data: { pendingId: string; email: string }) => void;
+  onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void;
   onSwitchToLogin: () => void;
 }
 
-interface FormData {
-  email: string;
-  username: string;
-  password: string;
-  confirmPassword: string;
-  ageConfirmed: boolean;
-  termsAccepted: boolean;
-  privacyAccepted: boolean;
+const DirectRegistrationResponseSchema = z.object({
+  pending_verification: z.literal(false),
+  access_token: z.string().min(1),
+  refresh_token: z.string().min(1),
+  session_id: z.string().optional(),
+  mfa_setup_required: z.boolean().optional(),
+  user: z.object({
+    id: z.string().min(1),
+    username: z.string(),
+    email_verified: z.boolean().optional(),
+    has_email: z.boolean().optional(),
+    mfa_setup_required: z.boolean().optional(),
+    created_at: z.string().optional(),
+  }),
+});
+
+async function admitDirectRegistrationSession(params: {
+  data: z.infer<typeof DirectRegistrationResponseSchema>;
+  requestSelection: ReturnType<typeof captureRuntimeServerSelection>;
+  onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void;
+}): Promise<boolean> {
+  const { data, requestSelection, onDirectSuccess } = params;
+  const requestApiBase = requestSelection.apiBase;
+  const issuedSession = {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    sessionId: data.session_id ?? null,
+    apiBase: requestApiBase,
+  };
+  if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+    await revokeAbortedSession(issuedSession);
+    throw new Error('Registration interrupted because the server changed. Please try again.');
+  }
+  let credentialOwner: CredentialOwner | null = null;
+  if (globalThis.electron?.storeRefreshToken) {
+    const serverUserId = isServerUserId(data.user.id) ? { serverUserId: data.user.id } : {};
+    const storedOwner = await globalThis.electron.storeRefreshToken({
+      refreshToken: data.refresh_token,
+      rememberMe: true,
+      apiBase: requestApiBase,
+      accessToken: data.access_token,
+      ...serverUserId,
+    });
+    if (typeof storedOwner !== 'number') {
+      await revokeAbortedSession(issuedSession);
+      throw new Error('Registration failed. Please try again.');
+    }
+    credentialOwner = storedOwner;
+  }
+  if (!runtimeServerSelectionIsCurrent(requestSelection)) {
+    if (credentialOwner !== null) {
+      try {
+        await globalThis.electron?.clearTokensIfOwner?.(credentialOwner);
+      } catch {
+        // Server revocation below remains the cleanup backstop.
+      }
+    }
+    await revokeAbortedSession(issuedSession);
+    throw new Error('Registration interrupted because the server changed. Please try again.');
+  }
+  await persistE2EESessionKeys(e2eeService.getSessionKeys());
+  const mfaSetupRequired =
+    data.mfa_setup_required === true || data.user.mfa_setup_required === true;
+  useAuthStore
+    .getState()
+    .beginAuthLifecycle(data.access_token, data.session_id ?? null, requestApiBase);
+  useAuthStore.getState().setEmailVerified(true);
+  useAuthStore.getState().setMfaSetupRequired(mfaSetupRequired);
+  useUserStore.getState().setUser(data.user as UserProfile);
+  onDirectSuccess?.({ mfaSetupRequired });
+  return true;
 }
 
-interface FormErrors {
-  email?: string;
-  username?: string;
-  password?: string;
-  confirmPassword?: string;
-  ageConfirmed?: string;
-  negativeCertification?: string;
-  termsAccepted?: string;
-  privacyAccepted?: string;
-  general?: string;
-}
+type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
 
 const EMPTY_OAUTH_PROVIDERS: string[] = [];
 
-const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin }) => {
-  const [formData, setFormData] = useState<FormData>({
+const Register: React.FC<RegisterProps> = ({
+  onBack,
+  onSuccess,
+  onDirectSuccess,
+  onSwitchToLogin,
+}) => {
+  const [formData, setFormData] = useState<RegistrationFormData>({
     email: '',
     username: '',
     password: '',
     confirmPassword: '',
+    serviceInviteCode: '',
     ageConfirmed: false,
     termsAccepted: false,
     privacyAccepted: false,
@@ -78,6 +157,9 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const [negativeCertification, setNegativeCertification] =
     useState<NegativeCertificationResponse>('unanswered');
   const policy = useJurisdictionGateStore((state) => state.policy);
+  const registrationPolicy = useRegistrationPolicy();
+  const vis = getRegistrationFieldVisibility(registrationPolicy);
+  const agePolicyEnabled = registrationPolicy.agePolicy === 'enabled';
   const { begin: beginSSO } = useSSOFlow();
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
@@ -88,71 +170,27 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
   const hasDefaultSSO = showGoogleSSO || showAppleSSO;
 
   useEffect(() => {
-    void ensureAgeJurisdictionPolicyLoaded();
-  }, []);
+    if (agePolicyEnabled) {
+      void ensureAgeJurisdictionPolicyLoaded();
+    }
+  }, [agePolicyEnabled]);
 
   const jurisdiction = useMemo(
     () => estimateJurisdictionObligation({ policy, negativeCertification }),
     [policy, negativeCertification]
   );
   const isLevel2Blocked =
-    jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect';
+    agePolicyEnabled &&
+    (jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect');
   const showNegativeCertification =
-    jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered';
+    agePolicyEnabled &&
+    (jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered');
 
   const validateForm = (): boolean => {
-    const newErrors: FormErrors = {};
-
-    // Email validation
-    const emailRegex = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
-    if (!formData.email) {
-      newErrors.email = 'Email is required';
-    } else if (!emailRegex.test(formData.email)) {
-      newErrors.email = 'Invalid email format';
-    }
-
-    // Username validation
-    const usernameRegex = /^[a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]$/;
-    if (!formData.username) {
-      newErrors.username = 'Username is required';
-    } else if (formData.username.length < 3 || formData.username.length > 32) {
-      newErrors.username = 'Username must be 3-32 characters';
-    } else if (!usernameRegex.test(formData.username)) {
-      newErrors.username =
-        'Letters, numbers, periods, underscores, and hyphens only. Must start and end with a letter or number.';
-    } else if (/[._-]{2,}/.test(formData.username)) {
-      newErrors.username =
-        'Username cannot contain consecutive special characters (periods, underscores, hyphens).';
-    }
-
-    // Password validation
-    if (!formData.password) {
-      newErrors.password = 'Password is required';
-    } else if (formData.password.length < 12) {
-      newErrors.password = 'Password must be at least 12 characters';
-    }
-
-    // Confirm password validation
-    if (!formData.confirmPassword) {
-      newErrors.confirmPassword = 'Please confirm your password';
-    } else if (formData.password !== formData.confirmPassword) {
-      newErrors.confirmPassword = 'Passwords do not match';
-    }
-
-    // Age & legal policy confirmations
-    if (jurisdiction.requiresNegativeCertification) {
+    const newErrors: FormErrors = validateRegistrationFields(formData, registrationPolicy);
+    if (agePolicyEnabled && jurisdiction.requiresNegativeCertification) {
       newErrors.negativeCertification = 'Please confirm your residency status to continue';
     }
-    if (!formData.ageConfirmed) {
-      newErrors.ageConfirmed = 'You must confirm you are at least 16 years old';
-    }
-    if (!formData.termsAccepted) {
-      newErrors.termsAccepted = 'You must accept the Terms of Service';
-    }
-    if (!formData.privacyAccepted) {
-      newErrors.privacyAccepted = 'You must accept the Privacy Policy';
-    }
-
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -232,21 +270,20 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
           ...(machineId ? { 'X-Machine-Id': machineId } : {}),
         },
         credentials: 'include', // Include cookies for refresh token
-        body: JSON.stringify({
-          email: formData.email,
-          username: formData.username,
-          password: formData.password,
-          age_confirmation: formData.ageConfirmed,
-          terms_accepted: formData.termsAccepted,
-          privacy_accepted: formData.privacyAccepted,
-          public_key: publicKeyBase64,
-          wrapped_private_key: keys.wrappedPrivateKey,
-          key_derivation_salt: keys.keyDerivationSalt,
-          key_derivation_alg: keys.keyDerivationAlg,
-        }),
+        body: JSON.stringify(
+          buildRegistrationRequestBody(formData, registrationPolicy, {
+            publicKeyBase64,
+            wrappedPrivateKey: keys.wrappedPrivateKey,
+            keyDerivationSalt: keys.keyDerivationSalt,
+            keyDerivationAlg: keys.keyDerivationAlg,
+          })
+        ),
       });
 
-      const data = (await response.json()) as PendingRegistrationResponse & { error?: string };
+      const data = (await response.json()) as PendingRegistrationResponse & {
+        error?: string;
+        pending_verification?: boolean;
+      };
 
       if (!response.ok) {
         throw new Error(data.error ?? 'Registration failed');
@@ -303,6 +340,19 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
         throw new Error('Registration interrupted because the server changed. Please try again.');
       }
 
+      if (data.pending_verification === false) {
+        const directParsed = DirectRegistrationResponseSchema.safeParse(data);
+        if (!directParsed.success) {
+          throw new Error('Server returned an invalid registration response.');
+        }
+        await admitDirectRegistrationSession({
+          data: directParsed.data,
+          requestSelection,
+          onDirectSuccess,
+        });
+        return;
+      }
+
       const registrationNonce = await stageRegistrationE2EESessionKeys(
         e2eeService.getSessionKeys()
       );
@@ -330,14 +380,15 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
     }
   };
 
-  const handleChange = (field: keyof FormData) => (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    setFormData((prev) => ({ ...prev, [field]: value }));
-    // Clear error for this field when user starts typing
-    if (field in errors && errors[field as keyof FormErrors]) {
-      setErrors((prev) => ({ ...prev, [field]: undefined }));
-    }
-  };
+  const handleChange =
+    (field: keyof RegistrationFormData) => (e: React.ChangeEvent<HTMLInputElement>) => {
+      const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+      setFormData((prev) => ({ ...prev, [field]: value }));
+      // Clear error for this field when user starts typing
+      if (field in errors && errors[field as keyof FormErrors]) {
+        setErrors((prev) => ({ ...prev, [field]: undefined }));
+      }
+    };
 
   /** Validate password match when either password field loses focus */
   const validatePasswordMatch = () => {
@@ -422,28 +473,52 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
           </div>
         )}
         {hasDefaultSSO && (
-          <div className="register-divider" role="separator" aria-label="or sign up with email">
+          <div className="register-divider" role="separator" aria-label={vis.dividerLabel}>
             <span className="register-divider__text">or</span>
           </div>
         )}
 
         <form className="register-form" onSubmit={handleSubmit}>
+          {/* Service Invite Code (self-hosted admission) */}
+          {vis.showServiceInvite && (
+            <div className="form-group">
+              <label htmlFor="register-service-invite" className="form-label">
+                Service Invite Code
+              </label>
+              <input
+                id="register-service-invite"
+                type="text"
+                autoComplete="off"
+                className={`form-input ${errors.serviceInviteCode ? 'error' : ''}`}
+                placeholder="Enter invite code from your server operator"
+                value={formData.serviceInviteCode}
+                onChange={handleChange('serviceInviteCode')}
+                disabled={isSubmitting}
+              />
+              {errors.serviceInviteCode && (
+                <span className="form-error">{errors.serviceInviteCode}</span>
+              )}
+            </div>
+          )}
+
           {/* Email */}
-          <div className="form-group">
-            <label htmlFor="register-email" className="form-label">
-              Email
-            </label>
-            <input
-              id="register-email"
-              type="email"
-              className={`form-input ${errors.email ? 'error' : ''}`}
-              placeholder="you@example.com"
-              value={formData.email}
-              onChange={handleChange('email')}
-              disabled={isSubmitting}
-            />
-            {errors.email && <span className="form-error">{errors.email}</span>}
-          </div>
+          {vis.showEmail && (
+            <div className="form-group">
+              <label htmlFor="register-email" className="form-label">
+                {vis.emailLabel}
+              </label>
+              <input
+                id="register-email"
+                type="email"
+                className={`form-input ${errors.email ? 'error' : ''}`}
+                placeholder="you@example.com"
+                value={formData.email}
+                onChange={handleChange('email')}
+                disabled={isSubmitting}
+              />
+              {errors.email && <span className="form-error">{errors.email}</span>}
+            </div>
+          )}
 
           {/* Username */}
           <div className="form-group">
@@ -565,55 +640,63 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
             />
           )}
 
-          {jurisdiction.gateAction === 'age_signal_required' && (
+          {agePolicyEnabled && jurisdiction.gateAction === 'age_signal_required' && (
             <output className="register-age-notice">
               Your region requires an age check (via Google/Apple sign-in or date-of-birth
               verification right after email confirmation) before completing onboarding.
             </output>
           )}
 
-          <div className="form-group">
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={formData.ageConfirmed}
-                onChange={handleChange('ageConfirmed')}
-                disabled={isSubmitting}
-              />
-              <span className="checkbox-title">I confirm I am at least 16 years old</span>
-            </label>
-            {errors.ageConfirmed && <span className="form-error">{errors.ageConfirmed}</span>}
-          </div>
+          {vis.showAgeCheckbox && (
+            <div className="form-group">
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={formData.ageConfirmed}
+                  onChange={handleChange('ageConfirmed')}
+                  disabled={isSubmitting}
+                />
+                <span className="checkbox-title">I confirm I am at least 16 years old</span>
+              </label>
+              {errors.ageConfirmed && <span className="form-error">{errors.ageConfirmed}</span>}
+            </div>
+          )}
 
-          <div className="form-group">
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={formData.termsAccepted}
-                onChange={handleChange('termsAccepted')}
-                disabled={isSubmitting}
-              />
-              <span className="checkbox-title">
-                I accept the <SafeLink href={termsUrl}>Terms of Service</SafeLink>
-              </span>
-            </label>
-            {errors.termsAccepted && <span className="form-error">{errors.termsAccepted}</span>}
-          </div>
+          {vis.showTermsCheckbox && (
+            <div className="form-group">
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={formData.termsAccepted}
+                  onChange={handleChange('termsAccepted')}
+                  disabled={isSubmitting}
+                />
+                <span className="checkbox-title">
+                  I accept the <SafeLink href={termsUrl}>Terms of Service</SafeLink>
+                </span>
+              </label>
+              {errors.termsAccepted && <span className="form-error">{errors.termsAccepted}</span>}
+            </div>
+          )}
 
-          <div className="form-group">
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={formData.privacyAccepted}
-                onChange={handleChange('privacyAccepted')}
-                disabled={isSubmitting}
-              />
-              <span className="checkbox-title">
-                I accept the <SafeLink href={privacyPolicyUrl}>Privacy Policy</SafeLink>
-              </span>
-            </label>
-            {errors.privacyAccepted && <span className="form-error">{errors.privacyAccepted}</span>}
-          </div>
+          {vis.showPrivacyCheckbox && (
+            <div className="form-group">
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={formData.privacyAccepted}
+                  onChange={handleChange('privacyAccepted')}
+                  disabled={isSubmitting}
+                />
+                <span className="checkbox-title">
+                  I accept the <SafeLink href={privacyPolicyUrl}>Privacy Policy</SafeLink>
+                </span>
+              </label>
+              {errors.privacyAccepted && (
+                <span className="form-error">{errors.privacyAccepted}</span>
+              )}
+            </div>
+          )}
 
           {/* General Error */}
           {errors.general && (
@@ -656,9 +739,11 @@ const Register: React.FC<RegisterProps> = ({ onBack, onSuccess, onSwitchToLogin 
               Sign in
             </button>
           </p>
-          <p className="footer-text footer-terms">
-            By creating an account, you agree to our Terms of Service and Privacy Policy
-          </p>
+          {vis.showLegalFooter && (
+            <p className="footer-text footer-terms">
+              By creating an account, you agree to our Terms of Service and Privacy Policy
+            </p>
+          )}
         </div>
       </div>
     </div>
