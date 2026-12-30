@@ -91,9 +91,8 @@ const DMProfileModal: React.FC<DMProfileModalProps> = ({
   // Presence resolution: friendStore is authoritative (WebSocket-updated).
   // Falls back to 'offline' when peer isn't in friendStore (DM with a
   // non-friend / pre-hydration). DMParticipant.status is intentionally NOT
-  // used as a fallback — its type is `string | undefined` and an unknown
-  // server-side status would render an unknown CSS class. Per Copilot review
-  // on PR #1214.
+  // used as a fallback — its type is `string | undefined`, and this value is
+  // used as a CSS class.
   const presenceStatus: PresenceStatus = friend?.status ?? 'offline';
 
   const displayName = peer.displayName || peer.username;
@@ -219,30 +218,30 @@ const DMProfileModal: React.FC<DMProfileModalProps> = ({
           </button>
         </div>
 
-        <div className="dm-profile-modal-body">
-          <div className="dm-profile-modal-header">
-            <div className="dm-profile-modal-avatar">
-              {resolveMediaUrl(peer.avatarUrl) ? (
-                <AuthenticatedMediaImage
-                  source={peer.avatarUrl}
-                  alt={peer.username}
-                  className="dm-profile-modal-avatar-img"
-                />
-              ) : (
-                <span
-                  className="dm-profile-modal-avatar-initial"
-                  style={identityInitialStyle(userColors)}
-                >
-                  {peer.username.charAt(0).toUpperCase()}
-                </span>
-              )}
-              <span
-                className={`dm-profile-modal-status-dot ${presenceStatus}`}
-                aria-label={`Status: ${statusText(presenceStatus)}`}
+        <div className="dm-profile-modal-header">
+          <div className="dm-profile-modal-avatar">
+            {resolveMediaUrl(peer.avatarUrl) ? (
+              <AuthenticatedMediaImage
+                source={peer.avatarUrl}
+                alt={peer.username}
+                className="dm-profile-modal-avatar-img"
               />
-            </div>
+            ) : (
+              <span
+                className="dm-profile-modal-avatar-initial"
+                style={identityInitialStyle(userColors)}
+              >
+                {peer.username.charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span
+              className={`dm-profile-modal-status-dot ${presenceStatus}`}
+              aria-label={`Status: ${statusText(presenceStatus)}`}
+            />
           </div>
+        </div>
 
+        <div className="dm-profile-modal-body">
           <div className="dm-profile-modal-identity">
             <div className="dm-profile-modal-name" id={labelId}>
               {displayName}

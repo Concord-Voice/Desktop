@@ -72,6 +72,8 @@
 }
 
 .airspace-card__icon {
+  /* The banner is positioned, so an unpositioned icon would paint behind it. */
+  position: relative;
   width: 48px;
   height: 48px;
   border-radius: 12px;

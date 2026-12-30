@@ -33,7 +33,14 @@ export const SIDEBAR_MIN_WIDTH = 44;
  * new floor. Deliberately distinct from SIDEBAR_MIN_WIDTH; do not merge them.
  */
 export const LEGACY_COLLAPSED_WIDTH = 56;
-export const SIDEBAR_COMPACT_BREAKPOINT = 135;
+/**
+ * A panel is either an icon rail (SIDEBAR_MIN_WIDTH to SIDEBAR_RAIL_MAX_WIDTH) or a text
+ * panel (SIDEBAR_COMPACT_BREAKPOINT and up). No width between the two is valid: rail icons
+ * scale with the rail, so a wider rail gets oversized tiles, and a narrower text panel
+ * has no room for its header controls. A drag snaps to the nearer edge; a stored width becomes a rail.
+ */
+export const SIDEBAR_RAIL_MAX_WIDTH = 72;
+export const SIDEBAR_COMPACT_BREAKPOINT = 124;
 export const LEFT_SIDEBAR_MAX_WIDTH = 400;
 export const RIGHT_SIDEBAR_MAX_WIDTH = 340;
 
@@ -66,8 +73,20 @@ function omitObsoleteSidebarFields(candidate: Record<string, unknown>): Record<s
   return current;
 }
 
+/** Moves a dragged width in the rail/text gap to the nearer edge. */
+export function snapSidebarWidth(width: number): number {
+  if (width <= SIDEBAR_RAIL_MAX_WIDTH || width >= SIDEBAR_COMPACT_BREAKPOINT) return width;
+  return width < (SIDEBAR_RAIL_MAX_WIDTH + SIDEBAR_COMPACT_BREAKPOINT) / 2
+    ? SIDEBAR_RAIL_MAX_WIDTH
+    : SIDEBAR_COMPACT_BREAKPOINT;
+}
+
 function clampSidebarWidth(side: SidebarSide, width: number): number {
   const maxWidth = side === 'left' ? LEFT_SIDEBAR_MAX_WIDTH : RIGHT_SIDEBAR_MAX_WIDTH;
+  // Earlier versions showed every width in the gap as a rail, so a stored one stays a rail.
+  if (width > SIDEBAR_RAIL_MAX_WIDTH && width < SIDEBAR_COMPACT_BREAKPOINT) {
+    return SIDEBAR_RAIL_MAX_WIDTH;
+  }
   return Math.max(SIDEBAR_MIN_WIDTH, Math.min(maxWidth, width));
 }
 

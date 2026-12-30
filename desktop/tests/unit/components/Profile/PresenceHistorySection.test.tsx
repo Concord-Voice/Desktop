@@ -149,7 +149,7 @@ describe('PresenceHistorySection capability states', () => {
 
     render(<PresenceHistorySection userId={USER_A} />);
 
-    expect(screen.getByRole('heading', { name: 'Activity History' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Timeline' })).toBeInTheDocument();
     expect(screen.getByText(/checking activity history availability/i)).toBeInTheDocument();
   });
 
@@ -210,7 +210,7 @@ describe('PresenceHistorySection capability states', () => {
     render(<PresenceHistorySection userId={USER_A} />);
 
     expect(await screen.findByText('Preserved during the drain')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Activity History' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Timeline' })).toBeInTheDocument();
     expect(screen.getByText(/new opt-ins are paused/i)).toBeInTheDocument();
   });
 

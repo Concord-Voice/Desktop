@@ -73,7 +73,7 @@ describe('MemberFlexSpace', () => {
         ...state.sidebarProfiles,
         server: {
           ...state.sidebarProfiles.server,
-          right: { ...state.sidebarProfiles.server.right, width: 120 },
+          right: { ...state.sidebarProfiles.server.right, width: 56 },
         },
       },
     }));

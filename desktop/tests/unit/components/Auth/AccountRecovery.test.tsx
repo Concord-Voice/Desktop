@@ -8,6 +8,9 @@ import { useMFAChallengeStore } from '@/renderer/stores/auth/mfaChallengeStore';
 import { apiUrl } from '@/renderer/services/system/runtimeServerBase';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
 // Queue API responses at the HTTP boundary; retain real fetch.
 const mockApiResponse = vi.fn();
 const server = setupServer(
@@ -1194,6 +1197,23 @@ describe('AccountRecovery', () => {
     });
     fireEvent.click(screen.getByText('Sign In'));
     expect(onComplete).toHaveBeenCalled();
+  });
+
+  it('sends no password when the server needs a newer app', async () => {
+    await advanceToNewPasswordStep();
+    mockApiResponse.mockClear();
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    fireEvent.change(screen.getByPlaceholderText('At least 12 characters'), {
+      target: { value: 'MyNewPassword123!' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Confirm your new password'), {
+      target: { value: 'MyNewPassword123!' },
+    });
+    fireEvent.click(screen.getByText('Reset Password'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockApiResponse).not.toHaveBeenCalled();
   });
 
   it('shows error when password reset API fails', async () => {

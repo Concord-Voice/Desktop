@@ -20,6 +20,7 @@ import {
   onRuntimeServerSelectionChange,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import {
   RequesterDeviceRecoveryAttempt,
   type DeviceRecoveryView,
@@ -444,6 +445,8 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
           throw new Error('Account, server or keys changed. Restart recovery.');
         currentAttempt?.assertCurrent();
       };
+      assertCurrent();
+      await requireSupportedVersion(server);
       assertCurrent();
       if (recoveredPkcs8) {
         // Recovery key path — same keypair

@@ -111,7 +111,8 @@ function serveRole(permissions: bigint): Array<Record<string, unknown>> {
 
 async function openRole(name = 'Moderator') {
   render(<ServerSettingsPage serverId="server-1" />);
-  await userEvent.click(await screen.findByRole('button', { name: 'Roles' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'User Management' }));
+  await userEvent.click(screen.getByRole('tab', { name: 'Roles' }));
   const label = await screen.findByText(name);
   await userEvent.click(label.closest('button')!);
   await screen.findByLabelText('Role Name');
