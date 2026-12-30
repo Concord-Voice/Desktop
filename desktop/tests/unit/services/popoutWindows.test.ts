@@ -131,7 +131,7 @@ describe('opening a pop-out', () => {
 
     expect(openSpy.mock.calls).toEqual([['', 'concord-pip:call', 'popup']]);
     expect(popoutWindows.getSnapshot()).toEqual([
-      { id: 'call', kind: 'call', userId: undefined, win: children[0], pinned: true },
+      { id: 'call', kind: 'call', userId: undefined, win: children[0], pinned: true, canPin: true },
     ]);
     expect(onRefused).not.toHaveBeenCalled();
   });
@@ -142,7 +142,14 @@ describe('opening a pop-out', () => {
 
     expect(openSpy.mock.calls).toEqual([['', 'concord-pip:screen-user-7', 'popup']]);
     expect(popoutWindows.getSnapshot()).toEqual([
-      { id: 'screen-user-7', kind: 'screen', userId: 'user-7', win: children[0], pinned: true },
+      {
+        id: 'screen-user-7',
+        kind: 'screen',
+        userId: 'user-7',
+        win: children[0],
+        pinned: true,
+        canPin: true,
+      },
     ]);
     expect(onRefused).not.toHaveBeenCalled();
   });
@@ -347,12 +354,52 @@ describe('opening an id that already has a window', () => {
 });
 
 describe('pin memory', () => {
-  it('opens pinned with nothing stored and does not call the bridge', async () => {
+  it('opens pinned with nothing stored, asks main to confirm it, and stores nothing', async () => {
     popoutWindows.openCall(vi.fn());
     await flush();
 
-    expect(entry('call')?.pinned).toBe(true);
-    expect(setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(entry('call')).toMatchObject({ pinned: true, canPin: true });
+    expect(setAlwaysOnTop.mock.calls).toEqual([['call', true]]);
+    expect(localStorage.getItem(PINNED_KEY)).toBeNull();
+  });
+
+  it('opens unpinned and unpinnable when main refuses the pin, and keeps the stored choice', async () => {
+    const stored = JSON.stringify({ call: true, screen: false });
+    localStorage.setItem(PINNED_KEY, stored);
+    setAlwaysOnTop.mockResolvedValue(false);
+
+    popoutWindows.openCall(vi.fn());
+    await flush();
+
+    expect(entry('call')).toMatchObject({ pinned: false, canPin: false });
+    expect(localStorage.getItem(PINNED_KEY)).toBe(stored);
+  });
+
+  it.each([
+    ['rejects', () => setAlwaysOnTop.mockRejectedValue(new Error('no'))],
+    ['resolves a non-boolean', () => setAlwaysOnTop.mockResolvedValue(undefined)],
+  ])('stays pinned and pinnable on open when the bridge %s', async (_label, arrange) => {
+    arrange();
+
+    popoutWindows.openCall(vi.fn());
+    await flush();
+
+    expect(entry('call')).toMatchObject({ pinned: true, canPin: true });
+  });
+
+  it('does not mark a window that replaced the one main refused to pin', async () => {
+    let settle: (applied: boolean) => void = () => {};
+    setAlwaysOnTop.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (settle = resolve))
+    );
+    popoutWindows.openCall(vi.fn());
+    popoutWindows.openCall(vi.fn());
+
+    settle(false);
+    await flush();
+
+    expect(entry('call')?.win).toBe(children[1]);
+    expect(entry('call')).toMatchObject({ pinned: true, canPin: true });
   });
 
   it('unpins on open when the kind was stored as unpinned', async () => {
@@ -377,17 +424,20 @@ describe('pin memory', () => {
   });
 
   it.each([
-    ['call', { call: false, screen: true }, ['call', false]],
-    ['screen', { call: true, screen: false }, ['screen-u', false]],
-  ])('applies a stored choice to the %s kind only', async (_kind, stored, expected) => {
+    ['call', { call: false, screen: true }, 'call'],
+    ['screen', { call: true, screen: false }, 'screen-u'],
+  ])('applies a stored choice to the %s kind only', async (_kind, stored, unpinned) => {
     localStorage.setItem(PINNED_KEY, JSON.stringify(stored));
 
     popoutWindows.openCall(vi.fn());
     popoutWindows.openScreen('u', vi.fn());
     await flush();
 
-    expect(setAlwaysOnTop.mock.calls).toEqual([expected]);
-    expect(entry(expected[0] as string)?.pinned).toBe(false);
+    expect(setAlwaysOnTop.mock.calls).toEqual([
+      ['call', unpinned !== 'call'],
+      ['screen-u', unpinned !== 'screen-u'],
+    ]);
+    expect(entry(unpinned)?.pinned).toBe(false);
     expect(popoutWindows.getSnapshot().filter((e) => e.pinned)).toHaveLength(1);
   });
 
@@ -405,7 +455,7 @@ describe('pin memory', () => {
     popoutWindows.openScreen('u', vi.fn());
     await flush();
 
-    expect(setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(setAlwaysOnTop).not.toHaveBeenCalledWith(expect.anything(), false);
     expect(popoutWindows.getSnapshot().map((e) => e.pinned)).toEqual([true, true]);
   });
 
@@ -420,7 +470,7 @@ describe('pin memory', () => {
 
     expect(getItem).toHaveBeenCalledWith(PINNED_KEY);
     expect(entry('call')?.pinned).toBe(true);
-    expect(setAlwaysOnTop).not.toHaveBeenCalled();
+    expect(setAlwaysOnTop.mock.calls).toEqual([['call', true]]);
   });
 
   it('remembers an unpin for the next window of the same kind', async () => {
@@ -491,6 +541,18 @@ describe('popoutWindows.setPinned', () => {
     expect(consoleWarn.mock.calls).toEqual([[NOT_APPLIED]]);
   });
 
+  it('marks the window unpinnable when main refuses a pin', async () => {
+    localStorage.setItem(PINNED_KEY, JSON.stringify({ call: false, screen: true }));
+    popoutWindows.openCall(vi.fn());
+    await flush();
+    setAlwaysOnTop.mockResolvedValue(false);
+
+    await expect(popoutWindows.setPinned('call', true)).resolves.toBe(false);
+
+    expect(entry('call')).toMatchObject({ pinned: false, canPin: false });
+    expect(consoleWarn.mock.calls).toEqual([[NOT_APPLIED]]);
+  });
+
   it('resolves false for an unknown id without calling the bridge', async () => {
     await expect(popoutWindows.setPinned('call', false)).resolves.toBe(false);
 
@@ -502,6 +564,7 @@ describe('popoutWindows.setPinned', () => {
   it('resolves false for a closed window without calling the bridge', async () => {
     popoutWindows.openCall(vi.fn());
     children[0].closed = true;
+    setAlwaysOnTop.mockClear();
 
     await expect(popoutWindows.setPinned('call', false)).resolves.toBe(false);
 
