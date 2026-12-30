@@ -26,7 +26,6 @@ import {
   deriveKeyArgon2idExportable,
   derivePreferencesKeyArgon2idExportable,
 } from '@/renderer/utils/crypto/crypto';
-import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 
 describe('crypto utilities', () => {
   describe('arrayBufferToBase64 / base64ToArrayBuffer', () => {

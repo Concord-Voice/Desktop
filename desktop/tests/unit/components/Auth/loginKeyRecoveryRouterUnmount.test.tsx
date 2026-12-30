@@ -28,7 +28,6 @@ import { ModalProvider } from '@/renderer/components/ui/ModalContext';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
-import { newKeyReplacement } from '@/renderer/services/auth/passwordProof';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { wrongKey } from '../../../helpers/signInAttempt';
 import { resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
