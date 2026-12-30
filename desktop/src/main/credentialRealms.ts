@@ -19,7 +19,7 @@ interface RealmsFile {
 }
 
 export type RealmQuestion =
-  | { readonly kind: 'changed'; readonly known: string }
+  | { readonly kind: 'changed'; readonly known: string; readonly others: readonly string[] }
   | { readonly kind: 'elsewhere'; readonly others: readonly string[] }
   | { readonly kind: 'unproven'; readonly others: readonly string[] };
 
@@ -59,13 +59,13 @@ export function decideRealm(
   const realms = file.status === 'ok' ? file.value.realms : {};
   const mustAsk = file.status === 'damaged' || (file.status === 'ok' && file.value.mustAsk);
 
+  const elsewhere = originsOf(realms, realm);
   if (Object.hasOwn(realms, origin)) {
     const known = realms[origin];
     return known === realm
       ? { status: 'known' }
-      : { status: 'ask', question: { kind: 'changed', known } };
+      : { status: 'ask', question: { kind: 'changed', known, others: elsewhere } };
   }
-  const elsewhere = originsOf(realms, realm);
   if (elsewhere.length > 0) {
     return { status: 'ask', question: { kind: 'elsewhere', others: elsewhere } };
   }

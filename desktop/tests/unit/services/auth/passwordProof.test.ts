@@ -62,6 +62,13 @@ describe('passwordProof', () => {
     );
   }, 60_000);
 
+  it('makes no credential from an empty password', async () => {
+    apiFetch.mockResolvedValue(json({ credential: state, e2ee_keys: {} }));
+    await expect(newKeyReplacement({ ...attempt, password: '' })).rejects.toThrow(
+      /needs a password/
+    );
+  });
+
   it('replaces the key at the next generation, and never sends the password', async () => {
     apiFetch.mockResolvedValue(json({ credential: state, e2ee_keys: {} }));
     const { body, credential, descriptorText } = await newKeyReplacement(attempt);

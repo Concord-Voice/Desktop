@@ -18,7 +18,13 @@ export type RealmClaimResult =
 export type AccountMemoryRefusal = 'unreadable' | 'damaged' | 'no-realm' | 'failed';
 
 export type AccountRecall =
-  | { readonly status: 'ok'; readonly split: boolean; readonly publicKeys: readonly string[] }
+  | {
+      readonly status: 'ok';
+      readonly split: boolean;
+      readonly publicKeys: readonly string[];
+      /** The keys of every account that this device knows and that may be on this server. */
+      readonly serverKeys: readonly string[];
+    }
   | { readonly status: 'rejected'; readonly reason: SenderRefusal | AccountMemoryRefusal };
 
 export type AccountRememberResult =

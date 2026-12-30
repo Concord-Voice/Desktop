@@ -282,6 +282,8 @@ contextBridge.exposeInMainWorld('electron', {
         request,
         apiBase
       ) as Promise<AccountRememberResult>,
+    confirmNewAccount: (apiBase: string) =>
+      ipcRenderer.invoke('credential:confirmNewAccount', apiBase) as Promise<boolean>,
     resetAccountMemory: () =>
       ipcRenderer.invoke('credential:resetAccountMemory') as Promise<boolean>,
   },
@@ -1124,6 +1126,7 @@ export interface ElectronAPI {
       request: AccountRememberRequest,
       apiBase: string
     ) => Promise<AccountRememberResult>;
+    confirmNewAccount: (apiBase: string) => Promise<boolean>;
     resetAccountMemory: () => Promise<boolean>;
   };
 

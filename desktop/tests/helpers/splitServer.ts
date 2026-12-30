@@ -159,7 +159,9 @@ export const credentialBridge = () => ({
     status: 'ok',
     split: false,
     publicKeys: [],
+    serverKeys: [],
   })),
   rememberAccount: vi.fn(async (): Promise<unknown> => ({ status: 'ok' })),
+  confirmNewAccount: vi.fn(async (): Promise<boolean> => false),
   resetAccountMemory: vi.fn(async (): Promise<boolean> => true),
 });

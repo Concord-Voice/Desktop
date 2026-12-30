@@ -3,10 +3,11 @@
 //
 // What breaks it: answering "not split" when the file cannot be read. The app would then
 // send a legacy proof, which a hostile server can use to guess the password offline.
-import { createHash } from 'node:crypto';
+import { createDecipheriv, createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { isRealm, realmAt } from './credentialRealms';
 import { isObject, readStrictJson, writeStrictJson } from './strictJsonFile';
 import { isCanonicalHttpOrigin } from '../shared/connectionIdentity';
+import type { E2EEKeyMaterial, ProfileCustody } from './tokenManager';
 import type { AccountRecall, AccountMemoryRefusal } from '../shared/credentialMemory';
 
 const FILE = 'account-memory.json';
@@ -82,6 +83,8 @@ function load(): MemoryFile | 'unreadable' | 'damaged' {
 /**
  * What is known about the account with one of `names` at `origin`: whether it is split, and
  * every remembered public key, here and at the other addresses of the same realm.
+ * `serverKeys` are the keys of every account at those addresses, and at every address whose
+ * realm is not known yet, because that can be the same server.
  */
 export function recallAccount(origin: string, names: readonly string[]): AccountRecall {
   const memory = load();
@@ -90,6 +93,7 @@ export function recallAccount(origin: string, names: readonly string[]): Account
   if (at === null) return { status: 'rejected', reason: 'no-realm' };
   const marks = Object.hasOwn(memory.split, at.realm) ? memory.split[at.realm] : [];
   const publicKeys = new Set<string>();
+  const serverKeys = new Set<string>();
   for (const address of at.origins) {
     if (!Object.hasOwn(memory.keys, address)) continue;
     for (const name of names) {
@@ -97,10 +101,15 @@ export function recallAccount(origin: string, names: readonly string[]): Account
       if (key !== undefined) publicKeys.add(key);
     }
   }
+  for (const [address, entries] of Object.entries(memory.keys)) {
+    if ((realmAt(address)?.realm ?? at.realm) !== at.realm) continue;
+    for (const key of Object.values(entries)) serverKeys.add(key);
+  }
   return {
     status: 'ok',
     split: names.some((name) => marks.includes(hashName(at.realm, name))),
     publicKeys: [...publicKeys],
+    serverKeys: [...serverKeys],
   };
 }
 
@@ -131,6 +140,47 @@ export function rememberAccount(
     next = { ...next, split: { ...memory.split, [at.realm]: [...marks] } };
   }
   return isMemoryFile(next) && writeStrictJson(FILE, next) ? null : 'failed';
+}
+
+/** The public key of the private key that `keys` holds, as the server would send it. */
+function publicKeyOf(keys: E2EEKeyMaterial): string {
+  const sealed = Buffer.from(keys.wrappedPrivateKeyBase64, 'base64');
+  const wrap = Buffer.from(keys.wrappingKeyBase64, 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', wrap, sealed.subarray(0, 12), {
+    authTagLength: 16,
+  });
+  decipher.setAuthTag(sealed.subarray(-16));
+  const pkcs8 = decipher.update(sealed.subarray(12, -16));
+  try {
+    // GCM has no last block: this only checks the tag, and throws when it is wrong.
+    decipher.final();
+    const privateKey = createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+    return createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).toString('base64');
+  } finally {
+    pkcs8.fill(0);
+    wrap.fill(0);
+  }
+}
+
+/**
+ * Stores the public key of a saved session before the first request of that session. A server
+ * that then refuses the session, or lies about the names of the account, cannot keep the app
+ * from noticing another key. No name is known yet, so the entry is named after the key itself.
+ * Never throws: a failure costs only the memory.
+ */
+export async function rememberSavedKey(
+  custody: Pick<ProfileCustody, 'restoreE2EEKeys'>,
+  origin: string
+): Promise<void> {
+  try {
+    const keys = await custody.restoreE2EEKeys();
+    if (!keys) return;
+    const publicKey = publicKeyOf(keys);
+    const refusal = rememberAccount(origin, [publicKey], publicKey, false);
+    if (refusal !== null) console.warn(`Could not remember the saved account: ${refusal}`);
+  } catch {
+    console.warn('Could not remember the saved account');
+  }
 }
 
 /**

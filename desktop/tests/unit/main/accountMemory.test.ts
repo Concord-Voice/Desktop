@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCipheriv, generateKeyPairSync, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,9 +13,11 @@ import {
   isMemoryDamaged,
   recallAccount,
   rememberAccount,
+  rememberSavedKey,
   resetAccountMemory,
 } from '@/main/accountMemory';
 import { storeRealm } from '@/main/credentialRealms';
+import { publicKeyOfAccountKey } from '@/renderer/utils/crypto/crypto';
 
 const A = 'https://a.example';
 const B = 'https://b.example';
@@ -24,7 +27,12 @@ const K1 = 'A'.repeat(100);
 const K2 = 'B'.repeat(100);
 const NAMES = ['user-id', 'Me@Example.com', 'me'];
 const file = () => path.join(dir, 'account-memory.json');
-const known = (split: boolean, ...publicKeys: string[]) => ({ status: 'ok', split, publicKeys });
+const known = (split: boolean, ...publicKeys: string[]) => ({
+  status: 'ok',
+  split,
+  publicKeys,
+  serverKeys: expect.any(Array),
+});
 
 describe('accountMemory', () => {
   beforeEach(() => {
@@ -48,6 +56,57 @@ describe('accountMemory', () => {
       expect(recallAccount(A, ['somebody'])).toEqual(known(false));
     }
   );
+
+  describe('a saved session', () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 4096 });
+    const spki = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+    const wrap = randomBytes(32);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', wrap, iv);
+    const pkcs8 = new Uint8Array(privateKey.export({ format: 'der', type: 'pkcs8' })).buffer;
+    const body = cipher.update(Buffer.from(pkcs8));
+    const sealed = Buffer.concat([iv, body, cipher.final(), cipher.getAuthTag()]);
+    const custody = (wrapped: Buffer) => ({
+      restoreE2EEKeys: async () => ({
+        wrappingKeyBase64: wrap.toString('base64'),
+        preferencesKeyBase64: 'unused',
+        wrappedPrivateKeyBase64: wrapped.toString('base64'),
+      }),
+    });
+
+    it('makes its key known to the server address, under no name', async () => {
+      await rememberSavedKey(custody(sealed), A);
+      expect(recallAccount(A, NAMES)).toEqual({ ...known(false), serverKeys: [spki] });
+      storeRealm(B, R2);
+      expect(recallAccount(B, NAMES)).toMatchObject({ serverKeys: [] });
+      expect(await publicKeyOfAccountKey(pkcs8)).toBe(spki);
+      // A second account of the same server does not replace it.
+      rememberAccount(A, ['else'], K1, false);
+      expect(recallAccount(A, NAMES)).toMatchObject({
+        serverKeys: expect.arrayContaining([spki, K1]),
+      });
+    });
+
+    it('counts at another address while its own server is not known yet', async () => {
+      await rememberSavedKey(custody(sealed), B);
+      expect(recallAccount(A, NAMES)).toEqual({ ...known(false), serverKeys: [spki] });
+      storeRealm(B, R2);
+      expect(recallAccount(A, NAMES)).toMatchObject({ serverKeys: [] });
+    });
+
+    it('never throws, and stores nothing when there is no key or it does not open', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await rememberSavedKey({ restoreE2EEKeys: async () => null }, A);
+      expect(warn).not.toHaveBeenCalled();
+      await rememberSavedKey(custody(Buffer.from(sealed).fill(0, 20, 30)), A);
+      await rememberSavedKey({ restoreE2EEKeys: () => Promise.reject(new Error('locked')) }, A);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(file())).toBe(false);
+      fs.writeFileSync(file(), 'x');
+      await rememberSavedKey(custody(sealed), A);
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('damaged'));
+    });
+  });
 
   it('stores no names in clear text, mode 0600', () => {
     rememberAccount(A, NAMES, K1, true);

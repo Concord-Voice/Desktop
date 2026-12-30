@@ -1885,8 +1885,9 @@ describe('main.ts', () => {
     it('auth:restoreSession reports owner-bound E2EE custody as pending', async () => {
       const { getCredentialCustodyState, restoreE2EEKeys } =
         await import('../../../src/main/tokenManager');
-      (restoreE2EEKeys as Mock).mockResolvedValueOnce(null);
+      (restoreE2EEKeys as Mock).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       (getCredentialCustodyState as Mock)
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true });
@@ -1907,29 +1908,46 @@ describe('main.ts', () => {
         await import('../../../src/main/tokenManager');
       (getCredentialCustodyState as Mock)
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 42, pendingE2EEUnlock: false });
       (restoreE2EEKeys as Mock).mockClear();
 
       const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
 
       expect(result).toEqual({ status: 'refresh_failed' });
-      expect(restoreE2EEKeys).not.toHaveBeenCalled();
+      // Only the read before the refresh, which stores the public key.
+      expect(restoreE2EEKeys).toHaveBeenCalledTimes(1);
+    });
+
+    it('auth:restoreSession remembers the saved key before the first request', async () => {
+      const { performRefresh, restoreE2EEKeys } = await import('../../../src/main/tokenManager');
+      (performRefresh as Mock).mockClear().mockResolvedValueOnce({ status: 'expired' });
+      (restoreE2EEKeys as Mock).mockClear();
+
+      const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
+
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect((restoreE2EEKeys as Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        (performRefresh as Mock).mock.invocationCallOrder[0]
+      );
     });
 
     it('auth:restoreSession refuses keys when a login lands during the key restore', async () => {
       const { getCredentialCustodyState, restoreE2EEKeys } =
         await import('../../../src/main/tokenManager');
       (restoreE2EEKeys as Mock).mockClear();
-      // Owner read at restore, re-checked after the refresh, then after the
-      // restoreE2EEKeys await: a login inside that await changes the third read.
+      // Owner read at restore, re-checked after the public key is stored, after the
+      // refresh, then after the restoreE2EEKeys await: a login inside that await
+      // changes the fourth read.
       (getCredentialCustodyState as Mock)
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 42, pendingE2EEUnlock: false });
 
       const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
 
-      expect(restoreE2EEKeys).toHaveBeenCalledTimes(1);
+      expect(restoreE2EEKeys).toHaveBeenCalledTimes(2);
       expect(result).toEqual({ status: 'refresh_failed' });
     });
 

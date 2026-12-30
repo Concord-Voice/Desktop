@@ -53,7 +53,10 @@ export function realmDialog(
         message: `${origin} has a new identity`,
         detail:
           `Identity on this device: ${question.known}\nIdentity it sends now: ${realm}\n\n` +
-          'This happens when the server was installed again. It also happens when another server answers at this address. Continue only if you know that the server was replaced.',
+          'This happens when the server was installed again. It also happens when another server answers at this address. Continue only if you know that the server was replaced.' +
+          (question.others.length > 0
+            ? `\n\nThis device knows the new identity from:\n${list(question.others)}\nAnother server can copy an identity to get your sign-in.`
+            : ''),
       };
     case 'elsewhere':
       return {
@@ -178,6 +181,25 @@ export function registerCredentialIpc(deps: CredentialIpcDeps): void {
       return refusal === null ? { status: 'ok' } : no(refusal);
     },
     { refusal: (reason) => no(reason) }
+  );
+
+  registerIpc(
+    'credential:confirmNewAccount',
+    'app-global-mutate',
+    async (sender, _event, apiBase: unknown): Promise<boolean> => {
+      if (!ownsBase(sender, apiBase)) return false;
+      const answer = await ask(
+        deps,
+        {
+          message: 'Is this a different account?',
+          detail:
+            'This device knows the encryption key of another account. Continue only if you are signing in to a different account. If this is the account you used here before, stop: the server may have replaced its key.',
+        },
+        ['Do not continue', 'It is different']
+      );
+      return answer === true && openerRefusal(sender) === null;
+    },
+    { refusal: () => Promise.resolve(false) }
   );
 
   registerIpc(

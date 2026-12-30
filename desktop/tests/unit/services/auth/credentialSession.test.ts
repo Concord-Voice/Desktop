@@ -83,7 +83,12 @@ describe('credentialSession', () => {
 
   const selection = () => captureRuntimeServerSelection();
   const prepare = (name = EMAIL) => prepareSignIn({ email: name }, PASSWORD, selection());
-  const known = (split: boolean, ...publicKeys: string[]) => ({ status: 'ok', split, publicKeys });
+  const known = (split: boolean, ...publicKeys: string[]) => ({
+    status: 'ok',
+    split,
+    publicKeys,
+    serverKeys: publicKeys,
+  });
 
   describe('sign-in', () => {
     it('sends no password, and a proof only for an account that may be legacy', async () => {
@@ -99,6 +104,8 @@ describe('credentialSession', () => {
       const derive = vi.spyOn(crypto.subtle, 'sign');
       const split = await prepare();
       expect(split.decoy).toBe(true);
+      // A key reset at sign-in makes a new credential from it.
+      expect(split.password).toBe(PASSWORD);
       expect(Buffer.from(split.legacyProof, 'base64')).toHaveLength(32);
       // The proof is computed all the same, and not sent.
       const computed = await Promise.all(derive.mock.results.map((r) => r.value as ArrayBuffer));
@@ -354,7 +361,7 @@ describe('credentialSession', () => {
       expect(sent.saved_gifs).toEqual({ expected_version: '2', encrypted_data: '' });
       expect(sent.friend_organization).toEqual({ expected_version: '0', encrypted_data: '' });
 
-      expect(next).toMatchObject({ decoy: true, upgraded: true });
+      expect(next).toMatchObject({ decoy: true, upgraded: true, password: PASSWORD });
       expect(next.settings.descriptorText).toBe(sent.credential_descriptor);
       expect(next.credential.auth).toBe(sent.auth);
       expect(bridge.rememberAccount).not.toHaveBeenCalled();
@@ -431,6 +438,45 @@ describe('credentialSession', () => {
       );
       expect(server.sent(UPGRADE)).toEqual([]);
     });
+
+    it('asks when the server is known and neither the names nor the key are', async () => {
+      const attempt = await prepare();
+      const strange = { ...known(false), serverKeys: [other.publicKey] };
+      bridge.recallAccount.mockResolvedValue(strange);
+      await expect(upgradeAccount(server.offer(), attempt)).rejects.toThrow(
+        /stopped before it changed anything/
+      );
+      expect(bridge.confirmNewAccount).toHaveBeenCalledWith('https://chat.example');
+      bridge.confirmNewAccount.mockRejectedValueOnce(new Error('gone'));
+      await expect(upgradeAccount(server.offer(), attempt)).rejects.toThrow(/stopped before/);
+      expect(server.sent(UPGRADE)).toEqual([]);
+
+      bridge.confirmNewAccount.mockResolvedValueOnce(true);
+      await upgradeAccount(server.offer(), attempt);
+      expect(server.sent(UPGRADE)).toHaveLength(1);
+    });
+
+    it('does not ask when a saved session had this key', async () => {
+      const attempt = await prepare();
+      bridge.recallAccount.mockResolvedValue({
+        ...known(false),
+        serverKeys: [other.publicKey, account.publicKey],
+      });
+      await upgradeAccount(server.offer(), attempt);
+      expect(bridge.confirmNewAccount).not.toHaveBeenCalled();
+    });
+
+    it.each(['not base64!', 'AAAA', 'A'.repeat(41)])(
+      'leaves a document alone that was never encrypted: %s',
+      async (text) => {
+        server.state.documents.preferences = { version: '3', encrypted_data: text };
+        await upgradeAccount(server.offer(), await prepare());
+        expect(JSON.parse(server.sent(UPGRADE)[0]).preferences).toEqual({
+          expected_version: '3',
+          encrypted_data: '',
+        });
+      }
+    );
 
     it('stops when the memory fails, or says that the account is split', async () => {
       const attempt = await prepare();

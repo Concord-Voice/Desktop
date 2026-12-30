@@ -474,8 +474,9 @@ import type {
  *        `connection:checkReachability`, `connection:setLabel`,
  *        `connection:clearSignIn`, and `connection:forget`. Renderer
  *        feature-detects each method so `SPA_MIN_CONTRACT` stays 19.
- * - v51: Split login credential (ADR-0051 in Self-Hosted). Adds `credential:claimRealm`
- *        and `credential:resetAccountMemory` (`app-global-mutate`),
+ * - v51: Split login credential (ADR-0051 in Self-Hosted). Adds `credential:claimRealm`,
+ *        `credential:confirmNewAccount` and `credential:resetAccountMemory`
+ *        (`app-global-mutate`),
  *        `credential:recallAccount` and `credential:rememberAccount` (`connection-bound`).
  *        A shell without them cannot check the identity of a server, so the renderer
  *        does not sign in there with a password. `sso:completeRegistration` takes `auth`

@@ -5,7 +5,7 @@ import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
 import { registerCredentialIpc } from './ipc/credential';
-import { forgetAccounts } from './accountMemory';
+import { forgetAccounts, rememberSavedKey } from './accountMemory';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
 import { registerSSOIPC } from './ipc/sso';
 import { cancelActiveAppleFlow } from './oauth/apple/appleFlow';
@@ -4327,6 +4327,11 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     // Same order as the login path: fence a previous owner's retained codes, then
     // claim what remains.
     if (isSaas) noteSaasRestoreDeepLinks(custody, restoreOwner);
+    // Before the first request: the server may refuse the session.
+    await rememberSavedKey(custody, expectedOrigin);
+    if (ownerIfActive() !== restoreOwner) {
+      return { status: 'refresh_failed' };
+    }
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.
     const refreshResult = await custody.performRefresh();

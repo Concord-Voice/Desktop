@@ -58,6 +58,7 @@ type MemoryProblem = 'damaged' | 'failed';
 interface Recalled {
   readonly split: boolean;
   readonly publicKeys: readonly string[];
+  readonly serverKeys: readonly string[];
   readonly problem?: MemoryProblem;
 }
 
@@ -71,7 +72,10 @@ export interface SignInAttempt {
   /** `legacyProof` is random, so an honest server cannot offer an upgrade. */
   readonly decoy: boolean;
   readonly problem?: MemoryProblem;
-  /** For the upgrade: the salt of the old wrapping key arrives only in the offer. */
+  /**
+   * For the upgrade: the salt of the old wrapping key arrives only in the offer. For the
+   * key reset at sign-in, also of a split account: it makes a new credential.
+   */
   readonly password: string;
   /** The second sign-in, after a completed upgrade. */
   readonly upgraded: boolean;
@@ -93,6 +97,7 @@ async function recall(
   return {
     split: true,
     publicKeys: [],
+    serverKeys: [],
     problem: answer?.reason === 'damaged' ? 'damaged' : 'failed',
   };
 }
@@ -327,6 +332,8 @@ export const isUpgradeOffer = (body: unknown): boolean =>
 
 const OTHER_KEY =
   'The encryption key of this account is not the one that this device knows. Another device may have replaced it. The app stopped before it changed anything. Use "Forgot password?" to recover the account.';
+const NOT_NEW =
+  'The app stopped before it changed anything. If you used this account on this device before, another device or the server may have replaced its encryption key. Use "Forgot password?" to recover the account.';
 const KEY_DOES_NOT_OPEN =
   'Your password is correct, but it does not open the encryption key of this account. Use "Forgot password?" to recover the account.';
 const ENROLLMENT_PENDING =
@@ -377,12 +384,24 @@ async function openLegacyKey(
     if (publicKey !== offered || known.publicKeys.some((key) => key !== publicKey)) {
       throw new SignInStoppedError(OTHER_KEY);
     }
+    // The server chose the id, and may have refused the saved session that knew the names.
+    if (known.serverKeys.length > 0 && !known.serverKeys.includes(publicKey)) {
+      const isNew = await globalThis.electron?.credential
+        ?.confirmNewAccount(selection.apiBase)
+        .catch(() => false);
+      requireCurrentServer(selection);
+      if (isNew !== true) throw new SignInStoppedError(NOT_NEW);
+    }
     return { pkcs8, publicKey };
   } catch (error) {
     wipe(pkcs8);
     throw error;
   }
 }
+
+/** A nonce and a tag alone are 28 bytes, so anything shorter was never encrypted. */
+const isCiphertext = (data: string): boolean =>
+  data.length >= 40 && data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(data);
 
 async function buildSubmission(
   offer: UpgradeOffer,
@@ -398,7 +417,7 @@ async function buildSubmission(
     const { version, encrypted_data: data } = offer[name];
     blobs.push({
       version,
-      data: data === '' ? '' : await reencryptBlob(data, oldPrefs, next.credential.prefs),
+      data: !isCiphertext(data) ? '' : await reencryptBlob(data, oldPrefs, next.credential.prefs),
     });
   }
   const submission: UpgradeSubmission = {

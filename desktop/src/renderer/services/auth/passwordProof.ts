@@ -66,6 +66,7 @@ export interface CredentialPlace {
 }
 
 async function newCredential(password: string, { realm, generation }: CredentialPlace) {
+  if (password === '') throw new TypeError('A new credential needs a password');
   const descriptor = newDescriptor(realm, generation);
   const descriptorText = formatDescriptor(descriptor);
   parseDescriptor(descriptorText, realm);

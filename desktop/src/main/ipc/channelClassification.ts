@@ -182,6 +182,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // The other two answer from the sender's own address, also for a restored session in the
   // background.
   'credential:claimRealm': 'app-global-mutate',
+  'credential:confirmNewAccount': 'app-global-mutate',
   'credential:resetAccountMemory': 'app-global-mutate',
   'credential:recallAccount': 'connection-bound',
   'credential:rememberAccount': 'connection-bound',

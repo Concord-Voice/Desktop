@@ -87,6 +87,18 @@ describe('credential IPC', () => {
     expect(second.detail).toContain(SAAS_ORIGIN);
   });
 
+  it('names the server that already has the new identity', async () => {
+    saved = [SAAS_ORIGIN];
+    await claim(hosted, R1, SAAS_ORIGIN);
+    setForeground(self.connectionId as never);
+    await claim(self, R2, SELF);
+    answer(0);
+    expect(await claim(self, R1, SELF)).toEqual(rejected('declined'));
+    const options = box.mock.calls[0][0] as unknown as Electron.MessageBoxOptions;
+    expect(options.message).toMatch(/new identity/);
+    expect(options.detail).toContain(SAAS_ORIGIN);
+  });
+
   it.each([undefined, null, 7, SELF, 'not a url'])(
     'takes the address from the sender and refuses the API base %s',
     async (base) => {
@@ -139,6 +151,8 @@ describe('credential IPC', () => {
       status: 'ok',
       split: false,
       publicKeys: [],
+      // Its server is not known yet, so it can be this one.
+      serverKeys: [KEY],
     });
   });
 
@@ -160,6 +174,19 @@ describe('credential IPC', () => {
     expect(await call('credential:recallAccount', hosted, 'me', SAAS_ORIGIN)).toEqual(
       rejected('invalid-args')
     );
+  });
+
+  it('asks whether an account is new, with "no" as the default', async () => {
+    const confirm = (sender: typeof hosted, base: unknown) =>
+      call('credential:confirmNewAccount', sender, base);
+    answer(0);
+    expect(await confirm(hosted, SAAS_ORIGIN)).toBe(false);
+    expect(box.mock.calls[0][0]).toMatchObject({ defaultId: 0, cancelId: 0 });
+    answer(1);
+    expect(await confirm(hosted, SAAS_ORIGIN)).toBe(true);
+    expect(await confirm(hosted, SELF)).toBe(false);
+    expect(await confirm(self, SELF)).toBe(false);
+    expect(box).toHaveBeenCalledTimes(2);
   });
 
   it('resets only a damaged memory, and only after a yes', async () => {

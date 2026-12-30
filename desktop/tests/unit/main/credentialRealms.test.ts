@@ -48,7 +48,7 @@ describe('credentialRealms', () => {
     storeRealm(A, R1);
     expect(decideRealm(A, R2, [A])).toEqual({
       status: 'ask',
-      question: { kind: 'changed', known: R1 },
+      question: { kind: 'changed', known: R1, others: [] },
     });
     storeRealm(A, R2);
     expect(realmAt(A)).toEqual({ realm: R2, origins: [A] });
