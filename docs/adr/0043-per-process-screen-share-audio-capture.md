@@ -1788,7 +1788,8 @@ delivers the Windows half in `rt/platform/windows/` using
 WASAPI), paired with bidirectional host-subtree exclusion before activation: both Concord's own
 subtree (target descending from `hostRootPid` or `selfPid`) and any ancestor of Concord's
 `hostRootPid` (e.g. `explorer.exe` or a launching terminal whose process tree includes Concord)
-are refused fail-closed (`kNoTarget` -> `'target-unresolved'`), while sibling desktop apps
+are refused fail-closed (`kNoTarget` -> `'target-unresolved'`; since 2026-12-30 main answers
+`'own-window'` first when the shared window is Concord's own, so the message can say why), while sibling desktop apps
 launched by `explorer.exe` pass cleanly via Windows 3-state `ParentLookup` (`kFound` /
 `kChainRoot` / `kError`) with `GetProcessTimes` PID-reuse detection. Two platform differences
 remain explicit: Windows' tree mode is **live** whereas macOS's is a start-time **snapshot**, and

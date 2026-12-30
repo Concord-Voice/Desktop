@@ -906,7 +906,9 @@ Capability, not demand.
   learns nothing about which fields exist); the `window:` prefix re-parsed HERE rather than
   trusted; and liveness against a thumbnail-free `desktopCapturer` enumeration, because a
   well-formed id for a window that has since closed is stale and "a stale id must never silently
-  widen a capture" (D4a). **No PID appears in that file** (I-PID): main resolves a HANDLE and
+  widen a capture" (D4a). After the fences, macOS and Windows answer `own-window` for one of
+  Concord's own windows, matched by handle against `BaseWindow.getAllWindows()` (the shell is not a
+  `BrowserWindow`). The addon refuses those anyway, so this only names the reason. **No PID appears in that file** (I-PID): main resolves a HANDLE and
   sends that, and the capture child is the only process that ever learns a PID.
 - **`audiocap:stop`** → no payload → `void`. Zero-argument BY CONSTRUCTION, matching
   `spa:reloadLatest`: the renderer triggers, main resolves which child to reap from its own
