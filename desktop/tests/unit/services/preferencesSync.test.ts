@@ -7,6 +7,7 @@ import {
   LEGACY_COLLAPSED_WIDTH,
   SIDEBAR_COMPACT_BREAKPOINT,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_MAX_WIDTH,
   useLayoutStore,
   type SidebarProfile,
   type SidebarProfiles,
@@ -255,7 +256,7 @@ describe('preferencesSyncService', () => {
       const profiles: SidebarProfiles = {
         dm: {
           left: { width: SIDEBAR_MIN_WIDTH, pinned: true },
-          right: { width: SIDEBAR_COMPACT_BREAKPOINT - 1, pinned: false },
+          right: { width: SIDEBAR_RAIL_MAX_WIDTH, pinned: false },
         },
         server: {
           left: { width: SIDEBAR_COMPACT_BREAKPOINT, pinned: false },

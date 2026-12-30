@@ -119,10 +119,10 @@
   background-color: var(--bg-secondary);
 
   /* #2653: static fallback for the width DockShell publishes inline. If that
-     inline style ever fails to apply, the rail cell resolves to its 44px upper
-     clamp rather than zero. The rail geometry that consumes it is declared
+     inline style ever fails to apply, the rail cell resolves to 44px rather than
+     zero. The rail geometry that consumes it is declared
      further down under "Compact Rail Geometry". */
-  --dock-width: 240px;
+  --dock-width: 57px;
 }
 
 .dock-shell[data-side='left'] .dock-shell__surface {
@@ -281,15 +281,17 @@
 
 /* ─── Compact Rail Geometry (#2653) ─────────────────────────────────────────
    Every compact-rail size is a continuous function of the panel width that
-   DockShell publishes as --dock-width, clamped at today's 44px cell on top and
-   a 31px cell at SIDEBAR_MIN_WIDTH. Declared once here; the component
+   DockShell publishes as --dock-width, with a floor of a 31px cell at
+   SIDEBAR_MIN_WIDTH. There is no upper clamp: the rail never gets wider than
+   SIDEBAR_RAIL_MAX_WIDTH, and a clamp below that leaves empty space beside the
+   icons instead of a constant --rail-gutter. Declared once here; the component
    stylesheets only consume. Never multiply these by --sp: a multiplied cell
    overflows the physical panel. --font-scale composes on badge text only,
    outside the geometry. */
 
 .dock-shell__surface[data-presentation='compact'] {
   --rail-gutter: 6px;
-  --rail-cell: clamp(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px), 44px);
+  --rail-cell: max(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px));
   /* Each derived size is `cell x numerator / 44` — length x number / number, which is
      valid everywhere. Do NOT reintroduce a unitless `--rail-scale` intermediate via
      `calc(var(--rail-cell) / 44)`: dividing a length by a NUMBER yields a LENGTH, so
@@ -297,9 +299,10 @@
      computed-value time. Custom properties are unvalidated at declaration, so that
      failed silently at use — icons, emoji and avatars simply stopped being sized, and
      the `, 36px` fallback did not fire because the property was declared, just invalid. */
-  --rail-icon: clamp(12px, calc(var(--rail-cell) * 20 / 44), 20px);
-  --rail-icon-sm: clamp(11px, calc(var(--rail-cell) * 14 / 44), 14px);
-  --rail-avatar: clamp(26px, calc(var(--rail-cell) * 36 / 44), 36px);
+  --rail-icon: max(12px, calc(var(--rail-cell) * 20 / 44));
+  --rail-icon-md: max(11px, calc(var(--rail-cell) * 16 / 44));
+  --rail-icon-sm: max(11px, calc(var(--rail-cell) * 14 / 44));
+  --rail-avatar: max(26px, calc(var(--rail-cell) * 36 / 44));
   --rail-divider: calc(var(--rail-cell) - 8px);
   --rail-badge: 16px;
   --rail-badge-font: 10px;
@@ -338,9 +341,46 @@
   height: var(--rail-icon);
 }
 
-.dock-shell__surface[data-presentation='compact'] .channel-item--compact .lucide {
+.dock-shell__surface[data-presentation='compact']
+  :is(.conversation-item--compact, .friends-list-empty--compact)
+  > .lucide:not(.conversation-compact-draft) {
+  width: var(--rail-icon);
+  height: var(--rail-icon);
+}
+
+/* A classic 8px scrollbar would take the space of the gutter on one side. */
+.dock-shell__surface[data-presentation='compact']
+  :is(.channel-list, .conversation-list, .friends-list, .member-list) {
+  scrollbar-width: none;
+}
+
+.dock-shell__surface[data-presentation='compact'] .channel-action-item > .lucide,
+.dock-shell__surface[data-presentation='compact'] .server-boost-bar__icon,
+.dock-shell__surface[data-presentation='compact'] .friends-add-btn > .lucide {
+  width: var(--rail-icon-md);
+  height: var(--rail-icon-md);
+}
+
+.dock-shell__surface[data-presentation='compact'] .dock-shell__pin .lucide,
+.dock-shell__surface[data-presentation='compact'] .channel-group-header__chevron .lucide,
+.dock-shell__surface[data-presentation='compact'] .personal-thread-avatar .lucide,
+.dock-shell__surface[data-presentation='compact']
+  .channel-item--compact
+  .channel-type-icon
+  .lucide {
   width: var(--rail-icon-sm);
   height: var(--rail-icon-sm);
+}
+
+.dock-shell__surface[data-presentation='compact'] .personal-thread-avatar {
+  width: calc(var(--rail-avatar) * 28 / 36);
+  height: calc(var(--rail-avatar) * 28 / 36);
+}
+
+.dock-shell__surface[data-presentation='compact'] .dock-shell__footer .user-avatar-btn.compact,
+.dock-shell__surface[data-presentation='compact'] .dock-shell__footer .user-avatar-skeleton {
+  width: var(--rail-avatar);
+  height: var(--rail-avatar);
 }
 
 .dock-shell__pin {

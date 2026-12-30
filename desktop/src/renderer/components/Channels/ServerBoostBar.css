@@ -39,9 +39,9 @@
 }
 
 .server-boost-bar--compact {
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
+  flex: 0 0 var(--rail-cell);
+  width: var(--rail-cell);
+  height: var(--rail-cell);
   padding: 0;
   justify-content: center;
   border-radius: 8px;

@@ -12,7 +12,7 @@
   flex-shrink: 0;
   white-space: nowrap;
   /* Fixed width to prevent resizing between status changes ("CONNECTING" is the longest) */
-  min-width: calc(120px * var(--font-scale, 1));
+  min-width: min(100%, calc(120px * var(--font-scale, 1)));
 }
 
 .connection-status.connected {

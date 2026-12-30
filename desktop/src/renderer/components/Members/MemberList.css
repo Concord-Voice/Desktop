@@ -143,7 +143,7 @@
 
 .member-list-search-input {
   width: 100%;
-  /* #2653: at the 135px breakpoint the placeholder no longer fits, so it must
+  /* #2653: at the compact breakpoint the placeholder no longer fits, so it must
      ellipsize rather than clip mid-glyph. min-width:0 stops the flex/grid
      min-content floor from re-widening the input past its container. */
   min-width: 0;

@@ -109,6 +109,57 @@ describe('useResizablePanel', () => {
     expect(onWidthCommit).toHaveBeenCalledWith(56);
   });
 
+  it('skips the widths between the icon rail and the text panel while dragging', () => {
+    const onWidthCommit = vi.fn();
+    const { result } = renderHook(() =>
+      useResizablePanel({ width: 240, minWidth: 44, maxWidth: 400, side: 'left', onWidthCommit })
+    );
+
+    act(() => {
+      result.current.onMouseDown({
+        clientX: 240,
+        preventDefault: vi.fn(),
+      } as unknown as React.MouseEvent);
+    });
+    for (const [clientX, expected] of [
+      [110, 124],
+      [98, 124],
+      [97, 72],
+      [60, 60],
+      [97, 72],
+      [98, 124],
+      [80, 72],
+    ]) {
+      act(() => window.dispatchEvent(new MouseEvent('mousemove', { clientX })));
+      expect(result.current.width).toBe(expected);
+    }
+
+    act(() => window.dispatchEvent(new MouseEvent('mouseup')));
+    expect(onWidthCommit).toHaveBeenCalledWith(72);
+  });
+
+  it.each([
+    ['ArrowRight', 'left', 72, 124],
+    ['ArrowLeft', 'left', 124, 72],
+    ['ArrowLeft', 'right', 72, 124],
+    ['ArrowRight', 'right', 124, 72],
+    ['ArrowRight', 'left', 60, 70],
+  ] as const)('%s on a %s panel at %ipx commits %ipx', (key, side, width, expected) => {
+    const onWidthCommit = vi.fn();
+    const { result } = renderHook(() =>
+      useResizablePanel({ width, minWidth: 44, maxWidth: 340, side, onWidthCommit })
+    );
+
+    act(() => {
+      result.current.onKeyDown({
+        key,
+        shiftKey: false,
+        preventDefault: vi.fn(),
+      } as unknown as React.KeyboardEvent);
+    });
+    expect(onWidthCommit).toHaveBeenCalledWith(expected);
+  });
+
   it('commits normal and Shift+Arrow keyboard steps immediately', () => {
     const onWidthCommit = vi.fn();
     const { result, rerender } = renderHook(

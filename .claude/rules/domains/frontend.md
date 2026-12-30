@@ -2729,19 +2729,29 @@ The four content sidebars (DM Threads / Friends, Server Channels / Members) shar
 pinnable `DockShell`. Below a width threshold each renders a **compact rail** instead of its
 standard list. Compactness is derived from width and never persisted.
 
-### Three width constants, deliberately distinct
+### Four width constants, deliberately distinct
 
-`stores/ui/layoutStore.ts:29–36` exports three numbers that must never be collapsed into one:
+`stores/ui/layoutStore.ts` exports four numbers that must never be collapsed into one:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `SIDEBAR_COMPACT_BREAKPOINT` | 135 | the standard↔compact presentation boundary |
+| `SIDEBAR_COMPACT_BREAKPOINT` | 124 | the standard↔compact presentation boundary, and the narrowest text panel |
+| `SIDEBAR_RAIL_MAX_WIDTH` | 72 | the widest icon rail |
 | `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces (`:71`) |
 | `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`, `:149–150`) |
 
+**No width between 72 and 124 is valid.** Rail icons scale with the rail, so a wider rail gets
+oversized tiles, and a narrower text panel clips its headers. While dragging, `snapSidebarWidth`
+moves a width in that gap to the nearer edge (the midpoint is 98). An arrow key that lands in the
+gap crosses to the far edge, because the nearer edge would trap it. `clampSidebarWidth` turns a
+persisted, migrated or synced gap width into 72: earlier versions showed all of them as a rail.
+A test that writes a gap width straight into the store loops ("Maximum update depth exceeded"):
+`selectSidebarDock` returns a new object for a width it has to normalize. Use
+`SIDEBAR_RAIL_MAX_WIDTH` as the compact fixture, not `SIDEBAR_COMPACT_BREAKPOINT - 1`.
+
 `LEGACY_COLLAPSED_WIDTH` exists because a migrating user's stored intent was "the old rail", not
 "the new floor" — pointing that migration at `SIDEBAR_MIN_WIDTH` would silently narrow every
-panel a legacy user had collapsed. A **fourth** 56 lives at `DockShell.tsx:105`
+panel a legacy user had collapsed. A second 56 lives at `DockShell.tsx:105`
 (`RAIL_COMPACT_MIN_WIDTH`, the badge/stroke density band boundary); it coincides numerically and
 is a different concept. Do not deduplicate any of these by value.
 
@@ -2769,13 +2779,15 @@ decision.
 ### The rail geometry block
 
 `AppLayout.css:282–339` is the geometry section; the custom properties themselves —
-`--rail-gutter` / `-cell` / `-icon` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
+`--rail-gutter` / `-cell` / `-icon` / `-icon-md` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
 `-badge-font` — are declared **once**, at `:290–306`. `DirectMessages.css`, `MemberList.css`,
 `ChannelList.css` and the dock chrome only consume them. Add a new rail size by extending that
 block, never by writing a literal into a component stylesheet.
 
-- `--rail-cell: clamp(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px), 44px)`. The
-  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip.
+- `--rail-cell: max(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px))`. The
+  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip. There is no upper
+  clamp on the cell or the sizes derived from it: `SIDEBAR_RAIL_MAX_WIDTH` bounds them, and a
+  clamp below that leaves empty space beside the icons instead of a constant 6px gutter.
 - **Every derived size is `calc(var(--rail-cell) * <n> / 44)` — length × number ÷ number, valid
   everywhere. Never reintroduce a unitless `--rail-scale` intermediate.** `calc(var(--rail-cell)
   / 44)` divides a length by a *number*, which yields a **length**, not a ratio — so every
@@ -2783,9 +2795,8 @@ block, never by writing a literal into a component stylesheet.
   properties are unvalidated at declaration, so this fails **silently at use**: icons, emoji and
   avatars stop being sized, and the `, 36px` fallback below does **not** fire, because the
   property is declared, merely invalid.
-- The static `.dock-shell__surface { --dock-width: 240px }` fallback (`AppLayout.css:125`) is
-  **load-bearing**: if the inline style ever fails to apply, the cell resolves to the 44px upper
-  clamp rather than zero.
+- The static `.dock-shell__surface { --dock-width: 57px }` fallback is **load-bearing**: if the
+  inline style ever fails to apply, the cell resolves to 44px rather than zero.
 - `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH` (`DockShell.tsx:105`,
   value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
   constant is named for the band it **opens** because the comparison is `<`: 56 is `compact`, and
@@ -2810,18 +2821,14 @@ dots (10px + 2px ring), the channel group count box (14px/9px — already at the
 bands), 1px hairline borders, the lip (8×56, `AppLayout.css:380–399`), the resize-handle hit
 area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
 
-**Byte-identity contract — geometry only:** at any shell width ≥ 57 the compact rail renders with
-the original fixed-rail computed **geometry**, and a geometric difference there is a bug. Shell 56 has
-exactly one intended geometric delta — the cell computes 43px instead of a 44px box overflowing a
-43px content area. That 1px declip is expected; do not file it as a regression.
+**Constant-gutter contract:** at every rail width from 44 to 72 the cell is the panel width less
+13px, so the space on each side stays 6px. A fixed-size item in a compact rail breaks it: size the
+item from the `--rail-*` properties.
 
-**Badge text is the second, deliberate carve-out — it is outside the contract.** The DM and
-Members count badges use `calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare
-`font-size: 10px`, so they match the fixed rail only at `--font-scale: 1`. At any other user font
-scale they differ at **every** shell width, ≥ 57 included. That is intended — the badge renders a
-numeral, so it is text and should follow the text scale — and it is what the `--font-scale`
-composition two paragraphs up already implies. Read the contract as: geometry frozen ≥ 57, badge
-text scales.
+**Badge text follows the text scale.** The DM and Members count badges use
+`calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare `font-size: 10px`. The
+badge renders a numeral, so it is text and scales with the user's font setting, while the geometry
+does not.
 
 ### DM↔Server parity is the invariant
 
@@ -2915,7 +2922,7 @@ outside its box, and at `SIDEBAR_MIN_WIDTH` the row's content box is 43px agains
 a 6px side gutter leaves exactly 0 and the surface's `overflow: hidden` clips the ring. The gutter
 is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css:194–224`), the
 only children that ever wanted it. The `h3` carries `title="Friends"` plus `min-width: 0` and
-ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
+ellipsis so the hard truncation at the breakpoint stays recoverable (SC 3.3.2).
 
 ## API
 
