@@ -1000,6 +1000,59 @@ export async function sha256(data: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer
   return crypto.subtle.digest('SHA-256', data);
 }
 
+export async function hmacSha256(
+  key: Uint8Array<ArrayBuffer>,
+  data: Uint8Array<ArrayBuffer>
+): Promise<ArrayBuffer> {
+  const imported = await crypto.subtle.importKey(
+    'raw',
+    key,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return crypto.subtle.sign('HMAC', imported, data);
+}
+
+export async function decryptRsaOaep(
+  privateKey: CryptoKey,
+  ciphertext: Uint8Array<ArrayBuffer>
+): Promise<ArrayBuffer> {
+  return crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, ciphertext);
+}
+
+/**
+ * The three values of a split credential (ADR-0051), from its 32-byte root.
+ * `root` is wiped. The two keys are extractable, for the OS keychain only.
+ */
+export async function expandCredentialRoot(
+  root: Uint8Array<ArrayBuffer>,
+  salt: Uint8Array<ArrayBuffer>
+): Promise<{ auth: ArrayBuffer; wrap: CryptoKey; prefs: CryptoKey }> {
+  const hkdf = await crypto.subtle
+    .importKey('raw', root, 'HKDF', false, ['deriveBits', 'deriveKey'])
+    .finally(() => root.fill(0));
+  const params = (label: string) => ({
+    name: 'HKDF',
+    hash: 'SHA-256',
+    salt,
+    info: new TextEncoder().encode(label + '\0'),
+  });
+  const aes = { name: 'AES-GCM', length: 256 };
+  const [auth, wrap, prefs] = await Promise.all([
+    crypto.subtle.deriveBits(params('concord-auth-secret-v1'), hkdf, 256),
+    crypto.subtle.deriveKey(params('concord-wrap-key-v1'), hkdf, aes, true, [
+      'wrapKey',
+      'unwrapKey',
+    ]),
+    crypto.subtle.deriveKey(params('concord-prefs-key-v1'), hkdf, aes, true, [
+      'encrypt',
+      'decrypt',
+    ]),
+  ]);
+  return { auth, wrap, prefs };
+}
+
 export async function deriveDeviceRecoveryKeyMaterial(
   privateKey: CryptoKey,
   peerPublicKey: CryptoKey,
