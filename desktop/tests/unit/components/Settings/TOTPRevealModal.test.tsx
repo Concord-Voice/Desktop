@@ -102,11 +102,13 @@ describe('TOTPRevealModal', () => {
       expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
     });
 
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(new Event('blur'));
     });
 
-    expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
+    });
     expect(screen.getByText(/hidden because the window lost focus/i)).toBeInTheDocument();
   });
 
@@ -131,11 +133,13 @@ describe('TOTPRevealModal', () => {
       expect(screen.getByTestId('totp-reveal-secret')).toBeInTheDocument();
     });
 
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(60_000);
     });
 
-    expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('totp-reveal-secret')).not.toBeInTheDocument();
+    });
     expect(screen.getByText(/auto-hiding|hidden after 60 seconds/i)).toBeInTheDocument();
   });
 });

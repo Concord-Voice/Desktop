@@ -888,8 +888,9 @@
 }
 
 .btn-danger-outline:hover:not([aria-disabled='true']) {
-  background: var(--error-color, #c0392b);
-  color: #fff;
+  background: transparent;
+  color: var(--text-primary);
+  border-color: var(--error-color, #ed4245);
 }
 
 .btn-danger-outline[aria-disabled='true'] {

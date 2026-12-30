@@ -27,8 +27,8 @@ import {
   captureApiRequestContext,
   type ApiRequestContext,
 } from '../../services/system/requestContext';
-import TOTPRevealModal from './TOTPRevealModal';
-import TOTPRotateModal from './TOTPRotateModal';
+const TOTPRevealModal = React.lazy(() => import('./TOTPRevealModal'));
+const TOTPRotateModal = React.lazy(() => import('./TOTPRotateModal'));
 import {
   useStepUpFactor,
   type StepUpPhase,
@@ -1601,26 +1601,30 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
       )}
       {/* Reveal Current TOTP Token Modal */}
       {showRevealModal && (
-        <TOTPRevealModal
-          authenticatorName={authenticatorName}
-          onClose={() => setShowRevealModal(false)}
-          onVerified={onRefreshMFAStatus}
-        />
+        <React.Suspense fallback={null}>
+          <TOTPRevealModal
+            authenticatorName={authenticatorName}
+            onClose={() => setShowRevealModal(false)}
+            onVerified={onRefreshMFAStatus}
+          />
+        </React.Suspense>
       )}
 
       {/* Rotate TOTP Token Modal */}
       {showRotateModal && (
-        <TOTPRotateModal
-          currentName={authenticatorName}
-          hasWebauthn={hasWebauthn}
-          emailEnabled={hasEmail}
-          phoneEnabled={phoneEnrolled === true}
-          onComplete={() => {
-            setShowRotateModal(false);
-            onRefreshMFAStatus?.();
-          }}
-          onClose={() => setShowRotateModal(false)}
-        />
+        <React.Suspense fallback={null}>
+          <TOTPRotateModal
+            currentName={authenticatorName}
+            hasWebauthn={hasWebauthn}
+            emailEnabled={hasEmail}
+            phoneEnabled={phoneEnrolled === true}
+            onComplete={() => {
+              setShowRotateModal(false);
+              onRefreshMFAStatus?.();
+            }}
+            onClose={() => setShowRotateModal(false)}
+          />
+        </React.Suspense>
       )}
     </div>
   );

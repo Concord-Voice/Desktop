@@ -917,7 +917,9 @@ describe('PrivacySecuritySection', () => {
 
   it('shows Requires MFA for backup codes when no MFA active', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Requires MFA')).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(screen.getByText('Requires Authenticator App')).toBeInTheDocument()
+    );
   });
 
   it('shows backup code count when MFA is active', async () => {
@@ -1450,7 +1452,9 @@ describe('PrivacySecuritySection', () => {
 
   it('disables Reset Codes button when no MFA is active', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Requires MFA')).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(screen.getByText('Requires Authenticator App')).toBeInTheDocument()
+    );
     const resetBtn = screen.getByText(/Reset/);
     expect(resetBtn).toBeDisabled();
   });
@@ -1817,7 +1821,7 @@ describe('PrivacySecuritySection', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ credentials: [] }) });
     render(<PrivacySecuritySection />);
     await vi.waitFor(() => {
-      const countEl = screen.getByText('1');
+      const countEl = screen.getByText('⚠ 1');
       expect(countEl.classList.contains('mfa-status-warn')).toBe(true);
     });
   });
