@@ -3234,8 +3234,8 @@ are kept.") or put attribution first.
   `closeHost`; (3) `openSettings('app')` and `requestFocus('security', 'section-mfa')`; (4) record
   `returnTo` in `settingsOverlayStore.verificationReturn`. Only Server Settings hosts pass
   `confirmDiscard`, and every one of them asks about the WHOLE page, not just its own form:
-  General's name, icon and banner are page state, so they outlive a switch to Roles or Members,
-  and leaving from either section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
+  edits to the server record are page state, so they outlive a switch to another section,
+  and leaving Server Settings from any section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
   to `MemberListPanel` (and on to `ModerationDialog`), and its `pageIsDirty` predicate to
   `RoleEditorPanel`, which folds it into the panel's one question with its own form, so the person
   is asked once, never twice. It resolves false, and opens nothing, after a declined
@@ -3382,7 +3382,7 @@ are kept.") or put attribution first.
   MFA-settings budget, 5 attempts per 15 minutes per user, charged only when a request carries a
   code. A code-less first request costs nothing, and a verified success clears it. Testing the
   gates repeatedly locks you out; reset with `redis-cli DEL stepup:mfa_settings:<userID>`.
-- **The toggle** (`MfaEnforcementSetting`, mounted at the end of General in Server Settings;
+- **The toggle** (`MfaEnforcementSetting`, mounted at the end of Safety in Server Settings;
   state in `useMfaEnforcement`). **Visibility comes from `GET /servers/:id/mfa-enforcement`:**
   pending renders nothing, 200 renders the switch, 403 or 404 renders nothing (not the owner or a
   raw-bit Administrator, or a server that predates the route), and any other failure renders a

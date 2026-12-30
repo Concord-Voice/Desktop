@@ -103,7 +103,7 @@ const pageSave = () => screen.getByRole('button', { name: 'Save Changes' });
 
 async function renderPage() {
   const view = render(<ServerSettingsPage serverId="server-1" />);
-  await screen.findByRole('heading', { name: 'Security' });
+  await screen.findByRole('heading', { name: 'Overview' });
   return view;
 }
 
@@ -213,6 +213,7 @@ describe('a save that fails for another reason', () => {
     serve({ patch: () => jsonResponse(400, { error: 'Server name taken' }) });
     await renderPage();
 
+    await userEvent.type(nameField(), ' 2');
     await userEvent.click(pageSave());
 
     expect(await screen.findByText('Server name taken')).toBeInTheDocument();
@@ -224,6 +225,7 @@ describe('a save that fails for another reason', () => {
     serve({ patch: () => jsonResponse(403, { error: 'Insufficient permissions' }) });
     await renderPage();
 
+    await userEvent.type(nameField(), ' 2');
     await userEvent.click(pageSave());
 
     expect(await screen.findByText('Insufficient permissions')).toBeInTheDocument();
@@ -235,6 +237,7 @@ describe('a save that fails for another reason', () => {
     serve({ patch: () => new Response('<html>bad gateway</html>', { status: 502 }) });
     await renderPage();
 
+    await userEvent.type(nameField(), ' 2');
     await userEvent.click(pageSave());
 
     expect(await screen.findByText('Failed to update server')).toBeInTheDocument();
@@ -303,30 +306,12 @@ describe('"Set up verification" from the save dialog', () => {
     await waitFor(() => expect(stepUpDialog()).not.toBeInTheDocument());
     expect(patchBodies()).toHaveLength(1);
   });
-
-  // Mutant: `hasUnsavedChanges` always true (a pristine form is asked about) or `confirmDiscard` always asks.
-  it('does not ask when the form holds no edits', async () => {
-    await renderPage();
-    await userEvent.click(pageSave());
-    const dialog = await screen.findByRole('dialog', { name: DIALOG_TITLE });
-    await within(dialog).findByText(ENROLMENT_TEXT);
-
-    await setUp(dialog);
-
-    await waitFor(() => expect(useSettingsOverlayStore.getState().open).toBe('app'));
-    expect(discardDialog()).not.toBeInTheDocument();
-    expect(useSettingsOverlayStore.getState().verificationReturn).toEqual({
-      kind: 'serverSettings',
-      serverId: 'server-1',
-      section: 'general',
-    });
-  });
 });
 
-// General's edits are page state, so they outlive a switch to Roles or Members, and "Set up
+// The server edits are page state, so they outlive a switch to Roles or Members, and "Set up
 // verification" from either section leaves the page and them with it. Each section asks about
 // them first, even with nothing of its own changed. The panels are real; only the network is not.
-describe('"Set up verification" from Roles or Members, with General edited', () => {
+describe('"Set up verification" from Roles or Members, with Overview edited', () => {
   const ROLES_PATH = `${SERVER_PATH}/roles`;
   const BAN_PATH = `${SERVER_PATH}/bans/${moderationMember.user_id}`;
 
@@ -346,11 +331,16 @@ describe('"Set up verification" from Roles or Members, with General edited', () 
     });
   });
 
-  async function editGeneralThenOpen(section: 'Roles' | 'Members') {
+  async function editNameThenOpen(section: 'Roles' | 'Members') {
     await renderPage();
     await userEvent.clear(nameField());
     await userEvent.type(nameField(), NEW_NAME);
-    await userEvent.click(screen.getByRole('button', { name: section }));
+    await openTab(section);
+  }
+
+  async function openTab(section: 'Roles' | 'Members') {
+    await userEvent.click(screen.getByRole('button', { name: 'User Management' }));
+    await userEvent.click(screen.getByRole('tab', { name: section }));
   }
 
   async function expectAskedFirst() {
@@ -361,15 +351,26 @@ describe('"Set up verification" from Roles or Members, with General edited', () 
   }
 
   // Mutant: ServerSettingsPage stops passing `pageIsDirty` to RoleEditorPanel.
-  it('a refused role create asks about the General edits', async () => {
-    await editGeneralThenOpen('Roles');
+  it('a refused role create asks about the Overview edits', async () => {
+    await editNameThenOpen('Roles');
     await userEvent.click(await screen.findByText('+ Create Role'));
     await expectAskedFirst();
   });
 
+  // Mutant: `hasUnsavedChanges` always true (a pristine page is asked about) or `confirmDiscard` always asks.
+  it('does not ask when the page holds no edits', async () => {
+    await renderPage();
+    await openTab('Roles');
+    await userEvent.click(await screen.findByText('+ Create Role'));
+    await userEvent.click(await screen.findByRole('button', { name: SETUP_LINK }));
+
+    await waitFor(() => expect(useSettingsOverlayStore.getState().open).toBe('app'));
+    expect(screen.queryByRole('dialog', { name: DISCARD_TITLE })).not.toBeInTheDocument();
+  });
+
   // Mutant: ServerSettingsPage stops passing `confirmDiscard` to MemberListPanel, or the panel to ModerationDialog.
-  it('a refused ban asks about the General edits', async () => {
-    await editGeneralThenOpen('Members');
+  it('a refused ban asks about the Overview edits', async () => {
+    await editNameThenOpen('Members');
     await userEvent.click(
       await screen.findByRole('button', { name: 'Open context menu for Alice' })
     );
@@ -382,28 +383,19 @@ describe('"Set up verification" from Roles or Members, with General edited', () 
   });
 });
 
-describe('the Security subsection', () => {
-  // Mutant: MfaEnforcementSetting is mounted before the invite section, or outside General's form.
-  it('is the last subsection of General, labelled Security', async () => {
+describe('the Safety section', () => {
+  // Mutant: MfaEnforcementSetting is not mounted under Safety, or keeps a card of its own.
+  it('holds the embed and MFA switches in one card, each with its own name', async () => {
     await renderPage();
+    await userEvent.click(screen.getByRole('button', { name: 'Safety' }));
 
-    const titles = screen
-      .getAllByRole('heading', { level: 2 })
-      .map((h) => h.textContent)
-      .filter((t) => t !== null);
-    expect(titles).toEqual([
-      'Server Info',
-      'Server Tag',
-      'Content Safety',
-      'Invite Code',
-      'Custom Invite Link',
-      'Security',
+    const mfa = await screen.findByRole('switch', { name: 'Require MFA for dangerous actions' });
+    const embeds = screen.getByRole('checkbox', { name: 'Allow Embedded Content' });
+    const card = document.getElementById('section-safety');
+    expect(card).toContainElement(mfa);
+    expect(card).toContainElement(embeds);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      'Safety',
     ]);
-    const security = screen.getByRole('heading', { name: 'Security' });
-    expect(security.closest('form')).not.toBeNull();
-    expect(security.closest('#section-security')).not.toBeNull();
-    expect(await screen.findByRole('switch', { name: 'Require MFA for dangerous actions' })).toBe(
-      within(security.closest('#section-security') as HTMLElement).getByRole('switch')
-    );
   });
 });

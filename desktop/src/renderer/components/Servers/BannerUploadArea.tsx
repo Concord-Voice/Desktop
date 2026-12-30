@@ -10,6 +10,7 @@ interface BannerUploadAreaProps {
   onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   hint?: string;
+  disabled?: boolean;
 }
 
 const BannerUploadArea: React.FC<BannerUploadAreaProps> = ({
@@ -22,11 +23,13 @@ const BannerUploadArea: React.FC<BannerUploadAreaProps> = ({
   onFileChange,
   fileInputRef,
   hint,
+  disabled,
 }) => (
   <div className="server-banner-upload">
     <span className="form-label">Server Banner</span>
     <button
       type="button"
+      disabled={disabled}
       className="banner-upload-area"
       onClick={onClick}
       onKeyDown={onKeyDown}
@@ -53,7 +56,7 @@ const BannerUploadArea: React.FC<BannerUploadAreaProps> = ({
     <div className="banner-upload-actions">
       {hint && <span className="banner-upload-hint">{hint}</span>}
       {hasImage && (
-        <button type="button" className="icon-remove-btn" onClick={onRemove}>
+        <button type="button" disabled={disabled} className="icon-remove-btn" onClick={onRemove}>
           Remove banner
         </button>
       )}

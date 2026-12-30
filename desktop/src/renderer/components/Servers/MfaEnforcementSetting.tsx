@@ -150,14 +150,13 @@ const MfaEnforcementBody: React.FC<MfaEnforcementSettingProps> = ({ serverId, co
 
   const openSetup = (closeHost?: () => void) =>
     void openVerificationSetup({
-      returnTo: { kind: 'serverSettings', serverId, section: 'general' },
+      returnTo: { kind: 'serverSettings', serverId, section: 'safety' },
       confirmDiscard,
       closeHost,
     });
 
   return (
-    <div className="settings-section" id="section-security">
-      <h2 className="settings-section-title">Security</h2>
+    <div className="mfa-enforcement" id="section-security">
       {read.kind === 'failed' ? (
         <LoadFailedRow onRetry={model.retry} />
       ) : (
@@ -197,16 +196,16 @@ const MfaEnforcementBody: React.FC<MfaEnforcementSettingProps> = ({ serverId, co
 
 /**
  * The "Require MFA for dangerous actions" switch for one server (#3456 §3.5),
- * as a labelled "Security" subsection (`id="section-security"`).
+ * as the last row of the Safety card (`id="section-security"`).
  *
  * Nothing renders while the first read is out, and nothing at all when the
  * member may not see the setting (the read answers 403 or 404): the owner and
  * a raw-bit Administrator get the switch, and everyone else's Server Settings
- * is as it was. Mount it at the end of General; Server Settings owns the page,
+ * is as it was. Mount it at the end of Safety; Server Settings owns the page,
  * and this owns everything about the setting, so it needs no other wiring.
  *
- * Safe inside the page's `<form>`: every button is `type="button"` and the
- * confirmation dialog is portalled out of the DOM subtree.
+ * Safe inside a `<form>`: every button is `type="button"` and the confirmation
+ * dialog is portalled out of the DOM subtree.
  *
  * ON is sent with no code and is never optimistic. OFF opens the shared
  * confirmation before it sends anything. Turning ON is refused up front only
