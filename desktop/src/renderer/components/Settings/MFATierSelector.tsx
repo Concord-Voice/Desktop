@@ -185,10 +185,7 @@ function getActionTitle(modal: ActionModalState | null): string {
  * {@link renderActionBody} instead — this case exists only to keep the switch
  * exhaustive over `ActionType`.
  */
-function getActionDesc(
-  modal: ActionModalState | null,
-  backupCodesRemaining?: number
-): string {
+function getActionDesc(modal: ActionModalState | null, backupCodesRemaining?: number): string {
   if (!modal) return '';
   switch (modal.type) {
     case 'reset-totp': {
@@ -973,9 +970,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <div key={tier.level} className={cardClass}>
             <div className="mfa-tier-header">
               <div className="mfa-tier-title-group">
-                <h4 className="mfa-tier-name">
-                  {isPhoneTier ? 'Email / Phone' : tier.name}
-                </h4>
+                <h4 className="mfa-tier-name">{isPhoneTier ? 'Email / Phone' : tier.name}</h4>
                 <span
                   className={`mfa-tier-level-pill ${tier.recommended ? 'mfa-tier-level-recommended' : ''}`}
                 >
@@ -1140,7 +1135,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               <div className="mfa-credential-list">
                 {tierCredentials.map((cred) => {
                   const isPasskey = isPasskeyCredential(cred);
-                  const disableRemove = isSoleRealFactor && !hasTotp && webauthnCredentials.length === 1;
+                  const disableRemove =
+                    isSoleRealFactor && !hasTotp && webauthnCredentials.length === 1;
                   return (
                     <div key={cred.id} className="mfa-credential-row">
                       <div className="mfa-credential-info">

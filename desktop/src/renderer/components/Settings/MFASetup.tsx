@@ -364,7 +364,9 @@ async function requestSecurityKeyFallback(context: ApiRequestContext): Promise<C
     context
   );
   if (!fallbackRes.ok) {
-    throw new Error(await refusalText(fallbackRes, 'Could not switch to Security Key registration'));
+    throw new Error(
+      await refusalText(fallbackRes, 'Could not switch to Security Key registration')
+    );
   }
   const data = await fallbackRes.json().catch(() => null);
   const options = parseBeginCreationOptions(data, context.serverSelection.apiBase);
@@ -1072,9 +1074,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
       {webauthnStep === 'done' && (
         <div className="mfa-setup-step mfa-setup-success">
-          <h4>
-            {registeredAsPasskey ? 'Passkey Registered!' : 'Security Key Registered!'}
-          </h4>
+          <h4>{registeredAsPasskey ? 'Passkey Registered!' : 'Security Key Registered!'}</h4>
           {downgradedFromPasskey && (
             <div className="mfa-info-banner" role="status">
               Your device could not complete passkey verification (PIN or biometric), so this

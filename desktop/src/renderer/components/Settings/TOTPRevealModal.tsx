@@ -198,8 +198,9 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
         {!revealed ? (
           <form onSubmit={(e) => void handleRevealSubmit(e)} className="mfa-modal-form">
             <p className="mfa-modal-description">
-              To reveal the setup key for <strong>{authenticatorName}</strong>, confirm your password
-              and enter the current 6-digit code from <strong>this exact authenticator app</strong>.
+              To reveal the setup key for <strong>{authenticatorName}</strong>, confirm your
+              password and enter the current 6-digit code from{' '}
+              <strong>this exact authenticator app</strong>.
             </p>
             <p className="mfa-modal-hint">
               Passkeys, security keys, backup codes, email, and phone cannot be used to reveal this
@@ -224,7 +225,9 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
               />
             </div>
             <div className="form-group">
-              <label htmlFor="totp-reveal-code">Current 6-digit code from {authenticatorName}</label>
+              <label htmlFor="totp-reveal-code">
+                Current 6-digit code from {authenticatorName}
+              </label>
               <TOTPInput
                 onSubmit={(c) => setCode(c)}
                 onCodeChange={setCode}
@@ -279,14 +282,9 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
             </div>
             <div className="mfa-reveal-countdown" role="timer" aria-live="off">
               <div className="mfa-reveal-countdown-bar">
-                <div
-                  className="mfa-reveal-countdown-fill"
-                  style={{ width: `${progressPct}%` }}
-                />
+                <div className="mfa-reveal-countdown-fill" style={{ width: `${progressPct}%` }} />
               </div>
-              <span className="mfa-reveal-countdown-text">
-                Auto-hiding in {secondsLeft}s
-              </span>
+              <span className="mfa-reveal-countdown-text">Auto-hiding in {secondsLeft}s</span>
             </div>
             {error && <ErrorBanner error={error} />}
             <div className="mfa-modal-actions">

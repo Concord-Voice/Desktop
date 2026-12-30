@@ -96,10 +96,14 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   useEffect(() => {
     if (!pending) return;
     const onBlur = () =>
-      wipePending('Pending setup key hidden because the window lost focus. Restart rotation to continue.');
+      wipePending(
+        'Pending setup key hidden because the window lost focus. Restart rotation to continue.'
+      );
     const onVisibilityChange = () => {
       if (document.hidden) {
-        wipePending('Pending setup key hidden because the window was moved to the background. Restart rotation to continue.');
+        wipePending(
+          'Pending setup key hidden because the window was moved to the background. Restart rotation to continue.'
+        );
       }
     };
     window.addEventListener('blur', onBlur);
@@ -189,8 +193,16 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
           setStep('enroll');
           return { kind: 'success' };
         }
-        if (mapped.kind === 'failed' || mapped.kind === 'unavailable' || mapped.kind === 'inlineFactorRequired') {
-          setError(mapped.kind === 'unavailable' ? 'MFA service temporarily unavailable.' : mapped.message ?? 'Could not start rotation.');
+        if (
+          mapped.kind === 'failed' ||
+          mapped.kind === 'unavailable' ||
+          mapped.kind === 'inlineFactorRequired'
+        ) {
+          setError(
+            mapped.kind === 'unavailable'
+              ? 'MFA service temporarily unavailable.'
+              : (mapped.message ?? 'Could not start rotation.')
+          );
         }
         return toStepUpSubmitOutcome(mapped);
       } catch (err) {
@@ -361,7 +373,6 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
   return (
     <Modal isOpen={true} onClose={handleClose} title="Rotate Authenticator Token">
       <div className="mfa-modal-content">
-
         {step === 'verify' && hasWebauthn && (
           <form onSubmit={(e) => void handleBeginWithWebAuthn(e)} className="mfa-modal-form">
             <p className="mfa-modal-description">
@@ -412,7 +423,11 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
               codes are preserved.
             </p>
             {(emailEnabled || phoneEnabled) && (
-              <div className="mfa-rotate-method-picker" role="radiogroup" aria-label="Verification method">
+              <div
+                className="mfa-rotate-method-picker"
+                role="radiogroup"
+                aria-label="Verification method"
+              >
                 <label className="mfa-radio-pill">
                   <input
                     type="radio"

@@ -7,12 +7,18 @@ const apiFetchInContextMock = vi.fn();
 vi.mock('../../../../src/renderer/services/system/requestContext', () => ({
   apiFetchInContext: (...args: unknown[]) => apiFetchInContextMock(...args),
   apiRequestContextIsCurrent: () => true,
-  captureApiRequestContext: () => ({ userId: 'u1', authGeneration: 1, serverSelection: { apiBase: 'https://api.example' } }),
+  captureApiRequestContext: () => ({
+    userId: 'u1',
+    authGeneration: 1,
+    serverSelection: { apiBase: 'https://api.example' },
+  }),
   isAbortError: () => false,
 }));
 
 vi.mock('../../../../src/renderer/components/Settings/QRCodeCanvas', () => ({
-  default: ({ ariaLabel }: { ariaLabel?: string }) => <div data-testid="qr-canvas" aria-label={ariaLabel} />,
+  default: ({ ariaLabel }: { ariaLabel?: string }) => (
+    <div data-testid="qr-canvas" aria-label={ariaLabel} />
+  ),
 }));
 
 const useStepUpFactorMock = vi.fn();
@@ -21,7 +27,13 @@ vi.mock('../../../../src/renderer/hooks/auth/useStepUpFactor', () => ({
 }));
 
 vi.mock('../../../../src/renderer/components/Auth/StepUpCredentials', () => ({
-  default: ({ password, onPasswordChange }: { password: string; onPasswordChange: (v: string) => void }) => (
+  default: ({
+    password,
+    onPasswordChange,
+  }: {
+    password: string;
+    onPasswordChange: (v: string) => void;
+  }) => (
     <input
       aria-label="Account password"
       type="password"
@@ -63,7 +75,11 @@ describe('TOTPRotateModal', () => {
       firstMissing: () => null,
       announceMissing: vi.fn(),
       run: async (submit: (mfa: string | undefined, ctx: unknown) => Promise<unknown>) =>
-        submit('webauthn-token', { userId: 'u1', authGeneration: 1, serverSelection: { apiBase: 'https://api.example' } }),
+        submit('webauthn-token', {
+          userId: 'u1',
+          authGeneration: 1,
+          serverSelection: { apiBase: 'https://api.example' },
+        }),
       confirmCurrent: () => true,
     });
   });
@@ -92,7 +108,10 @@ describe('TOTPRotateModal', () => {
   it('supports sole-TOTP email recovery send-code and atomic finish with renamed label', async () => {
     apiFetchInContextMock
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ sent: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        new Response(JSON.stringify({ sent: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       )
       .mockResolvedValueOnce(
         new Response(
@@ -105,7 +124,10 @@ describe('TOTPRotateModal', () => {
         )
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ rotated: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        new Response(JSON.stringify({ rotated: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       );
 
     const onComplete = vi.fn();
@@ -134,7 +156,9 @@ describe('TOTPRotateModal', () => {
       expect(screen.getByTestId('totp-rotate-secret')).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText('Authenticator name'), { target: { value: '1Password' } });
+    fireEvent.change(screen.getByLabelText('Authenticator name'), {
+      target: { value: '1Password' },
+    });
     fillTotpDigits('111222');
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Switch' }));
 
