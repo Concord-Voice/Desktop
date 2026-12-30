@@ -361,9 +361,7 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
           not finish.
         </p>
       )}
-      <p className="mfa-modal-hint" role="status">
-        {sentNotice}
-      </p>
+      <output className="mfa-modal-hint">{sentNotice}</output>
       <ErrorBanner error={error} />
       <div className="form-group">
         <label htmlFor={`${id}-password`}>Account password</label>
@@ -413,7 +411,7 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
           />
         </div>
       ) : (
-        <div className="form-group" role="group" aria-labelledby={`${id}-code`}>
+        <fieldset className="form-group" aria-labelledby={`${id}-code`}>
           <span id={`${id}-code`} className="mfa-field-label">
             {method === 'totp' ? 'Current 6-digit authenticator code' : `6-digit ${method} code`}
           </span>
@@ -424,7 +422,7 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
             disabled={busy !== null}
             autoFocus={false}
           />
-        </div>
+        </fieldset>
       )}
       <div className="mfa-modal-actions">
         <button
@@ -482,10 +480,10 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
 
   // Read at the moment the setup ends, so an unanswered finish is reported too.
   useEffect(() => {
-    const interval = window.setInterval(() => {
+    const interval = globalThis.setInterval(() => {
       if (!apiRequestContextIsCurrent(context)) onEnded(SESSION_CHANGED_TEXT);
     }, 1000);
-    const lifetime = window.setTimeout(() => {
+    const lifetime = globalThis.setTimeout(() => {
       onEnded(
         uncertainRef.current
           ? UNCERTAIN_ENDED_TEXT
@@ -493,8 +491,8 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
       );
     }, ROTATION_LIFETIME_MS);
     return () => {
-      window.clearInterval(interval);
-      window.clearTimeout(lifetime);
+      globalThis.clearInterval(interval);
+      globalThis.clearTimeout(lifetime);
     };
   }, [context, onEnded]);
 
@@ -571,7 +569,7 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
           readOnly={submitting}
         />
       </div>
-      <div className="form-group" role="group" aria-labelledby={`${id}-code`}>
+      <fieldset className="form-group" aria-labelledby={`${id}-code`}>
         <span id={`${id}-code`} className="mfa-field-label">
           6-digit code from your new authenticator app
         </span>
@@ -582,7 +580,7 @@ const EnrollForm: React.FC<EnrollFormProps> = ({
           disabled={submitting}
           autoFocus={false}
         />
-      </div>
+      </fieldset>
       <ErrorBanner error={error} />
       <div className="mfa-modal-actions">
         <button type="button" className="btn btn-secondary" onClick={onClose} disabled={submitting}>

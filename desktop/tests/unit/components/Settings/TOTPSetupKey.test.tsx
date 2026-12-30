@@ -40,7 +40,7 @@ describe('TOTPSetupKey', () => {
 
   it('draws the setup link as a labelled QR code', () => {
     show();
-    expect(screen.getByRole('img', { name: 'QR code for Work app' })).toBeVisible();
+    expect(screen.getByRole('figure', { name: 'QR code for Work app' })).toBeVisible();
     expect(mockToCanvas.mock.calls[0]?.[1]).toBe(URL_VALUE);
   });
 
@@ -52,7 +52,7 @@ describe('TOTPSetupKey', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Unable to render QR code.');
     rerender(<TOTPSetupKey secret={KEY} otpauthUrl="otpauth://totp/short" qrLabel="QR code" />);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'QR code' })).toBeVisible();
+    expect(screen.getByRole('figure', { name: 'QR code' })).toBeVisible();
   });
 
   it('covers the key when the window loses focus, and masks it when shown again', () => {
@@ -60,7 +60,7 @@ describe('TOTPSetupKey', () => {
     click('Show');
     fireEvent.blur(window);
     expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(HIDDEN);
 
     click('Show setup key');

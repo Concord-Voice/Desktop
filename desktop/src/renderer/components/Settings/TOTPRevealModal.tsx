@@ -62,13 +62,13 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
       setRevealed(null);
       setWipedReason(reason);
     };
-    const interval = window.setInterval(() => {
+    const interval = globalThis.setInterval(() => {
       const left = Math.ceil((deadline - Date.now()) / 1000);
       if (!apiRequestContextIsCurrent(context)) wipe(SESSION_CHANGED_TEXT);
       else if (left <= 0) wipe('Setup key hidden after 60 seconds.');
       else setSecondsLeft(left);
     }, 1000);
-    return () => window.clearInterval(interval);
+    return () => globalThis.clearInterval(interval);
   }, [revealed, context]);
 
   // The countdown removed the control that had focus.
@@ -166,9 +166,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
             Passkeys, security keys, backup codes, email, and phone cannot be used to reveal this
             token.
           </p>
-          <p className="mfa-modal-hint" role="status">
-            {wipedReason}
-          </p>
+          <output className="mfa-modal-hint">{wipedReason}</output>
           <ErrorBanner error={error} />
           <div className="form-group">
             <label htmlFor={passwordId}>Account password</label>
@@ -182,7 +180,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
               readOnly={submitting}
             />
           </div>
-          <div className="form-group" role="group" aria-labelledby={codeLabelId}>
+          <fieldset className="form-group" aria-labelledby={codeLabelId}>
             <span id={codeLabelId} className="mfa-field-label">
               Current 6-digit code from {authenticatorName}
             </span>
@@ -193,7 +191,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
               disabled={submitting}
               autoFocus={false}
             />
-          </div>
+          </fieldset>
           <div className="mfa-modal-actions">
             <button
               type="button"

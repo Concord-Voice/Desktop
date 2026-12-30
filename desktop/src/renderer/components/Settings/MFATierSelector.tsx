@@ -190,9 +190,10 @@ function getActionDesc(modal: ActionModalState | null, backupCodesRemaining?: nu
   if (!modal) return '';
   switch (modal.type) {
     case 'reset-totp': {
+      const codeWord = backupCodesRemaining === 1 ? 'code' : 'codes';
       const codesText =
         backupCodesRemaining !== undefined
-          ? `all ${backupCodesRemaining} remaining backup code${backupCodesRemaining === 1 ? '' : 's'}`
+          ? `all ${backupCodesRemaining} remaining backup ${codeWord}`
           : 'all remaining backup codes';
       return `This will permanently remove your authenticator app and delete ${codesText}. You will need to set up a new authenticator app to use TOTP or backup codes again.`;
     }

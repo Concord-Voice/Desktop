@@ -36,15 +36,9 @@ export const QRCodeCanvas: React.FC<QRCodeCanvasProps> = ({
           Unable to render QR code. Use the manual setup key below.
         </div>
       )}
-      <canvas
-        ref={canvasRef}
-        width={size}
-        height={size}
-        className="mfa-qr-canvas"
-        aria-label={ariaLabel}
-        role="img"
-        hidden={failed}
-      />
+      <figure aria-label={ariaLabel} hidden={failed}>
+        <canvas ref={canvasRef} width={size} height={size} className="mfa-qr-canvas" />
+      </figure>
     </>
   );
 };

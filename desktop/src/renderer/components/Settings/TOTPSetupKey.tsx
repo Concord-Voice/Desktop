@@ -27,7 +27,7 @@ function windowInBackground(): boolean {
 function clearClipboard(): void {
   void copyText('').then(({ success }) => {
     if (success) return;
-    window.addEventListener('focus', () => void copyText(''), { once: true });
+    globalThis.addEventListener('focus', () => void copyText(''), { once: true });
   });
 }
 
@@ -56,18 +56,18 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
     const onVisibilityChange = () => {
       if (document.hidden) cover();
     };
-    window.addEventListener('blur', cover);
+    globalThis.addEventListener('blur', cover);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.removeEventListener('blur', cover);
+      globalThis.removeEventListener('blur', cover);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [cover]);
 
   useEffect(() => {
     if (covered) return;
-    const timeout = window.setTimeout(cover, KEY_VISIBLE_MS);
-    return () => window.clearTimeout(timeout);
+    const timeout = globalThis.setTimeout(cover, KEY_VISIBLE_MS);
+    return () => globalThis.clearTimeout(timeout);
   }, [covered, cover]);
 
   useEffect(() => {
@@ -83,8 +83,8 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
 
   useEffect(() => {
     if (!copyStatus) return;
-    const timeout = window.setTimeout(() => setCopyStatus(''), 4000);
-    return () => window.clearTimeout(timeout);
+    const timeout = globalThis.setTimeout(() => setCopyStatus(''), 4000);
+    return () => globalThis.clearTimeout(timeout);
   }, [copyStatus]);
 
   const handleCopy = async () => {
@@ -134,9 +134,9 @@ export const TOTPSetupKey: React.FC<TOTPSetupKeyProps> = ({ secret, otpauthUrl, 
           </div>
         </>
       )}
-      <p className="mfa-modal-hint" role="status">
+      <output className="mfa-modal-hint">
         {copyStatus || (covered ? 'The setup key is hidden for your security.' : '')}
-      </p>
+      </output>
     </div>
   );
 };

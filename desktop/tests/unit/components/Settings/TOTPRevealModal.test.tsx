@@ -56,7 +56,7 @@ describe('TOTPRevealModal', () => {
     fillAndSubmit();
 
     expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'QR code for Work app' })).toBeInTheDocument();
+    expect(screen.getByRole('figure', { name: 'QR code for Work app' })).toBeInTheDocument();
     expect(bodiesTo(mockApiFetch, PATH)).toEqual([{ password: 'fixture-pw', code: '123456' }]); // pragma: allowlist secret
     expect(onVerified).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));

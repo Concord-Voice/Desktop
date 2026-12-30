@@ -1279,38 +1279,50 @@ const KeyUsePicker: React.FC<KeyUsePickerProps> = ({
   onChange,
   passkeysSupported,
   disabled,
-}) => (
-  <fieldset className="mfa-fido2-fieldset" disabled={disabled}>
-    <legend>How do you want to use this device?</legend>
-    <label className={`mfa-fido2-card ${asPasskey ? 'selected' : ''}`}>
-      <input
-        type="radio"
-        name="fido2-mode"
-        checked={asPasskey}
-        disabled={!passkeysSupported}
-        onChange={() => onChange(true)}
-      />
-      <div>
-        <strong>Allow for login (Passkey)</strong>
-        <p>
-          {passkeysSupported
-            ? 'Identifies your account and verifies in one step. Your account password still unlocks encrypted messages. Requires PIN, biometric, or device touch — otherwise it registers as a Security Key.'
-            : 'This server does not support passkeys.'}
-        </p>
-      </div>
-    </label>
-    <label className={`mfa-fido2-card ${asPasskey ? '' : 'selected'}`}>
-      <input type="radio" name="fido2-mode" checked={!asPasskey} onChange={() => onChange(false)} />
-      <div>
-        <strong>Second-step verification only (Security Key)</strong>
-        <p>
-          Works as a second-factor check after your email and password. Compatible with any FIDO2
-          hardware key or device authenticator.
-        </p>
-      </div>
-    </label>
-  </fieldset>
-);
+}) => {
+  const id = useId();
+  return (
+    <fieldset className="mfa-fido2-fieldset" disabled={disabled}>
+      <legend>How do you want to use this device?</legend>
+      <label className={`mfa-fido2-card ${asPasskey ? 'selected' : ''}`}>
+        <input
+          type="radio"
+          name="fido2-mode"
+          aria-labelledby={`${id}-passkey`}
+          aria-describedby={`${id}-passkey-hint`}
+          checked={asPasskey}
+          disabled={!passkeysSupported}
+          onChange={() => onChange(true)}
+        />
+        <div>
+          <strong id={`${id}-passkey`}>Allow for login (Passkey)</strong>
+          <p id={`${id}-passkey-hint`}>
+            {passkeysSupported
+              ? 'Identifies your account and verifies in one step. Your account password still unlocks encrypted messages. Requires PIN, biometric, or device touch — otherwise it registers as a Security Key.'
+              : 'This server does not support passkeys.'}
+          </p>
+        </div>
+      </label>
+      <label className={`mfa-fido2-card ${asPasskey ? '' : 'selected'}`}>
+        <input
+          type="radio"
+          name="fido2-mode"
+          aria-labelledby={`${id}-key`}
+          aria-describedby={`${id}-key-hint`}
+          checked={!asPasskey}
+          onChange={() => onChange(false)}
+        />
+        <div>
+          <strong id={`${id}-key`}>Second-step verification only (Security Key)</strong>
+          <p id={`${id}-key-hint`}>
+            Works as a second-factor check after your email and password. Compatible with any FIDO2
+            hardware key or device authenticator.
+          </p>
+        </div>
+      </label>
+    </fieldset>
+  );
+};
 
 interface SetupCredentialsStageProps {
   /** The route the code is sent with: TOTP setup or WebAuthn register begin. */

@@ -958,8 +958,16 @@
   margin: 0;
 }
 
+/* A <fieldset>, so the browser's own border and minimum width go. */
+.mfa-modal-content fieldset.form-group {
+  border: 0;
+  min-width: 0;
+}
+
+/* The hint can be an <output>, which is inline by default. */
 .mfa-modal-description,
 .mfa-modal-hint {
+  display: block;
   margin: 0;
   color: var(--text-secondary);
   font-size: 0.85rem;
@@ -992,10 +1000,6 @@
 
 .mfa-qr-canvas {
   display: block;
-}
-
-.mfa-qr-canvas[hidden] {
-  display: none;
 }
 
 .mfa-qr-fallback {
