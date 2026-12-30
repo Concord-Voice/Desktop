@@ -23,11 +23,11 @@ import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
 import ConnectionSelector from './ConnectionSelector';
 import Register from './Register';
 import Login from './Login';
-import AccountRecovery from './AccountRecovery';
 import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
+const AccountRecovery = lazy(() => import('./AccountRecovery'));
 const ConnectionsManager = lazy(() => import('../Connections/ConnectionsManager'));
 const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
 const SignupAgeVerification = lazy(() => import('./SignupAgeVerification'));
@@ -462,10 +462,12 @@ const AuthFlow: React.FC = () => {
 
       {step === 'forgot-password' && (
         <div key="forgot-password" className="auth-screen">
-          <AccountRecovery
-            onBack={() => setStep('hosted-login')}
-            onComplete={() => setStep('hosted-login')}
-          />
+          <Suspense fallback={null}>
+            <AccountRecovery
+              onBack={() => setStep('hosted-login')}
+              onComplete={() => setStep('hosted-login')}
+            />
+          </Suspense>
         </div>
       )}
     </main>

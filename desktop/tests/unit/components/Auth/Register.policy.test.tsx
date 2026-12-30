@@ -5,6 +5,7 @@ import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
@@ -32,7 +33,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
 }));
 
 vi.mock('@/renderer/services/system/ssoService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/renderer/services/system/ssoService')>();
+  const actual = await importOriginal<typeof SsoServiceModule>();
   return { ...actual, abandonSSOReservation: vi.fn().mockResolvedValue(true) };
 });
 
