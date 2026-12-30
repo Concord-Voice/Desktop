@@ -235,13 +235,13 @@ const PasswordChangeForm: React.FC = () => {
         )}
 
         {/* Password Success */}
-        <div role="status">
+        <output>
           {showSuccess && (
-            <div className="form-success-banner">
+            <span className="form-success-banner">
               <span>Password changed successfully!</span>
-            </div>
+            </span>
           )}
-        </div>
+        </output>
 
         {/* Password Action */}
         <div className="profile-actions">

@@ -50,7 +50,10 @@ async function submitForm() {
     useSettingsOverlayStore.getState().openSettings('app');
     useSettingsNavStore.getState().requestFocus('security', 'section-password');
   });
-  await userEvent.type(await screen.findByLabelText('Current Password', {}, SLOW), OLD);
+  const current = await screen.findByLabelText('Current Password', {}, SLOW);
+  // The link moves the focus a moment later. Typing before that would lose characters.
+  await waitFor(() => expect(useSettingsNavStore.getState().focusRequest).toBeNull(), SLOW);
+  await userEvent.type(current, OLD);
   await userEvent.type(screen.getByLabelText('New Password'), NEW);
   await userEvent.type(screen.getByLabelText('Confirm New Password'), `${NEW}{Enter}`);
 }

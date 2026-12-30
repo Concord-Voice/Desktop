@@ -321,6 +321,75 @@ function failClosedToReauth(
 }
 
 /**
+ * Warm the per-origin machine-id cache. `apiFetch` reads it SYNCHRONOUSLY
+ * (getMachineIdSync) and omits X-Machine-Id when cold, and a session-restore
+ * launch never populates it, so the continuation row would land with machine_id
+ * NULL, which checkMachineIDTheft treats as permissive. That silently disables
+ * theft detection for what is now a live 30-day session.
+ *
+ * Never rejects: this runs before `beginPasswordChange`, so a rejection would
+ * escape `changePassword` and the caller's error handling (Gitar, #2849).
+ * `ensureMachineId` returns '' when there is no bridge, so only a broken bridge
+ * lands in the catch, where `storeRefreshToken` would fail the adoption closed a
+ * moment later anyway. Blocking a password change on it is the worse trade; the
+ * cost of proceeding is an unbound continuation row, as before #2415.
+ */
+async function warmMachineId(apiBase: string): Promise<void> {
+  try {
+    await ensureMachineId(apiBase);
+  } catch {
+    console.warn(
+      'Machine-id warm-up failed; the password change will proceed without X-Machine-Id and its continuation session will not be machine-bound.'
+    );
+  }
+}
+
+/** The server's own text for a refused key read, when it sent one. */
+function keyRevealError(body: { error?: unknown } | null): string {
+  return typeof body?.error === 'string' ? body.error : 'Failed to fetch encryption keys';
+}
+
+/** Open the private key with the current password and wrap it under the new one (always Argon2id). */
+async function rewrapPrivateKeyForNewPassword(
+  keys: {
+    wrapped_private_key: string;
+    key_derivation_salt: string;
+    key_derivation_alg?: KeyDerivationAlgorithm;
+  },
+  currentPassword: string,
+  newPassword: string,
+  assertCurrent: () => void
+): Promise<{ newSalt: Uint8Array; newWrappedKeyBase64: string }> {
+  const currentAlg = keys.key_derivation_alg || 'pbkdf2';
+  const currentSalt = new Uint8Array(base64ToArrayBuffer(keys.key_derivation_salt));
+  const currentWrappingKey =
+    currentAlg === 'argon2id'
+      ? await deriveKeyArgon2id(currentPassword, currentSalt)
+      : await deriveKeyFromPassword(currentPassword, currentSalt);
+  assertCurrent();
+
+  // unwrapPrivateKey returns a key that cannot be exported, so it cannot be
+  // wrapped again. Hold the raw key only for the re-wrap itself.
+  const newSalt = generateSalt();
+  const newWrappingKey = await deriveKeyArgon2id(newPassword, newSalt);
+  const rawPrivateKey = await exportRecoveryAccountKey(
+    keys.wrapped_private_key,
+    currentWrappingKey,
+    assertCurrent
+  );
+  try {
+    const newWrappedKeyBase64 = await rewrapRecoveryAccountKey(
+      rawPrivateKey,
+      newWrappingKey,
+      assertCurrent
+    );
+    return { newSalt, newWrappedKeyBase64 };
+  } finally {
+    new Uint8Array(rawPrivateKey).fill(0);
+  }
+}
+
+/**
  * Re-init E2EE after a committed password change, failing closed if the new keyset was torn
  * down mid-derivation. Returns `null` on success (the caller continues) or a
  * `PasswordChangeResult` when it failed closed. Extracted (with its own `try/catch`) so
@@ -1194,32 +1263,7 @@ export const useUserStore = wrapStore(
           // Pin the origin for the whole flow so the continuation credentials can
           // only ever be persisted under the server that minted them.
           const serverSelection = captureRuntimeServerSelection();
-          // Warm the per-origin machine-id cache. `apiFetch` reads it
-          // SYNCHRONOUSLY (getMachineIdSync) and omits X-Machine-Id when cold —
-          // and a session-restore launch never populates it, so the continuation
-          // row would land with machine_id NULL, which checkMachineIDTheft treats
-          // as permissive. That silently disables theft detection for what is now
-          // a live 30-day session.
-          // Deliberately tolerant, and deliberately OUTSIDE the try below is not
-          // an option: this runs before `beginPasswordChange`, so an unhandled
-          // rejection here would escape `changePassword` entirely and the
-          // caller's spinner/error handling would never run (Gitar, #2849).
-          //
-          // Warn-and-proceed rather than fail closed. `ensureMachineId` already
-          // returns '' when there is no bridge at all, so the only way to reach
-          // this catch is an IPC rejection — a broken bridge, where
-          // `storeRefreshToken` would fail the adoption closed a moment later
-          // anyway. Blocking a password change (a security operation the user may
-          // urgently need) on a machine-id hiccup is the worse trade; the cost of
-          // proceeding is the pre-#2415 status quo of an unbound continuation
-          // row, not a regression.
-          try {
-            await ensureMachineId(serverSelection.apiBase);
-          } catch {
-            console.warn(
-              'Machine-id warm-up failed; the password change will proceed without X-Machine-Id and its continuation session will not be machine-bound.'
-            );
-          }
+          await warmMachineId(serverSelection.apiBase);
 
           // The wait above is long enough for another sign-in to finish.
           if (
@@ -1247,50 +1291,20 @@ export const useUserStore = wrapStore(
             if (!keysRes.ok) {
               const keysData = await keysRes.json();
               assertPasswordChangeCurrent(isCurrent);
-              return {
-                success: false,
-                error:
-                  typeof keysData?.error === 'string'
-                    ? keysData.error
-                    : 'Failed to fetch encryption keys',
-              };
+              return { success: false, error: keyRevealError(keysData) };
             }
 
             const keysData = await keysRes.json();
             assertPasswordChangeCurrent(isCurrent);
-            const { wrapped_private_key, key_derivation_salt } = keysData.e2ee_keys;
-            const currentAlg: KeyDerivationAlgorithm =
-              keysData.e2ee_keys.key_derivation_alg || 'pbkdf2';
 
-            // Step 2: Unwrap private key with current password (using stored algorithm)
-            const currentSalt = new Uint8Array(base64ToArrayBuffer(key_derivation_salt));
-            const currentWrappingKey =
-              currentAlg === 'argon2id'
-                ? await deriveKeyArgon2id(currentPassword, currentSalt)
-                : await deriveKeyFromPassword(currentPassword, currentSalt);
-            assertPasswordChangeCurrent(isCurrent);
-            const assertCurrent = (): void => assertPasswordChangeCurrent(isCurrent);
-
-            // Step 3: Re-wrap private key with new password (always Argon2id).
-            // unwrapPrivateKey returns a key that cannot be exported, so it cannot be
-            // wrapped again. Hold the raw key only for the re-wrap itself.
-            const newSalt = generateSalt();
-            const newWrappingKey = await deriveKeyArgon2id(newPassword, newSalt);
-            const rawPrivateKey = await exportRecoveryAccountKey(
-              wrapped_private_key,
-              currentWrappingKey,
-              assertCurrent
+            // Step 2: Re-wrap the private key under the new password
+            const { newSalt, newWrappedKeyBase64 } = await rewrapPrivateKeyForNewPassword(
+              keysData.e2ee_keys,
+              currentPassword,
+              newPassword,
+              () => assertPasswordChangeCurrent(isCurrent)
             );
-            let newWrappedKeyBase64: string;
-            try {
-              newWrappedKeyBase64 = await rewrapRecoveryAccountKey(
-                rawPrivateKey,
-                newWrappingKey,
-                assertCurrent
-              );
-            } finally {
-              new Uint8Array(rawPrivateKey).fill(0);
-            }
+
             // Build the replacement override ciphertext with the NEW
             // password-derived preferences key without mutating the live E2EE
             // service. The server CASes this document in the same transaction
@@ -1339,7 +1353,7 @@ export const useUserStore = wrapStore(
             linkPreviewPolicySyncService.pauseForRotation();
             policyPaused = true;
 
-            // Step 4: atomic submission with retry-once + ambiguity
+            // Step 3: atomic submission with retry-once + ambiguity
             // reconciliation lives in submitAtomicPasswordChange (#2200).
             const submit = await submitAtomicPasswordChange({
               currentPassword,
