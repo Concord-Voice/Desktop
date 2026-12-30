@@ -103,7 +103,7 @@ test('native rebuild and packaging consumers resolve tar 8 and preserve archive 
     assert.ok(semver.satisfies(nodeGyp.version, '^13.2.0'), `${name} must support tar 8 input`);
     const nodeGypRequire = createRequire(consumerRequire.resolve('node-gyp/package.json'));
     const tarPackage = nodeGypRequire('tar/package.json');
-    assert.ok(semver.satisfies(tarPackage.version, '^8.2.2'), `${name} must not retain tar 7`);
+    assert.ok(semver.satisfies(tarPackage.version, '^8.2.2'), `${name} must resolve tar 8.2.2 or later`);
     tarConsumers.push(nodeGypRequire('tar'));
   }
 
