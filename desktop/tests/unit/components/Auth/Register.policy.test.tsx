@@ -43,8 +43,9 @@ vi.mock('@/renderer/services/system/ssoService', async (importOriginal) => {
   return { ...actual, abandonSSOReservation: vi.fn().mockResolvedValue(true) };
 });
 
+const mockBegin = vi.hoisted(() => vi.fn());
 vi.mock('@/renderer/hooks/ui/useSSOFlow', () => ({
-  useSSOFlow: () => ({ begin: vi.fn() }),
+  useSSOFlow: () => ({ begin: mockBegin }),
 }));
 
 vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => ({
@@ -213,13 +214,17 @@ describe('Register self-hosted policies', () => {
     expect(screen.getByRole('link', { name: /Privacy Policy/i })).toBeInTheDocument();
   });
 
-  async function submitPendingSignupFromSydney(agePolicy: 'enabled' | 'disabled') {
+  function setTimeZone(timeZone: string) {
     const { resolvedOptions } = Intl.DateTimeFormat.prototype;
     timeZoneSpy = vi
       .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
       .mockImplementation(function (this: Intl.DateTimeFormat) {
-        return { ...resolvedOptions.call(this), timeZone: 'Australia/Sydney' };
+        return { ...resolvedOptions.call(this), timeZone };
       });
+  }
+
+  async function submitPendingSignupFromSydney(agePolicy: 'enabled' | 'disabled') {
+    setTimeZone('Australia/Sydney');
     setSelfHostedDescriptor({ emailPolicy: 'required', agePolicy, serviceInviteRequired: false });
     if (agePolicy === 'enabled') {
       // The default policy rates AU as Level 2, which blocks signup, so serve AU at Level 1.
@@ -285,4 +290,30 @@ describe('Register self-hosted policies', () => {
       obligationLevel: 1,
     });
   });
+
+  // Sydney resolves to a blocked region, and Chicago to one that needs a residency answer.
+  it.each(['Australia/Sydney', 'America/Chicago'])(
+    'starts Google sign-up from %s without an age gate when agePolicy is disabled',
+    async (timeZone) => {
+      setTimeZone(timeZone);
+      setSelfHostedDescriptor({
+        emailPolicy: 'required',
+        agePolicy: 'disabled',
+        serviceInviteRequired: false,
+      });
+      useClientConfigStore.setState({
+        serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+      });
+      render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
+
+      await userEvent.setup().click(screen.getByRole('button', { name: /google/i }));
+
+      expect(mockBegin).toHaveBeenCalledWith('google');
+      const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
+      expect({ pendingLevel1Gate, obligationLevel }).toEqual({
+        pendingLevel1Gate: false,
+        obligationLevel: 0,
+      });
+    }
+  );
 });
