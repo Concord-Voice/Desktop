@@ -386,6 +386,22 @@ describe('PopoutFrame', () => {
       expect(keep).toHaveAttribute('aria-pressed', 'true');
     });
 
+    it('shows as off and locked, and says why, when main refuses the pin on open', async () => {
+      setAlwaysOnTop.mockResolvedValue(false);
+      openEntry();
+      const { screen } = renderFrame();
+      await act(async () => {});
+      const keep = screen.getByRole('button', { name: 'Keep on top' });
+
+      expect(keep).toHaveAttribute('aria-pressed', 'false');
+      expect(keep).toHaveAttribute('aria-disabled', 'true');
+      expect(keep).toHaveAttribute('title', "This desktop doesn't let apps keep a window on top.");
+
+      setAlwaysOnTop.mockClear();
+      fireEvent.click(keep);
+      expect(setAlwaysOnTop).not.toHaveBeenCalled();
+    });
+
     it('shows as pinned when there is no entry for the id', () => {
       const { screen } = renderFrame({ id: 'screen-nobody', kind: 'screen' });
 
