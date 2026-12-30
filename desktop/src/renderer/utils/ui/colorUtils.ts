@@ -211,6 +211,77 @@ export function contrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+export const LIGHT_NEUTRAL_BACKDROP = '#f0f2f5';
+export const DARK_NEUTRAL_BACKDROP = '#1a1d24';
+
+export type NeutralBackdrop = typeof LIGHT_NEUTRAL_BACKDROP | typeof DARK_NEUTRAL_BACKDROP;
+
+export interface ImageBackdropRgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function channelToHex(value: number): string {
+  const clamped = Math.max(0, Math.min(255, Math.round(value)));
+  return clamped.toString(16).padStart(2, '0');
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${channelToHex(r)}${channelToHex(g)}${channelToHex(b)}`;
+}
+
+/**
+ * Picks a WCAG-contrasting neutral backdrop (`#f0f2f5` or `#1a1d24`) for an
+ * image that contains transparent pixels. Returns `null` for opaque images or
+ * fully transparent samples with no foreground color.
+ */
+export function pickContrastingNeutralBackdrop(
+  avgRgb: ImageBackdropRgb | null,
+  hasTransparency: boolean
+): NeutralBackdrop | null {
+  if (!hasTransparency || !avgRgb) {
+    return null;
+  }
+  const avgHex = rgbToHex(avgRgb.r, avgRgb.g, avgRgb.b);
+  return contrastRatio(avgHex, LIGHT_NEUTRAL_BACKDROP) >=
+    contrastRatio(avgHex, DARK_NEUTRAL_BACKDROP)
+    ? LIGHT_NEUTRAL_BACKDROP
+    : DARK_NEUTRAL_BACKDROP;
+}
+
+/**
+ * Analyzes an RGBA pixel buffer (e.g. from `CanvasRenderingContext2D.getImageData`)
+ * and returns a WCAG-contrasting neutral backdrop if any pixel has transparency
+ * (`alpha < 245`), or `null` for opaque images.
+ */
+export function analyzeRgbaForNeutralBackdrop(
+  data: Uint8ClampedArray | Uint8Array
+): NeutralBackdrop | null {
+  let hasTransparency = false;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumA = 0;
+  const pixelBytes = data.length - (data.length % 4);
+  for (let i = 0; i < pixelBytes; i += 4) {
+    const a = data[i + 3];
+    if (a < 245) {
+      hasTransparency = true;
+    }
+    if (a > 16) {
+      sumR += data[i] * a;
+      sumG += data[i + 1] * a;
+      sumB += data[i + 2] * a;
+      sumA += a;
+    }
+  }
+  if (!hasTransparency || sumA === 0) {
+    return null;
+  }
+  return pickContrastingNeutralBackdrop({ r: sumR / sumA, g: sumG / sumA, b: sumB / sumA }, true);
+}
+
 /**
  * Move `seed` away from `surfaces` until it clears `floor` against every one of them.
  *
