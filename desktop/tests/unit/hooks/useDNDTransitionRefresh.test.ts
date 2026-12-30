@@ -247,4 +247,29 @@ describe('useDNDTransitionRefresh', () => {
     });
     expect(mockApiFetch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['another server is opened', () => useServerStore.setState({ activeServerId: 'server-2' })],
+    ['the server is marked read', () => useUnreadStore.getState().markServerRead(SERVER_ID)],
+    ['unread state is reset', () => useUnreadStore.getState().clearAll()],
+  ])('discards a refresh when %s first (#13)', async (_name, supersede) => {
+    let resolve!: (response: Response) => void;
+    mockApiFetch.mockReturnValueOnce(
+      new Promise<Response>((fulfill) => {
+        resolve = fulfill;
+      })
+    );
+    useMemberStore.setState({ selfStatus: 'dnd' });
+    renderHook(() => useDNDTransitionRefresh());
+    act(() => useMemberStore.getState().setSelfStatus('online'));
+    expect(mockApiFetch).toHaveBeenCalledTimes(1);
+
+    act(supersede);
+    await act(async () =>
+      resolve(mockUnreadResponse([{ channel_id: CHANNEL_A, unread_count: 3 }]))
+    );
+
+    expect(useUnreadStore.getState().unreadCounts.has(CHANNEL_A)).toBe(false);
+    expect(useUnreadStore.getState().serverUnreadSet.has(SERVER_ID)).toBe(false);
+  });
 });

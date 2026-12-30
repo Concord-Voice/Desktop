@@ -531,6 +531,35 @@ describe('ChatView', () => {
     markServerUnreadSpy.mockRestore();
   });
 
+  it('marks the server that owns the channel when leaving by switching servers (#13)', () => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+    });
+    useServerStore.setState({ activeServerId: 'server-1' });
+    render(<ChatView />);
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+
+    // The selection has already moved on when the old list unmounts.
+    act(() => useServerStore.setState({ activeServerId: 'server-2' }));
+    act(() => onUnseenOnLeave(5));
+
+    expect([...useUnreadStore.getState().serverUnreadSet]).toEqual(['server-1']);
+    expect(useUnreadStore.getState().allUnreadCounts.get('channel-1')).toEqual({
+      serverId: 'server-1',
+      count: 5,
+    });
+
+    // The recorded owner lets the next read turn that dot off again.
+    act(() => {
+      useUnreadStore.getState().setInitialUnreads(new Map([['channel-1', 5]]), 'server-1');
+      useUnreadStore.getState().clearUnread('channel-1');
+    });
+    expect(useUnreadStore.getState().serverUnreadSet.size).toBe(0);
+  });
+
   // ── onLatestSeen (read marker while viewing, #2006) ──
 
   it('advances the read marker via useReadMarker when onLatestSeen fires', async () => {

@@ -1448,4 +1448,124 @@ describe('useServerChannelSubscriptions', () => {
       expect(useUnreadStore.getState().allUnreadCounts.size).toBe(0);
     });
   });
+
+  describe('false unread dots left after #3773 (#13)', () => {
+    const BULK = '/api/v1/servers/unread-status';
+    const unread = (id: string, count: number) => ({ channel_id: id, unread_count: count });
+    const row = (id: string, server: string, count: number) => ({
+      ...unread(id, count),
+      server_id: server,
+    });
+    const reply = (data: unknown) => ({ ok: true, json: async () => data });
+
+    /** Mounts the hook with server-1 active and every request held open. */
+    function mountHeld() {
+      useChatStore.setState({ isConnected: true });
+      useServerStore.setState({ servers: [mockServer, mockServer2], activeServerId: 'server-1' });
+      const requests = new Map<string, Array<(value: unknown) => void>>();
+      mockApiFetch.mockImplementation((path: string) => {
+        const request = deferred<unknown>();
+        requests.set(path, [...(requests.get(path) ?? []), request.resolve]);
+        return request.promise;
+      });
+      renderHook(() => useServerChannelSubscriptions());
+      return async (path: string, data: unknown) => {
+        const resolve = requests.get(path)?.shift();
+        if (!resolve) throw new Error(`No pending request: ${path}`);
+        await act(async () => resolve(reply(data)));
+      };
+    }
+    const owned = (serverId: string) => `/api/v1/servers/${serverId}/unread`;
+    const selectServer = (serverId: string) =>
+      act(() => useServerStore.setState({ activeServerId: serverId }));
+
+    it('drops a channel read on another device once its server is opened', async () => {
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [] });
+      await respond(BULK, {
+        server_ids: ['server-2'],
+        channels: [row('b1', 'server-2', 1), row('b2', 'server-2', 4)],
+      });
+      expect(visibleServerUnread('server-2')).toBe(true);
+
+      // b2 was read elsewhere, so the owning response lists b1 alone.
+      selectServer('server-2');
+      await respond(owned('server-2'), { unreads: [unread('b1', 1)] });
+      expect(visibleServerUnread('server-2')).toBe(true);
+      act(() => useUnreadStore.getState().clearUnread('b1'));
+
+      expect(useUnreadStore.getState().allUnreadCounts.has('b2')).toBe(false);
+      expect(visibleServerUnread('server-2')).toBe(false);
+    });
+
+    it('keeps a background server with only muted unreads dark until one is unmuted', async () => {
+      const prefs = useNotificationPrefsStore.getState();
+      prefs.setMute('channel', 'b1', true, null);
+      const respond = mountHeld();
+      await respond(owned('server-1'), { unreads: [] });
+      await respond(BULK, { server_ids: ['server-2'], channels: [row('b1', 'server-2', 3)] });
+      expect(visibleServerUnread('server-2')).toBe(false);
+
+      act(() => prefs.setMute('channel', 'b1', false, null));
+      expect(visibleServerUnread('server-2')).toBe(true);
+      act(() => prefs.setMute('channel', 'b1', true, null));
+      expect(visibleServerUnread('server-2')).toBe(false);
+    });
+
+    it.each([
+      { others: [], visible: false },
+      { others: [row('a2', 'server-1', 2)], visible: true },
+    ])(
+      'honours a channel opened before any counts arrived (visible: $visible)',
+      async ({ others, visible }) => {
+        const respond = mountHeld();
+        act(() => useUnreadStore.getState().clearUnread('a1'));
+        selectServer('server-2');
+        await respond(BULK, {
+          server_ids: ['server-1'],
+          channels: [row('a1', 'server-1', 5), ...others],
+        });
+        expect(useUnreadStore.getState().allUnreadCounts.has('a1')).toBe(false);
+        expect(visibleServerUnread('server-1')).toBe(visible);
+      }
+    );
+
+    it('does not let an older owning response undo a channel read or drop an arrival', async () => {
+      const respond = mountHeld();
+      act(() => {
+        useUnreadStore.getState().clearUnread('a1');
+        useUnreadStore.getState().incrementUnread('a3');
+        useUnreadStore.getState().bumpChannelUnread('a3', 'server-1');
+      });
+      await respond(owned('server-1'), { unreads: [unread('a1', 5), unread('a2', 2)] });
+      expect([...useUnreadStore.getState().unreadCounts]).toEqual([
+        ['a2', 2],
+        ['a3', 1],
+      ]);
+      expect(visibleServerUnread('server-1')).toBe(true);
+
+      act(() => {
+        useUnreadStore.getState().clearUnread('a2');
+        useUnreadStore.getState().clearUnread('a3');
+      });
+      expect(visibleServerUnread('server-1')).toBe(false);
+    });
+
+    it('ignores rows from before the user left and rejoined a server', async () => {
+      const respond = mountHeld();
+      act(() => {
+        useUnreadStore.getState().clearServerChannelUnreads('server-2');
+        useServerStore.setState({ servers: [mockServer] });
+      });
+      act(() => useServerStore.setState({ servers: [mockServer, mockServer2] }));
+      await respond(BULK, {
+        server_ids: ['server-1', 'server-2'],
+        channels: [row('a1', 'server-1', 1), row('b1', 'server-2', 9)],
+      });
+      expect(useUnreadStore.getState().allUnreadCounts.has('a1')).toBe(true);
+      expect(visibleServerUnread('server-1')).toBe(true);
+      expect(useUnreadStore.getState().allUnreadCounts.has('b1')).toBe(false);
+      expect(visibleServerUnread('server-2')).toBe(false);
+    });
+  });
 });
