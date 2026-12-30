@@ -27,6 +27,7 @@ interface TOTPRotateModalProps {
 const ROTATE_SECRET_DURATION_SECONDS = 60;
 
 interface PendingRotation {
+  rotationId: string;
   secret: string;
   qrCodeUrl: string;
   authenticatorName: string;
@@ -172,14 +173,19 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
         const mapped = await mapMfaStepUpResponse(res);
         if (mapped.kind === 'accepted') {
           const data = (mapped.data ?? {}) as Record<string, unknown>;
-          if (typeof data.secret !== 'string' || typeof data.qr_code_url !== 'string') {
+          if (
+            typeof data.rotation_id !== 'string' ||
+            typeof data.secret !== 'string' ||
+            typeof data.otpauth_url !== 'string'
+          ) {
             setError('Server returned an incomplete authenticator rotation payload.');
             return { kind: 'answered' };
           }
           setPassword('');
           setPending({
+            rotationId: data.rotation_id,
             secret: data.secret,
-            qrCodeUrl: data.qr_code_url,
+            qrCodeUrl: data.otpauth_url,
             authenticatorName:
               typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
                 ? data.authenticator_name
@@ -286,15 +292,20 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
         setError(typeof data.error === 'string' ? data.error : 'Could not start rotation.');
         return;
       }
-      if (typeof data.secret !== 'string' || typeof data.qr_code_url !== 'string') {
+      if (
+        typeof data.rotation_id !== 'string' ||
+        typeof data.secret !== 'string' ||
+        typeof data.otpauth_url !== 'string'
+      ) {
         setError('Server returned an incomplete authenticator rotation payload.');
         return;
       }
       setPassword('');
       setVerifyCode('');
       setPending({
+        rotationId: data.rotation_id,
         secret: data.secret,
-        qrCodeUrl: data.qr_code_url,
+        qrCodeUrl: data.otpauth_url,
         authenticatorName:
           typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
             ? data.authenticator_name
@@ -334,6 +345,7 @@ export const TOTPRotateModal: React.FC<TOTPRotateModalProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            rotation_id: pending?.rotationId,
             code: cleanCode,
             authenticator_name: authenticatorName.trim() || 'Authenticator App',
           }),

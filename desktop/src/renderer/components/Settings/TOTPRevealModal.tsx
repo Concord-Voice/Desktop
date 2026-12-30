@@ -153,7 +153,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
         );
         return;
       }
-      if (typeof data.secret !== 'string' || typeof data.qr_code_url !== 'string') {
+      if (typeof data.secret !== 'string' || typeof data.otpauth_url !== 'string') {
         setError('Server returned an incomplete setup key.');
         return;
       }
@@ -162,7 +162,7 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
       setSecondsLeft(REVEAL_DURATION_SECONDS);
       setRevealed({
         secret: data.secret,
-        qrCodeUrl: data.qr_code_url,
+        qrCodeUrl: data.otpauth_url,
         authenticatorName:
           typeof data.authenticator_name === 'string' && data.authenticator_name.trim()
             ? data.authenticator_name

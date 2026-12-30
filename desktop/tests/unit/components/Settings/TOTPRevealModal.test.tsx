@@ -40,7 +40,8 @@ function mockRevealResponse() {
     new Response(
       JSON.stringify({
         secret: 'JBSWY3DPEHPK3PXP',
-        qr_code_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
+        qr_code_url: undefined,
+        otpauth_url: 'otpauth://totp/Concord:alice?secret=JBSWY3DPEHPK3PXP',
         authenticator_name: '1Password',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }

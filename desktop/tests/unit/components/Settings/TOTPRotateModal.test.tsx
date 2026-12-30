@@ -116,8 +116,9 @@ describe('TOTPRotateModal', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            rotation_id: 'rot-123',
             secret: 'NEWSECRET2345678',
-            qr_code_url: 'otpauth://totp/Concord:alice?secret=NEWSECRET2345678',
+            otpauth_url: 'otpauth://totp/Concord:alice?secret=NEWSECRET2345678',
             authenticator_name: 'Old App',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -169,7 +170,11 @@ describe('TOTPRotateModal', () => {
       '/api/v1/mfa/totp/rotate/finish',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ code: '111222', authenticator_name: '1Password' }),
+        body: JSON.stringify({
+          rotation_id: 'rot-123',
+          code: '111222',
+          authenticator_name: '1Password',
+        }),
       }),
       expect.anything()
     );
