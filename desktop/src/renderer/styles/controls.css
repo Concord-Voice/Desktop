@@ -36,10 +36,10 @@
     outline-offset: 2px;
   }
 
-  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
-    :disabled,
-    [aria-disabled='true']
-  ) {
+  :where(
+    select,
+    input:is([type='checkbox'], [type='radio'], [type='range'], [type='time'], [type='number'])
+  ):where(:disabled, [aria-disabled='true']) {
     opacity: 0.5;
     cursor: not-allowed;
   }
@@ -213,6 +213,33 @@
 
   /* ── Progress ─────────────────────────────────────────────────────────── */
 
+  :where(input[type='range']) {
+    appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-tertiary);
+    cursor: pointer;
+  }
+
+  :where(input[type='range'])::-webkit-slider-thumb {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--bg-primary);
+    border-radius: 50%;
+    background: var(--accent-fill);
+  }
+
+  /* The ring goes on the thumb: around the thin track it would cut through the thumb. */
+  :where(input[type='range']:focus-visible) {
+    outline: none;
+  }
+
+  :where(input[type='range']:focus-visible)::-webkit-slider-thumb {
+    outline: 2px solid var(--state-focused);
+    outline-offset: 1px;
+  }
+
   :where(progress) {
     appearance: none;
     height: 8px;
@@ -243,6 +270,11 @@
     font-family: inherit;
     font-size: calc(13px * var(--font-scale, 1));
     cursor: pointer;
+  }
+
+  :where(button:not([class], [style]):focus-visible) {
+    outline: 2px solid var(--state-focused);
+    outline-offset: 2px;
   }
 
   :where(button:not([class], [style]):hover:not(:disabled)) {

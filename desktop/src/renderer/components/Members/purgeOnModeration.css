@@ -1,5 +1,5 @@
 /* The kick/ban purge opt-in (#1354, #3458), shared by MemberList and
-   MemberListPanel. Moved out of inline styles so focus can be styled. */
+   MemberListPanel. */
 .member-purge-optin__row {
   display: flex;
   align-items: center;
@@ -10,7 +10,7 @@
   cursor: pointer;
 }
 
-/* Aligned under the parent label's text: an 18px box plus the 8px gap. The
+/* Aligned under the parent label's text: the 18px box (controls.css) plus the 8px gap. The
    44px rows already space it from the row above. */
 .member-purge-optin__pinned {
   margin: 0 0 0 26px;

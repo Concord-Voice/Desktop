@@ -36,7 +36,7 @@ Dropdowns, checkboxes and other form controls now match your Concord theme.
 
 ### Changed
 
-- **Interface:** Dropdowns, checkboxes, radio buttons, time fields and progress bars now match your Concord theme instead of your operating system. In a browser too old to support it, dropdown lists still open as the system menu.
+- **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
 
 ## [0.6.4] - 2026-12-30
 

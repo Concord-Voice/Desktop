@@ -481,7 +481,6 @@ const NotificationSection: React.FC = () => {
               </div>
               <input
                 type="time"
-                className="settings-time-input"
                 value={quietHoursStart}
                 onChange={(e) => setQuietHoursStart(e.target.value)}
                 aria-label="Quiet hours start time"
@@ -494,7 +493,6 @@ const NotificationSection: React.FC = () => {
               </div>
               <input
                 type="time"
-                className="settings-time-input"
                 value={quietHoursEnd}
                 onChange={(e) => setQuietHoursEnd(e.target.value)}
                 aria-label="Quiet hours end time"

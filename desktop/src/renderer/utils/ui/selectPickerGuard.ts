@@ -26,8 +26,9 @@ export function installSelectPickerGuard(): () => void {
     if (dismissing) event.stopPropagation();
   };
 
-  const swallow = (event: Event) => {
-    if (!dismissing) return;
+  const swallow = (event: MouseEvent) => {
+    // detail 0 is a click from the keyboard or a script, which no pointerdown came before.
+    if (!dismissing || event.detail === 0) return;
     event.stopPropagation();
     event.preventDefault();
     // The system menu left focus on its select; a dismissed picker drops it on the body.
@@ -37,8 +38,8 @@ export function installSelectPickerGuard(): () => void {
   const listeners: [string, EventListener][] = [
     ['keydown', onKeyDown as EventListener],
     ['pointerdown', onPointerDown as EventListener],
-    ['mousedown', swallow],
-    ['click', swallow],
+    ['mousedown', swallow as EventListener],
+    ['click', swallow as EventListener],
   ];
   for (const [type, listener] of listeners) globalThis.addEventListener(type, listener, true);
   return () => {

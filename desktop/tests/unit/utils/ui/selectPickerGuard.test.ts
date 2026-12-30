@@ -35,7 +35,7 @@ describe('installSelectPickerGuard', () => {
 
   const clickOn = (target: Element) =>
     (['pointerdown', 'mousedown', 'click'] as const).map((type) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 });
       target.dispatchEvent(event);
       return event;
     });
@@ -75,6 +75,15 @@ describe('installSelectPickerGuard', () => {
 
     clickOn(outside);
     expect(seen).toHaveBeenCalledTimes(3);
+  });
+
+  it('lets a keyboard or scripted click through after the list was dismissed', () => {
+    option.focus();
+    clickOn(outside);
+
+    outside.click();
+
+    expect(seen).toHaveBeenCalledOnce();
   });
 
   it('lets a click on an option through', () => {
