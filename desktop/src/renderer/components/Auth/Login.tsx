@@ -35,6 +35,7 @@ import {
   runtimeServerSelectionIsCurrent,
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import type { UserProfile } from '../../stores/auth/userStore';
@@ -645,6 +646,7 @@ const Login: React.FC<LoginProps> = ({
     setIsSubmitting(true);
 
     try {
+      await requireSupportedVersion(requestSelection);
       console.debug('Logging in...');
 
       const machineId = await ensureMachineId(requestApiBase);
@@ -1243,7 +1245,6 @@ const Login: React.FC<LoginProps> = ({
           kdAlg
         );
         await fenceOriginAndOwnership();
-        // e2eeService.initialize handles PBKDF2→Argon2id migration automatically.
         // #2423: initialize() returns THIS invocation's commit receipt (null if
         // its guard declined the commit), captured BEFORE the origin/ownership
         // re-checks below. Otherwise, if ownership is lost in the microtask window

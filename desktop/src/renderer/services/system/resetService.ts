@@ -72,6 +72,7 @@ import { resetTTSState } from './ttsService';
 import { klipyClient } from '../messaging/gifProvider/klipyClient';
 import { e2eeService } from '../e2ee/e2eeService';
 import { clearAuthenticatedMediaCache } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { clearImageContrastBackdropCache } from '../../hooks/ui/useImageContrastBackdrop';
 import { clearAttachmentBlobCache } from '../../components/Chat/AttachmentDisplay';
 
 /**
@@ -164,6 +165,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // CWE-212: revoke all cached identity-media Blob URLs and abort in-flight
   // media requests so no avatar, server icon, or DM icon survives logout.
   clearAuthenticatedMediaCache();
+  clearImageContrastBackdropCache();
   // CWE-524 / CWE-212: abort in-flight attachment loads, revoke decrypted blob
   // URLs, and clear module-scope attachment caches before the next account.
   clearAttachmentBlobCache();

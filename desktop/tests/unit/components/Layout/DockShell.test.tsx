@@ -4,6 +4,7 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import {
   SIDEBAR_COMPACT_BREAKPOINT,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_MAX_WIDTH,
   useLayoutStore,
   type SidebarProfiles,
 } from '@/renderer/stores/ui/layoutStore';
@@ -55,7 +56,7 @@ describe('DockShell', () => {
 
   it.each([
     [SIDEBAR_MIN_WIDTH, 'compact'],
-    [SIDEBAR_COMPACT_BREAKPOINT - 1, 'compact'],
+    [SIDEBAR_RAIL_MAX_WIDTH, 'compact'],
     [SIDEBAR_COMPACT_BREAKPOINT, 'standard'],
   ] as const)('renders %ipx as the %s presentation', (width, presentation) => {
     useLayoutStore.setState({ sidebarProfiles: profiles(width) });
@@ -123,8 +124,19 @@ describe('DockShell', () => {
     );
   });
 
+  it('captures the pointer on the resize handle so a snap cannot end the hover mid-drag', () => {
+    renderDock({ side: 'left', label: 'Threads' });
+    const separator = screen.getByRole('separator', { name: 'Resize Threads sidebar' });
+    const setPointerCapture = vi.fn();
+    Object.assign(separator, { setPointerCapture });
+
+    fireEvent.pointerDown(separator, { pointerId: 7 });
+
+    expect(setPointerCapture).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes a focusable adjustable separator and commits keyboard resize steps', () => {
-    useLayoutStore.setState({ sidebarProfiles: profiles(SIDEBAR_COMPACT_BREAKPOINT - 1) });
+    useLayoutStore.setState({ sidebarProfiles: profiles(SIDEBAR_RAIL_MAX_WIDTH) });
     renderDock({ side: 'left', label: 'Threads' });
 
     const separator = screen.getByRole('separator', { name: 'Resize Threads sidebar' });
@@ -132,22 +144,22 @@ describe('DockShell', () => {
     expect(separator).toHaveAttribute('aria-orientation', 'vertical');
     expect(separator).toHaveAttribute('aria-valuemin', String(SIDEBAR_MIN_WIDTH));
     expect(separator).toHaveAttribute('aria-valuemax', '400');
-    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_COMPACT_BREAKPOINT - 1));
+    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_RAIL_MAX_WIDTH));
 
     separator.focus();
     expect(separator).toHaveFocus();
 
     fireEvent.keyDown(separator, { key: 'ArrowRight' });
     expect(useLayoutStore.getState().sidebarProfiles.dm.left.width).toBe(
-      SIDEBAR_COMPACT_BREAKPOINT + 9
+      SIDEBAR_COMPACT_BREAKPOINT
     );
-    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_COMPACT_BREAKPOINT + 9));
+    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_COMPACT_BREAKPOINT));
 
     fireEvent.keyDown(separator, { key: 'ArrowRight', shiftKey: true });
     expect(useLayoutStore.getState().sidebarProfiles.dm.left.width).toBe(
-      SIDEBAR_COMPACT_BREAKPOINT + 59
+      SIDEBAR_COMPACT_BREAKPOINT + 50
     );
-    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_COMPACT_BREAKPOINT + 59));
+    expect(separator).toHaveAttribute('aria-valuenow', String(SIDEBAR_COMPACT_BREAKPOINT + 50));
   });
 
   it('opens on hover and closes after pointer leave', () => {
@@ -436,7 +448,7 @@ describe('DockShell', () => {
     [44, 'dense'],
     [55, 'dense'],
     [56, 'compact'],
-    [SIDEBAR_COMPACT_BREAKPOINT - 1, 'compact'],
+    [SIDEBAR_RAIL_MAX_WIDTH, 'compact'],
   ] as const)('publishes --dock-width and density %i → %s', (width, density) => {
     useLayoutStore.setState({ sidebarProfiles: profiles(width) });
 

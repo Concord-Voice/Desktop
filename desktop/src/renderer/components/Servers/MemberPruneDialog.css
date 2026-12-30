@@ -10,12 +10,6 @@
 }
 .member-prune-dialog select {
   width: 100%;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  padding: 8px;
-  color: var(--text-primary);
-  background: var(--bg-secondary);
-  font: inherit;
 }
 .member-prune-dialog__intro,
 .member-prune-dialog__help,
@@ -73,8 +67,7 @@
 .member-prune-dialog__primary:focus-visible,
 .member-prune-dialog__secondary:focus-visible,
 .member-prune-dialog__danger:focus-visible,
-.member-prune-action:focus-visible,
-.member-prune-dialog select:focus-visible {
+.member-prune-action:focus-visible {
   outline: 2px solid var(--state-focused);
   outline-offset: 2px;
 }

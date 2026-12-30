@@ -76,13 +76,6 @@
   color: var(--text-secondary);
 }
 
-.remember-me-label input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
-  accent-color: var(--accent-primary);
-}
-
 .forgot-password-link {
   background: none;
   border: none;

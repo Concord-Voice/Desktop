@@ -70,6 +70,8 @@ export const MediaURL = z
     { message: 'must be a safe /api/v1/media/* path, data:image/* URL, or http(s) URL' }
   );
 export const PresenceStatusSchema = z.enum(['online', 'offline', 'dnd', 'invisible']);
+/** A server role. An unknown one reads as the least privileged. */
+export const ServerRoleSchema = z.enum(['owner', 'admin', 'member']).catch('member');
 
 // ════════════════════════════════════════════════════════════════════════
 // 2. Shared sub-shape schemas (cross-domain payload pieces)

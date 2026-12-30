@@ -619,4 +619,18 @@ describe('DMProfileModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Voice Call' }));
     expect(onVoiceCall).toHaveBeenCalledWith(mockConversation);
   });
+
+  it('keeps the avatar outside the scrolling body, which would clip it at the banner', () => {
+    render(
+      <DMProfileModal
+        isOpen={true}
+        onClose={onClose}
+        peer={mockPeer}
+        conversation={mockConversation}
+      />
+    );
+    const avatar = screen.getByRole('dialog').querySelector('.dm-profile-modal-avatar');
+    expect(avatar).toBeInTheDocument();
+    expect(avatar?.closest('.dm-profile-modal-body')).toBeNull();
+  });
 });

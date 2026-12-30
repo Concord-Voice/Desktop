@@ -21,5 +21,4 @@ export interface PasswordFormErrors {
   currentPassword?: string;
   newPassword?: string;
   confirmPassword?: string;
-  general?: string;
 }

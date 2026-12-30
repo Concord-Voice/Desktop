@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
+  arrayBufferToBase64,
   generateRegistrationKeys,
   generateChannelKey,
   wrapChannelKey,
@@ -47,6 +48,32 @@ describe('e2eeService', () => {
         regKeys.keyDerivationSalt
       );
       expect(e2eeService.isInitialized).toBe(true);
+    });
+
+    it('rejects a wrong password and leaves the service locked', async () => {
+      await expect(
+        e2eeService.initialize(
+          'not the password',
+          regKeys.wrappedPrivateKey,
+          regKeys.keyDerivationSalt
+        )
+      ).rejects.toMatchObject({ name: 'OperationError' });
+      expect(e2eeService.isInitialized).toBe(false);
+      expect(e2eeService.getSessionKeys()).toBeNull();
+      expect(useE2EEStore.getState().ready).toBe(false);
+    });
+
+    it('rejects stored keys that do not open the private key', async () => {
+      const wrongKey = arrayBufferToBase64(crypto.getRandomValues(new Uint8Array(32)).buffer);
+      await expect(
+        e2eeService.initializeFromStoredKeys({
+          wrappingKeyBase64: wrongKey,
+          preferencesKeyBase64: wrongKey,
+          wrappedPrivateKeyBase64: regKeys.wrappedPrivateKey,
+        })
+      ).rejects.toMatchObject({ name: 'OperationError' });
+      expect(e2eeService.isInitialized).toBe(false);
+      expect(useE2EEStore.getState().ready).toBe(false);
     });
 
     it('flips useE2EEStore.ready to true on success (#270 Task 21b)', async () => {
