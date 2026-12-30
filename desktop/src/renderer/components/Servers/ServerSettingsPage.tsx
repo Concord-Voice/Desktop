@@ -91,7 +91,7 @@ interface NavGroup {
 }
 
 /** Sections with drafts of their own that leaving would lose. A refused save never leaves them. */
-const HOLDS_DRAFTS: readonly SettingsSection[] = ['airspace', 'boost', 'roles'];
+const HOLDS_DRAFTS: ReadonlySet<SettingsSection> = new Set(['airspace', 'boost', 'roles']);
 
 /** What the save bar says of a refused save: a field's message only while its section is away. */
 function saveBarError(errors: ServerFormErrors, section: SettingsSection, boostLabel: string) {
@@ -545,7 +545,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     setErrors({ [field]: message });
     focusTargetRef.current = field === 'name' ? NAME_INPUT_ID : TAG_INPUT_ID;
     setActiveSection((current) => {
-      if (HOLDS_DRAFTS.includes(current)) return current;
+      if (HOLDS_DRAFTS.has(current)) return current;
       return field === 'name' ? 'general' : 'boost';
     });
   };

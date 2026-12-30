@@ -86,6 +86,15 @@ function formatPeriodEndHint(sub: ServerSubscriptionStatus): string {
   return ` · ${verb} ${new Date(sub.current_period_end).toLocaleDateString()}`;
 }
 
+function subscriptionHint(sub: ServerSubscriptionStatus): string {
+  const parts = [`Status: ${sub.status}`];
+  if (sub.source === 'bundle_slot') parts.push(" · Included with a member's bundle plan");
+  if (sub.source === 'afterburner') parts.push(' · Funded by Afterburner pool');
+  parts.push(formatPeriodEndHint(sub));
+  if (sub.cancel_at_period_end) parts.push(' · Cancels at period end');
+  return parts.join('');
+}
+
 function billingStepUpSeed(err: unknown): StepUpFactorRefusal | null {
   if (!(err instanceof ServerBillingApiError)) {
     return null;
@@ -658,15 +667,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
                       <span className="settings-row-label">
                         Active Subscription ({serverTierLabel(sub.tier)})
                       </span>
-                      <span className="settings-row-hint">
-                        Status: {sub.status}
-                        {sub.source === 'bundle_slot'
-                          ? " · Included with a member's bundle plan"
-                          : ''}
-                        {sub.source === 'afterburner' ? ' · Funded by Afterburner pool' : ''}
-                        {formatPeriodEndHint(sub)}
-                        {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
-                      </span>
+                      <span className="settings-row-hint">{subscriptionHint(sub)}</span>
                     </div>
                     <div className="server-settings-actions">
                       {sub.is_payer && sub.can_open_portal && launcherAvailable && (
