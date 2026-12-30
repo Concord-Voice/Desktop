@@ -52,6 +52,10 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 
+### Security
+
+- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.

@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { VersionCheckError } from '@/renderer/utils/runtime/clientVersion';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import SSOAccountLinkConfirm from '@/renderer/components/Auth/SSOAccountLinkConfirm';
 import { abandonSSOReservation } from '@/renderer/services/system/ssoService';
@@ -11,6 +12,9 @@ import {
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 vi.mock('@/renderer/services/system/apiClient', async (orig) => {
   const actual = (await orig()) as typeof import('@/renderer/services/system/apiClient');
@@ -71,6 +75,19 @@ describe('SSOAccountLinkConfirm', () => {
     render(<SSOAccountLinkConfirm />);
     expect(screen.getByText(/a\*\*\*@example\.test/)).toBeInTheDocument();
     expect(screen.getByLabelText(/password/i)).toBeInTheDocument();
+  });
+
+  it('sends no password when the server needs a newer app, and allows another try', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new VersionCheckError('Update the app'));
+    render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/password/i), {
+      target: { value: 'CorrectPW!' }, // pragma: allowlist secret
+    });
+    fireEvent.click(screen.getByRole('button', { name: /link account/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Update the app');
+    expect(completeLink).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /link account/i })).toBeEnabled();
   });
 
   it('delegates complete-link to main without renderer refresh-token custody', async () => {
