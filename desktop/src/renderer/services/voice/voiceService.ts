@@ -1953,7 +1953,7 @@ class VoiceService {
   /**
    * Pick the best codec for screen sharing. Screen honors BOTH casting toggles,
    * but simulcast is server-gated (#1924): AV1/VP9 screen → SVC (1 encoding,
-   * server-passive, cost-neutral, ungated); H264/VP8 screen → 3-RID simulcast ONLY
+   * server-passive, cost-neutral, ungated; VP9 temporal layers only); H264/VP8 screen → 3-RID simulcast ONLY
    * when `supportSimulcast` AND the media-plane's `screen-layering-gate` are both on
    * (`this.screenLayeringEnabled`), else a single encode. The gate is
    * server-authoritative — a client can never publish simulcast screen unilaterally
@@ -1987,7 +1987,10 @@ class VoiceService {
     const plan = buildCameraEncodingPlan({
       codec: layeringCodec,
       maxBitrate: bitrate,
-      scalabilityMode: vs.scalabilityMode,
+      // libvpx refuses a VP9 screen with several spatial layers: the encoder never starts
+      // and no error reaches JavaScript, so viewers get a black share. Temporal layers work.
+      scalabilityMode:
+        layeringCodec?.mimeType.toLowerCase() === 'video/vp9' ? 'L1T3' : vs.scalabilityMode,
       priority: base,
       // #1924: simulcast screen is server-gated. Both the user toggle AND the
       // media-plane's screen-layering-gate (this.screenLayeringEnabled) must be
@@ -6920,6 +6923,11 @@ class VoiceService {
       const codec = this.requireSelectedVideoCodec(selection.codec, 'screen');
       const { encodings, effectiveBitrate: screenBitrate } = selection;
 
+      console.debug('[screen] publishing', {
+        codec: this.codecKeyFromParameters(codec),
+        scalabilityMode: encodings[0]?.scalabilityMode ?? 'none',
+        encodings: encodings.length,
+      });
       const producer = await this.produceEncrypted(transport, {
         track,
         encodings,
