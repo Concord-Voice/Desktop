@@ -457,7 +457,8 @@ describe('account-boundary renderer state cleanup and encryption', () => {
 
         useDraftMessageStore.getState().setDraft('new-ch', { text: 'typed', updatedAt: savedAt });
         const pending = flushDraftPersistence();
-        gracefulReset();
+        // Keep the keys, so that only the reset check can reject the load.
+        useDraftMessageStore.getState().clearAllDrafts();
         await pending;
 
         expect(useDraftMessageStore.getState().drafts).toEqual({});

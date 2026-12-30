@@ -106,6 +106,11 @@ function scheduleEncryptedPersist(): void {
   trackPending(write);
 }
 
+/** Changes on each account reset, so a caller can drop text typed before it. */
+export function getDraftResetGeneration(): number {
+  return resetGeneration;
+}
+
 /** Await the latest queued encrypted draft write, if any. */
 export async function flushDraftPersistence(): Promise<void> {
   if (pendingPersistPromise) {
