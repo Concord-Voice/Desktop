@@ -123,6 +123,8 @@
 
 .member-list-header {
   padding: 0 calc(8px * var(--sp, 1));
+  /* The floating pin is 22px wide and sits 8px further out than this row. */
+  padding-right: calc(22px - 8px * var(--sp, 1));
   margin-bottom: calc(12px * var(--sp, 1));
 }
 
@@ -132,6 +134,9 @@
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ─── Search ───────────────────────────────────────────────────────────── */
@@ -143,7 +148,7 @@
 
 .member-list-search-input {
   width: 100%;
-  /* #2653: at the 135px breakpoint the placeholder no longer fits, so it must
+  /* #2653: at the compact breakpoint the placeholder no longer fits, so it must
      ellipsize rather than clip mid-glyph. min-width:0 stops the flex/grid
      min-content floor from re-widening the input past its container. */
   min-width: 0;

@@ -39,9 +39,9 @@
 }
 
 .server-boost-bar--compact {
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
+  flex: 0 0 var(--rail-cell);
+  width: var(--rail-cell);
+  height: var(--rail-cell);
   padding: 0;
   justify-content: center;
   border-radius: 8px;
@@ -73,7 +73,11 @@
   color: var(--text-secondary);
   font-size: calc(11px * var(--font-scale, 1));
   white-space: nowrap;
-  flex-shrink: 0;
+  /* In a narrow panel the state gives way before the tier name does. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .server-boost-bar__chevron {
