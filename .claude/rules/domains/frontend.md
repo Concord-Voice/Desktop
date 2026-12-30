@@ -647,13 +647,6 @@ An early peer `user-joined` can arrive before the authoritative `join-room` rost
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
 
-**Pausing a video producer must not disable its track.** The local camera and screen tiles show the
-same `MediaStreamTrack` that is published, and mediasoup-client disables that track on `pause()` by
-default, so solo mode turned both previews black when the other person left. `produceEncrypted` sets
-`disableTrackOnPause: false` with `zeroRtpOnPause: true` for video, which stops the upload and leaves
-the preview live. Audio keeps the default, because a muted microphone must have a disabled track.
-Publish video only through `produceEncrypted`.
-
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
 consume, local transport consume, E2EE setup, and resume. After async boundaries, an invalidated
@@ -1882,8 +1875,8 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the layer-depth
-setting says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
+unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the stored
+`scalabilityMode` says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
 ("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
 no JavaScript error appears, and viewers get a black picture with working sound. Measured in
 Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
@@ -1954,8 +1947,8 @@ the media-plane rules § "Screen layer-selection gate".
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
   coalesce into one queued reproduce instead of overlapping fire-and-forget `fastReproduceScreen()`
   calls.
-  `scalabilityMode` stays `'auto'` (no depth
-  picker — two switches only). Helper copy (`Settings/castingCopy.ts`) is a pure function of
+  The stored `scalabilityMode` stays `'auto'` (no depth picker — two switches only); a VP9 screen
+  overrides it with `L1T3`. Helper copy (`Settings/castingCopy.ts`) is a pure function of
   `(preferredVideoCodec, supportSvc, supportSimulcast)` that makes the SVC↔simulcast codec
   exclusivity explicit (AV1/VP9 = SVC-only, H264/VP8 = simulcast-only); a codec-inert toggle stays
   **ON + interactive** with "applies if you switch" copy — never disabled.

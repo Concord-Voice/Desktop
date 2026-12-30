@@ -48,7 +48,6 @@ Server icons and profile photos are no longer cut off by their banners, and long
 ### Fixed
 
 - **Voice:** A screen share sent as VP9 now shows its picture. Before, viewers heard its sound but saw a black screen.
-- **Voice:** Your own camera and screen share previews no longer go black when everyone else leaves the call.
 - **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
 - **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device. A folder you made there before your account's folders loaded is not kept.
 - **Account:** Confirming a new primary email keeps you signed in on servers that return new session tokens. On older servers, the app now goes to the sign-in screen and tells you that the email was changed.

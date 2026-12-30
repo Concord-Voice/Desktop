@@ -240,7 +240,7 @@ const defaults: VideoSettings = {
   screenSharePriority: 'medium',
   screenShareBitrate: 0, // Auto
   degradationPreference: 'balanced',
-  scalabilityMode: 'auto', // Auto = L3T3 for SVC codecs
+  scalabilityMode: 'auto', // Auto = L3T3_KEY for SVC codecs; a VP9 screen always uses L1T3
   supportSvc: true,
   supportSimulcast: true,
   autoTuneInScreenShares: false,
