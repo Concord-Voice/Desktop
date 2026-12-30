@@ -313,13 +313,18 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
     );
   };
 
+  /** Shows what is missing and moves focus to that field. */
+  const showProblem = (problem: string) => {
+    setError(problem);
+    if (password) codeRef.current?.querySelector('input')?.focus();
+    else passwordRef.current?.focus();
+  };
+
   const begin = async () => {
     const cleanCode = code.replace(/[ -]/g, '').toUpperCase();
     const problem = password ? codeProblem(method, cleanCode, challengeId) : PASSWORD_MISSING_TEXT;
     if (problem) {
-      setError(problem);
-      if (password) codeRef.current?.querySelector('input')?.focus();
-      else passwordRef.current?.focus();
+      showProblem(problem);
       return;
     }
     const answer = await run('submitting', BEGIN_PATH, {
