@@ -6,32 +6,21 @@ on:
 permissions:
   contents: read
 jobs:
-  signature:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: What the start limit prints, and whether reset-failed clears it
-        run: |
-          show() { systemctl show docker.service docker.socket -p Id -p Result -p ActiveState -p StartLimitBurst -p StartLimitIntervalUSec | tr '\n' ' '; echo; }
-          show
-          for i in 1 2 3 4 5; do sudo systemctl restart docker; echo "restart $i rc=$?"; done || true
-          show
-          sudo journalctl -u docker.service -u docker.socket _PID=1 -o short-precise --no-pager | tail -12
-          echo '--- with reset-failed before each restart'
-          for i in 1 2 3 4 5 6; do sudo systemctl reset-failed docker.service docker.socket; sudo systemctl restart docker; echo "restart $i rc=$?"; done
-        shell: bash {0}
-  cold:
+  extra-restart:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
-        a: [0, 1, 2, 3, 4, 5]
-        b: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        script: [old-install-docker-engine.sh, install-docker-engine.sh]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash probe/cold.sh
-        shell: bash {0}
+      - name: Restart Docker once first, as the image sometimes does
+        run: sudo systemctl reset-failed docker.service; sudo systemctl restart docker; sleep 1; sudo systemctl restart docker
+      - env:
+          SCRIPT: ${{ matrix.script }}
+        run: bash "scripts/ci/$SCRIPT"
+      - if: always()
+        run: sudo journalctl -b -u docker.service _PID=1 -o short-precise --no-pager | grep 'Starting docker.service\|too quickly' || true
