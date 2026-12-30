@@ -133,8 +133,8 @@ import type { OwnerBinding } from './connectionCapability';
  * principle 7).
  *
  * Every member but one describes the CAPTURE path: the child, the addon it hosts,
- * or main's own refusal before any child is asked (`unsupported-os`, and the
- * main-side legs of `target-unresolved` and `protocol-fault`). `produce-rejected`
+ * or main's own refusal before any child is asked (`unsupported-os`, `own-window`,
+ * and the main-side legs of `target-unresolved` and `protocol-fault`). `produce-rejected`
  * is the one that does not: the capture succeeded and the SFU refused to publish
  * it — today only `PARTICIPANT_PRODUCER_LIMITS['screen-audio'] === 1` can do that.
  * It is still a mechanism rather than a caller bug, which is the test spec §5 Q4
@@ -160,6 +160,10 @@ export type ScreenAudioDegradeReason =
   | 'protocol-fault'
   | 'produce-rejected'
   | 'unsupported-os'
+  // The user shared one of Concord's own windows, which is never captured because the
+  // call would echo. Main knows its own windows, so this says nothing about another app
+  // and does not split `target-unresolved` below.
+  | 'own-window'
   // Main could not turn the renderer's source id into a live window handle, or
   // the child could not turn that handle into an owning PID. ONE member for both
   // legs, and for all of: a malformed id, a `screen:` id, a window that closed
@@ -202,6 +206,7 @@ export const SCREEN_AUDIO_DEGRADE_REASONS: Readonly<Record<ScreenAudioDegradeRea
   'protocol-fault': true,
   'produce-rejected': true,
   'unsupported-os': true,
+  'own-window': true,
   'target-unresolved': true,
 };
 

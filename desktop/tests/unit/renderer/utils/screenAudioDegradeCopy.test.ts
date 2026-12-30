@@ -25,6 +25,8 @@ const EXPECTED: Record<string, string> = {
   'protocol-fault': `App sound stopped unexpectedly.${REMEDY}`,
   'produce-rejected':
     'This call can’t carry another audio track, so your screen is being shared without sound.',
+  'own-window':
+    'Concord Voice can’t share its own sound, because the call would echo. Share a different app to include sound.',
   'target-unresolved': `We couldn’t capture that app’s sound.${REMEDY}`,
 };
 
@@ -61,12 +63,12 @@ describe('screenAudioDegradeMessage (#3198 Task 13b)', () => {
     }
   });
 
-  it('carries the whole-screen remedy in every arm except produce-rejected (OQ1)', () => {
+  it('carries the whole-screen remedy in every arm except produce-rejected and own-window (OQ1)', () => {
     for (const reason of Object.keys(SCREEN_AUDIO_DEGRADE_REASONS)) {
       const msg = screenAudioDegradeMessage(reason as never);
-      if (reason === 'produce-rejected') {
-        // The one arm whose reader is already sharing a whole screen -- the
-        // remedy would tell them to do the thing they are already doing.
+      if (reason === 'produce-rejected' || reason === 'own-window') {
+        // produce-rejected: the reader is already sharing a whole screen. own-window:
+        // a whole-screen share would send the call's own sound back into the call.
         expect(msg, `${reason} unexpectedly carries the remedy`).not.toContain(
           'Share a whole screen to include sound.'
         );
@@ -77,6 +79,15 @@ describe('screenAudioDegradeMessage (#3198 Task 13b)', () => {
       }
     }
   });
+
+  it.each(['a-reason-from-a-newer-shell', 'constructor'])(
+    'falls back to a plain sentence for the unknown reason %s',
+    (reason) => {
+      expect(screenAudioDegradeMessage(reason as never)).toBe(
+        'Your screen is being shared without sound.'
+      );
+    }
+  );
 
   it('omits the whole-screen remedy on Linux (#202)', () => {
     for (const reason of Object.keys(SCREEN_AUDIO_DEGRADE_REASONS)) {
