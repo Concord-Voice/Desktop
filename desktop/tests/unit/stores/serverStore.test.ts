@@ -44,6 +44,21 @@ describe('serverStore', () => {
       expect(state.isLoading).toBe(false);
     });
 
+    it('keeps a known role and treats an unknown one as member', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers`, () =>
+          HttpResponse.json({
+            servers: [
+              { ...mockServer, id: 'server-a', role: 'owner' },
+              { ...mockServer, id: 'server-b', role: 'x other' },
+            ],
+          })
+        )
+      );
+      await useServerStore.getState().fetchServers();
+      expect(useServerStore.getState().servers.map((s) => s.role)).toEqual(['owner', 'member']);
+    });
+
     it('sets error on fetch failure', async () => {
       server.use(
         http.get(`${API_BASE}/api/v1/servers`, () =>
