@@ -288,12 +288,12 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('email-verification')).toBeInTheDocument();
   });
 
-  it('shows forgot-password step when onForgotPassword triggered', () => {
+  it('shows forgot-password step when onForgotPassword triggered', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Login'));
     fireEvent.click(screen.getByText('Forgot Password'));
 
-    expect(screen.getByTestId('account-recovery')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-recovery')).toBeInTheDocument();
   });
 
   it('returns to login from forgot-password on back', () => {

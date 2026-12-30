@@ -127,7 +127,7 @@
       "node-gyp": "$node-gyp"
     },
     "app-builder-lib@26.18.0": {
-      "tar": "8.1.3",
+      "tar": "8.1.5",
       "semver": "7.8.6",
       "@electron/get": {
         "semver": "6.3.2"
