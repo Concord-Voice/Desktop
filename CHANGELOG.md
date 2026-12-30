@@ -32,6 +32,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Long text chat names under your voice channel now stay inside their box.
+
+### Fixed
+
+- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
+
 ## [0.6.4] - 2026-12-30
 
 This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
@@ -55,7 +61,6 @@ This recommended security update brings Electron up to date with the latest Chro
 
 ### Fixed
 
-- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
 - **Server Boost:** On servers that allow it, you can now buy a Mach plan for your server while another member's included boost is active. Before, the plan choices were hidden.
 - **Server Settings:** The Add Role menu now opens inside the dialog, and the roster and profile show live member status.
 - **Updates:** Centered the update dialog, spaced out release-note headings, and formatted the release date and time for your locale.
