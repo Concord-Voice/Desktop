@@ -3057,7 +3057,7 @@ bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete
 `members.ban`, `members.kick_purge`), delete role (`RoleDeleteFlow`, `roles.delete`), role
 create/update (`RoleEditorPanel`), channel and category override upserts (`OverridePanel`),
 Server Settings save (`ServerSaveStepUpDialog`, `servers.update`), server icon and banner upload
-(`ImageCropEditor`), shorten retention (`MessageExpirationEditor`,
+(`ImageCropEditor`), change password (`PasswordChangeForm`, `account.password_change`), shorten retention (`MessageExpirationEditor`,
 `channels.expiration_shorten`), and the toggle's OFF (`MfaEnforcementSetting`,
 `servers.mfa_enforcement_disable`). A channel or server purge refused by its D1 gate is the
 exception: it does not use the dialog but opens the `'mfa'` stage inside `PurgeMessagesModal`,
