@@ -343,7 +343,11 @@ const AfterburnerPoolPanel: React.FC<AfterburnerPoolPanelProps> = (props) => {
   };
 
   return (
-    <div id="section-afterburner" className="afterburner-panel" data-testid="afterburner-panel">
+    <div
+      id="section-afterburner"
+      className="settings-group afterburner-panel"
+      data-testid="afterburner-panel"
+    >
       <div className="settings-row">
         <div className="settings-row-info">
           <span id="afterburner-toggle-label" className="settings-row-label">

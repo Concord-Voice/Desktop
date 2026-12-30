@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Check, Link2, Lock, Trash2 } from 'lucide-react';
+import { Copy, Check, Link2, Trash2 } from 'lucide-react';
 import DangerousActionStepUpDialog, {
   type DangerousActionSendResult,
 } from '../Auth/DangerousActionStepUpDialog';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
 import LoadingSpinner from '../Auth/LoadingSpinner';
+import LockedPerk from './LockedPerk';
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
@@ -33,6 +34,8 @@ export interface VanityInviteEditorProps {
   serverId: string;
   allowVanityInvite: boolean;
   canManageServer: boolean;
+  /** Given only when the viewer can buy a boost for this server. */
+  onSeePlans?: () => void;
   onSetUpVerification?: (closeHost: () => void) => void;
 }
 
@@ -59,10 +62,47 @@ function describeVanityFailure(status: number, body: unknown): string {
   return `Request failed (${status})`;
 }
 
+const ErrorNote: React.FC<{ message: string | null }> = ({ message }) =>
+  message ? (
+    <div className="form-error-banner" role="alert">
+      <span>{message}</span>
+    </div>
+  ) : null;
+
+/** Always mounted: a live region announces a change only if it was there first. */
+const SuccessNote: React.FC<{ message: string | null }> = ({ message }) => (
+  <output
+    className={
+      message
+        ? 'vanity-invite-editor__success'
+        : 'vanity-invite-editor__success vanity-invite-editor__success--empty'
+    }
+  >
+    {message ?? ''}
+  </output>
+);
+
+const GraceNote: React.FC<{ status: VanityInviteStatus | null }> = ({ status }) => {
+  if (status?.paused_reason !== 'tier_downgraded' || !status.slug) return null;
+  return (
+    <output className="vanity-invite-editor__grace-banner">
+      <Link2 size={14} aria-hidden="true" />
+      <span>
+        Your custom link <strong>{status.slug}</strong> is paused because the server is below Mach
+        2.
+        {status.grace_expires_at
+          ? ` It stays reserved until ${formatDateLabel(status.grace_expires_at)} if you upgrade again.`
+          : ''}
+      </span>
+    </output>
+  );
+};
+
 const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
   serverId,
   allowVanityInvite,
   canManageServer,
+  onSeePlans,
   onSetUpVerification,
 }) => {
   const [status, setStatus] = useState<VanityInviteStatus | null>(null);
@@ -121,17 +161,15 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
     }
   }, [serverId]);
 
+  // Again when the tier crosses the perk: that pauses the link, or brings it back.
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus]);
+  }, [loadStatus, allowVanityInvite]);
 
   const normalizedDraft = draftSlug.trim().toLowerCase();
   const currentSlug = status?.slug ?? '';
-  const cooldownActive =
-    cooldownUntil !== null && !Number.isNaN(Date.parse(cooldownUntil))
-      ? Date.parse(cooldownUntil) > nowMs
-      : false;
-  const pausedByDowngrade = status?.paused_reason === 'tier_downgraded';
+  // A null or unreadable time parses to NaN, which is never later than now.
+  const cooldownActive = Date.parse(cooldownUntil ?? '') > nowMs;
   const editDisabled = isBusy || !canManageServer || !allowVanityInvite || cooldownActive;
   const hasDraftSyntaxError =
     !editDisabled &&
@@ -279,149 +317,134 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       ? 'Custom invite links must be 3–32 characters using lowercase letters, numbers, and single hyphens (no leading, trailing, or consecutive hyphens).'
       : null);
 
+  const removeButton = canRemove && (
+    <button
+      type="button"
+      className="vanity-invite-editor__remove-btn"
+      disabled={isBusy}
+      onClick={() => void handleRemove()}
+    >
+      <Trash2 size={14} aria-hidden="true" />
+      <span>Remove Custom Link</span>
+    </button>
+  );
+
   return (
     <div
       ref={sectionRef}
       tabIndex={-1}
-      className="settings-section vanity-invite-editor"
+      className="server-perk vanity-invite-editor"
       id="section-vanity-invite"
     >
-      <div className="vanity-invite-editor__header">
-        <div>
-          <h2 className="settings-section-title">Custom Invite Link</h2>
-          <p className="form-hint">
-            Set a memorable link for your server that works alongside standard invite codes.
-          </p>
-        </div>
-        {status?.active && status.slug && (
-          <button type="button" className="vanity-invite-editor__copy-btn" onClick={handleCopy}>
-            {copied ? (
-              <Check size={14} aria-hidden="true" />
-            ) : (
-              <Copy size={14} aria-hidden="true" />
-            )}
-            <span>{copied ? 'Copied!' : 'Copy Link'}</span>
-          </button>
-        )}
-      </div>
-
-      {!allowVanityInvite && (
-        <div className="vanity-invite-editor__lock-banner" role="note">
-          <Lock size={14} aria-hidden="true" />
-          <span>
-            Custom invite links require <strong>Mach 2</strong> or higher.
-          </span>
-        </div>
-      )}
-
-      {pausedByDowngrade && status?.slug && (
-        <output className="vanity-invite-editor__grace-banner">
-          <Link2 size={14} aria-hidden="true" />
-          <span>
-            Your custom link <strong>{status.slug}</strong> is paused because the server is below
-            Mach 2.
-            {status.grace_expires_at
-              ? ` It stays reserved until ${formatDateLabel(status.grace_expires_at)} if you upgrade again.`
-              : ''}
-          </span>
-        </output>
-      )}
-
-      {cooldownActive && cooldownUntil && (
-        <output className="vanity-invite-editor__cooldown-banner">
-          You can change your custom invite link again after {formatDateLabel(cooldownUntil)}.
-        </output>
-      )}
-
-      {isLoading ? (
-        <div className="vanity-invite-editor__loading">
-          <LoadingSpinner size="small" inline />
-          <span>Loading custom invite link...</span>
-        </div>
-      ) : (
+      {allowVanityInvite ? (
         <>
-          <div className="form-group">
-            <label htmlFor="vanity-invite-slug-input" className="form-label">
-              Invite URL
-            </label>
-            <div className="vanity-invite-editor__input-wrap">
-              <span className="vanity-invite-editor__prefix" aria-hidden="true">
-                https://{INVITE_HOST}/
-              </span>
-              <input
-                id="vanity-invite-slug-input"
-                type="text"
-                className="form-input vanity-invite-editor__input"
-                value={draftSlug}
-                onChange={(e) => {
-                  setDraftSlug(e.target.value.replaceAll(/[^a-zA-Z0-9-]/g, '').toLowerCase());
-                  if (error) setError(null);
-                  if (successMessage) setSuccessMessage(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    if (canSave) void handleSave();
-                  }
-                }}
-                placeholder="my-server"
-                maxLength={VANITY_SLUG_MAX_LENGTH}
-                disabled={editDisabled}
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby="vanity-invite-slug-hint"
-              />
+          <div className="vanity-invite-editor__header">
+            <div>
+              <h3 className="server-perk__title">Custom Invite Link</h3>
+              <p className="form-hint">
+                Set a memorable link for your server that works alongside standard invite codes.
+              </p>
             </div>
-            <span id="vanity-invite-slug-hint" className="form-hint">
-              3–32 characters: lowercase letters, numbers, and single hyphens. Can be changed once
-              every 24 hours.
-            </span>
-          </div>
-
-          {status?.slug && typeof status.use_count === 'number' && (
-            <div className="vanity-invite-editor__stats">
-              Uses via custom link: <strong>{status.use_count}</strong>
-            </div>
-          )}
-
-          {displayedError && (
-            <div className="form-error-banner" role="alert">
-              <span>{displayedError}</span>
-            </div>
-          )}
-
-          {/* Always mounted: a live region announces a change only if it was there first. */}
-          <output
-            className={
-              successMessage
-                ? 'vanity-invite-editor__success'
-                : 'vanity-invite-editor__success vanity-invite-editor__success--empty'
-            }
-          >
-            {successMessage ?? ''}
-          </output>
-
-          <div className="vanity-invite-editor__actions">
-            <button
-              type="button"
-              className="server-settings-submit-btn"
-              disabled={!canSave}
-              onClick={() => void handleSave()}
-            >
-              {isBusy ? 'Saving...' : 'Save Custom Link'}
-            </button>
-            {canRemove && (
-              <button
-                type="button"
-                className="vanity-invite-editor__remove-btn"
-                disabled={isBusy}
-                onClick={() => void handleRemove()}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                <span>Remove Custom Link</span>
+            {status?.active && status.slug && (
+              <button type="button" className="vanity-invite-editor__copy-btn" onClick={handleCopy}>
+                {copied ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
+                <span>{copied ? 'Copied!' : 'Copy Link'}</span>
               </button>
             )}
           </div>
+
+          <GraceNote status={status} />
+
+          {cooldownActive && cooldownUntil && (
+            <output className="vanity-invite-editor__cooldown-banner">
+              You can change your custom invite link again after {formatDateLabel(cooldownUntil)}.
+            </output>
+          )}
+
+          {isLoading ? (
+            <div className="vanity-invite-editor__loading">
+              <LoadingSpinner size="small" inline />
+              <span>Loading custom invite link...</span>
+            </div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label htmlFor="vanity-invite-slug-input" className="form-label">
+                  Invite URL
+                </label>
+                <div className="vanity-invite-editor__input-wrap">
+                  <span className="vanity-invite-editor__prefix" aria-hidden="true">
+                    https://{INVITE_HOST}/
+                  </span>
+                  <input
+                    id="vanity-invite-slug-input"
+                    type="text"
+                    className="form-input vanity-invite-editor__input"
+                    value={draftSlug}
+                    onChange={(e) => {
+                      setDraftSlug(e.target.value.replaceAll(/[^a-zA-Z0-9-]/g, '').toLowerCase());
+                      if (error) setError(null);
+                      if (successMessage) setSuccessMessage(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (canSave) void handleSave();
+                      }
+                    }}
+                    placeholder="my-server"
+                    maxLength={VANITY_SLUG_MAX_LENGTH}
+                    disabled={editDisabled}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby="vanity-invite-slug-hint"
+                  />
+                </div>
+                <span id="vanity-invite-slug-hint" className="form-hint">
+                  3–32 characters: lowercase letters, numbers, and single hyphens. Can be changed
+                  once every 24 hours.
+                </span>
+              </div>
+
+              {status?.slug && typeof status.use_count === 'number' && (
+                <div className="vanity-invite-editor__stats">
+                  Uses via custom link: <strong>{status.use_count}</strong>
+                </div>
+              )}
+
+              <ErrorNote message={displayedError} />
+              <SuccessNote message={successMessage} />
+
+              <div className="vanity-invite-editor__actions">
+                <button
+                  type="button"
+                  className="server-settings-submit-btn"
+                  disabled={!canSave}
+                  onClick={() => void handleSave()}
+                >
+                  {isBusy ? 'Saving...' : 'Save Custom Link'}
+                </button>
+                {removeButton}
+              </div>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <LockedPerk
+            name="Custom Invite Link"
+            benefit="A memorable link that works alongside your standard invite codes."
+            flag="allowVanityInvite"
+            onSeePlans={onSeePlans}
+          />
+          <GraceNote status={status} />
+          <ErrorNote message={displayedError} />
+          <SuccessNote message={successMessage} />
+          {removeButton}
         </>
       )}
 
