@@ -91,9 +91,8 @@ const DMProfileModal: React.FC<DMProfileModalProps> = ({
   // Presence resolution: friendStore is authoritative (WebSocket-updated).
   // Falls back to 'offline' when peer isn't in friendStore (DM with a
   // non-friend / pre-hydration). DMParticipant.status is intentionally NOT
-  // used as a fallback — its type is `string | undefined` and an unknown
-  // server-side status would render an unknown CSS class. Per Copilot review
-  // on PR #1214.
+  // used as a fallback — its type is `string | undefined`, and this value is
+  // used as a CSS class.
   const presenceStatus: PresenceStatus = friend?.status ?? 'offline';
 
   const displayName = peer.displayName || peer.username;
