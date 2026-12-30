@@ -775,6 +775,7 @@ function App() {
             }}
             onSuccess={(server) => {
               useServerStore.getState().setActiveServer(server.id);
+              useAuthStore.getState().setCommunityEntryPending(false);
               setIsDeepLinkInviteOpen(false);
               setDeepLinkInviteCode(null);
               navigate('/app');
@@ -822,11 +823,12 @@ function App() {
               <Route element={<AuthenticatedLayout />}>
                 <Route path="/app" element={<MainView />} />
                 {/* Every sign-in lands on /app/dms, so this one guard covers each path out
-                    of a first-time registration. The entry page consumes the flag. */}
+                    of a first-time registration. The entry page consumes the flag. A held
+                    invite or friend link goes first: the later dialog would cover it. */}
                 <Route
                   path="/app/dms"
                   element={
-                    communityEntryPending ? (
+                    communityEntryPending && !deepLinkInviteCode && !deepLinkFriendCode ? (
                       <Navigate to="/app/welcome" replace />
                     ) : (
                       <DirectMessagesView />

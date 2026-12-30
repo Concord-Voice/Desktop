@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import CommunityEntryPage from '@/renderer/components/Servers/CommunityEntryPage';
@@ -7,11 +7,12 @@ import { ModalProvider } from '@/renderer/components/ui/ModalContext';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
+import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/renderer/services/system/apiClient')>()),
+  ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: vi.fn(),
 }));
 
@@ -91,6 +92,43 @@ describe('CommunityEntryPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create Server' }));
     expect(await screen.findByText('Server view', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(useServerStore.getState().activeServerId).toBe(SERVER_ID);
+  });
+
+  it('announces an empty server name', async () => {
+    renderEntry();
+    await userEvent.click(await screen.findByRole('button', { name: /Create a Server/ }));
+    const form = screen.getByLabelText(/Server Name/i).closest('form');
+    if (!form) throw new Error('no form');
+    fireEvent.submit(form);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('leaves the user in DMs when a join finishes after "Not now"', async () => {
+    let finish: (outcome: unknown) => void = () => undefined;
+    const joinServer = vi.fn(() => new Promise((resolve) => (finish = resolve)));
+    useInviteStore.setState({
+      getInviteInfo: vi.fn().mockResolvedValue({ valid: true, server_name: 'New Place' }),
+      joinServer: joinServer as never,
+    });
+    renderEntry();
+    await userEvent.click(await screen.findByRole('button', { name: /Join a Server/ }));
+    await userEvent.type(screen.getByLabelText(/Invite Code/), 'goodcod1');
+    const join = screen.getByRole('button', { name: 'Join Server' });
+    await waitFor(() => expect(join).toBeEnabled());
+    await userEvent.click(join);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(await screen.findByRole('button', { name: 'Not now' }));
+    await screen.findByText('DM view');
+
+    finish({ status: 'joined', response: { server, role: 'member' } });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(screen.getByText('DM view')).toBeInTheDocument();
+    expect(useServerStore.getState().activeServerId).toBeNull();
+  });
+
+  it('forgets the pending choice when the session ends', () => {
+    useAuthStore.getState().clearAccessToken();
+    expect(useAuthStore.getState().communityEntryPending).toBe(false);
   });
 
   it('announces a bad invite, then joins only after confirmation', async () => {

@@ -64,7 +64,11 @@ const IconUploadArea: React.FC<IconUploadAreaProps> = ({
       onChange={onFileChange}
       hidden
     />
-    {error && <span className="form-error">{error}</span>}
+    {error && (
+      <span className="form-error" role="alert">
+        {error}
+      </span>
+    )}
   </div>
 );
 

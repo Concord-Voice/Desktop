@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
 import ServerActionModal from './ServerActionModal';
 import CreateServerModal from './CreateServerModal';
@@ -15,15 +15,22 @@ const CommunityEntryPage: React.FC = () => {
   const navigate = useNavigate();
   const [isFirstUse] = useState(() => useAuthStore.getState().communityEntryPending);
   const [step, setStep] = useState<Step>('choose');
+  const mountedRef = useRef(true);
 
   // Consume on arrival, so leaving by any route never brings the user back here.
   useEffect(() => {
     useAuthStore.getState().setCommunityEntryPending(false);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   if (!isFirstUse) return <Navigate to="/app/dms" replace />;
 
   const openServer = (server: ServerWithRole) => {
+    // The forms report success from a timer, which can outlive this page and its session.
+    if (!mountedRef.current) return;
     setStep('done');
     useServerStore.getState().setActiveServer(server.id);
     navigate('/app', { replace: true });

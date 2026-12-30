@@ -1,6 +1,7 @@
 import { isHostedService } from '@/renderer/services/system/hostedService';
 import { bootConnection } from '@/renderer/services/system/bootConnection';
 import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
+import type * as RuntimeServerBaseModule from '@/renderer/services/system/runtimeServerBase';
 import { API_BASE } from '@/renderer/config';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
@@ -8,7 +9,7 @@ vi.mock('@/renderer/services/system/bootConnection', () => ({
   bootConnection: vi.fn(() => ({ mode: 'legacy' })),
 }));
 vi.mock('@/renderer/services/system/runtimeServerBase', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/renderer/services/system/runtimeServerBase')>()),
+  ...(await importOriginal<typeof RuntimeServerBaseModule>()),
   getApiBase: vi.fn(),
 }));
 

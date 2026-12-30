@@ -38,7 +38,11 @@ export const ServerNameField: React.FC<ServerNameFieldProps> = ({
       autoFocus={autoFocus}
       maxLength={NAME_MAX}
     />
-    {error && <span className="form-error">{error}</span>}
+    {error && (
+      <span className="form-error" role="alert">
+        {error}
+      </span>
+    )}
     <span className="form-hint">
       {name.trim().length}/{NAME_MAX} characters
     </span>
