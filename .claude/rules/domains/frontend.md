@@ -1898,7 +1898,12 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. A `supportSimulcast` flip reproduces screen (via
+unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the stored
+`scalabilityMode` says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
+("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
+no JavaScript error appears, and viewers get a black picture with working sound. Measured in
+Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
+encodes every frame, for profiles 0 and 2. VP9 camera and AV1 screen keep their spatial layers. A `supportSimulcast` flip reproduces screen (via
 `fastReproduceScreen`, `stopTracks:false`) only while the gate is enabled. See
 the media-plane rules § "Screen layer-selection gate".
 
@@ -1965,8 +1970,8 @@ the media-plane rules § "Screen layer-selection gate".
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
   coalesce into one queued reproduce instead of overlapping fire-and-forget `fastReproduceScreen()`
   calls.
-  `scalabilityMode` stays `'auto'` (no depth
-  picker — two switches only). Helper copy (`Settings/castingCopy.ts`) is a pure function of
+  The stored `scalabilityMode` stays `'auto'` (no depth picker — two switches only); a VP9 screen
+  overrides it with `L1T3`. Helper copy (`Settings/castingCopy.ts`) is a pure function of
   `(preferredVideoCodec, supportSvc, supportSimulcast)` that makes the SVC↔simulcast codec
   exclusivity explicit (AV1/VP9 = SVC-only, H264/VP8 = simulcast-only); a codec-inert toggle stays
   **ON + interactive** with "applies if you switch" copy — never disabled.
