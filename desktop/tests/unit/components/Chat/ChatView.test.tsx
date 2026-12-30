@@ -498,7 +498,7 @@ describe('ChatView', () => {
 
     onUnseenOnLeave(5);
 
-    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5);
+    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5, 'server-1');
     // A concrete per-channel count is mute-resolved, so it marks the server
     // PRECISE, so a channel-wins unmute under a muted server still lights the dot.
     expect(markServerUnreadSpy).toHaveBeenCalledWith('server-1', true);
@@ -522,7 +522,7 @@ describe('ChatView', () => {
     onUnseenOnLeave(5);
 
     // The per-channel badge is still recorded (revealed on un-mute)...
-    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5);
+    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5, 'server-1');
     // ...but the server dot stays dark.
     expect(markServerUnreadSpy).not.toHaveBeenCalled();
 
