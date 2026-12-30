@@ -108,7 +108,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const closeOverlay = useSettingsOverlayStore((s) => s.close);
   const navigate = useNavigate();
   // The section the overlay was opened at (the verification-setup return,
-  // #3456 §3.6a); omitted, General.
+  // #3456 §3.6a); omitted, Overview.
   const openedSection = useSettingsOverlayStore((s) => s.payload?.section) ?? 'general';
   const servers = useServerStore((s) => s.servers);
   const server = servers.find((s) => s.id === serverId);
@@ -176,18 +176,18 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   const { confirmDiscard, prompt: discardPrompt } = useDiscardPrompt(pageIsDirty);
 
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
-  const canManageServer = server ? hasServerPerm(server.id, Permissions.MANAGE_SERVER) : false;
-  const canManageInvites = server ? hasServerPerm(server.id, Permissions.INVITE) : false;
+  const mayDo = (permission: bigint) =>
+    server !== undefined && hasServerPerm(server.id, permission);
+  const canManageServer = mayDo(Permissions.MANAGE_SERVER);
+  const canManageInvites = mayDo(Permissions.INVITE);
   const vanityInvitesUnsupported = useVanityInvitesUnsupported();
   const airspaceUnsupported = useAirspaceUnsupported();
   const canManageDirectory = canManageServer && !airspaceUnsupported;
   const canOpenInvites = canManageServer && canManageInvites;
-  const canManageRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES) : false;
-  const canAssignRoles = server ? hasServerPerm(server.id, Permissions.MANAGE_ROLES_ASSIGN) : false;
-  const canKick = server ? hasServerPerm(server.id, Permissions.KICK) : false;
-  const hasViewActivityGrant = server
-    ? hasServerPerm(server.id, Permissions.VIEW_MEMBER_ACTIVITY)
-    : false;
+  const canManageRoles = mayDo(Permissions.MANAGE_ROLES);
+  const canAssignRoles = mayDo(Permissions.MANAGE_ROLES_ASSIGN);
+  const canKick = mayDo(Permissions.KICK);
+  const hasViewActivityGrant = mayDo(Permissions.VIEW_MEMBER_ACTIVITY);
   const memberManagementSupported = useClientConfigStore(
     (s) => s.serverCapabilities?.features.memberManagement === 1
   );
@@ -234,6 +234,15 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
 
   const boostLabel = server?.server_tier === 'selfhost' ? 'Server Perks' : 'Server Boost';
   const canOpenBoost = canManageServer || canAccessBoost;
+  const sectionAllowed = {
+    general: canManageServer,
+    boost: canOpenBoost,
+    airspace: canManageDirectory,
+    members: canAccessMembers,
+    roles: canManageRoles,
+    invites: canOpenInvites,
+    safety: canManageServer,
+  }[activeSection];
 
   // Member store
   const roster = useMemberStore((s) => s.members);
@@ -461,15 +470,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // A permission update can arrive while Settings is open. Never retain a pane
   // after its grant has gone away, and never fall back to editable Overview for a moderator.
   useEffect(() => {
-    const allowed =
-      (activeSection === 'general' && canManageServer) ||
-      (activeSection === 'airspace' && canManageDirectory) ||
-      (activeSection === 'roles' && canManageRoles) ||
-      (activeSection === 'members' && canAccessMembers) ||
-      (activeSection === 'boost' && canOpenBoost) ||
-      (activeSection === 'invites' && canOpenInvites) ||
-      (activeSection === 'safety' && canManageServer);
-    if (allowed) return;
+    if (sectionAllowed) return;
     if (canAccessMembers) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- permission loss must leave the forbidden pane immediately
       setActiveSection('members');
@@ -482,16 +483,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
     } else {
       closeOverlay();
     }
-  }, [
-    activeSection,
-    canAccessMembers,
-    canManageDirectory,
-    canManageRoles,
-    canManageServer,
-    canOpenBoost,
-    canOpenInvites,
-    closeOverlay,
-  ]);
+  }, [canAccessMembers, canManageRoles, canManageServer, closeOverlay, sectionAllowed]);
 
   // Redirect if server not found
   if (!server) {
@@ -694,6 +686,9 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   // ─── Section renderers ───
 
   const entitlements = serverEntitlementsFor(server.server_tier);
+  const animatedHint = entitlements.allowAnimatedIcon
+    ? ''
+    : ` Animated images need ${perkTierLabel('allowAnimatedIcon')}.`;
 
   const seePlans = canManageBilling
     ? () => {
@@ -717,7 +712,7 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
           onRemove={icon.handleRemove}
           onFileChange={icon.handleChange}
           fileInputRef={icon.fileInputRef}
-          hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerIconBytes)}.${entitlements.allowAnimatedIcon ? '' : ` Animated images need ${perkTierLabel('allowAnimatedIcon')}.`}`}
+          hint={`PNG, JPEG, GIF, WebP — max ${formatFileSize(maxServerIconBytes)}.${animatedHint}`}
         />
 
         {/* Banner Upload */}
@@ -975,24 +970,24 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
   );
 
   const renderSection = () => {
+    if (!sectionAllowed) return null;
     switch (activeSection) {
       case 'general':
-        return canManageServer ? renderOverviewSection() : null;
+        return renderOverviewSection();
       case 'airspace':
-        return canManageDirectory ? (
+        return (
           <ServerDirectorySection
             key={server.id}
             server={server}
             onDirtyChange={setDirectoryDirty}
             onSetUpVerification={setUpVerification}
           />
-        ) : null;
+        );
       case 'roles':
-        return canManageRoles ? renderUserManagement('roles') : null;
       case 'members':
-        return canAccessMembers ? renderUserManagement('members') : null;
+        return renderUserManagement(activeSection);
       case 'boost':
-        return canOpenBoost ? (
+        return (
           <ServerBoostSection
             key={server.id}
             server={server}
@@ -1001,13 +996,11 @@ const ServerSettingsPage: React.FC<ServerSettingsPageProps> = ({ serverId }) => 
             showBilling={canAccessBoost}
             perks={canManageServer ? renderPerks() : null}
           />
-        ) : null;
+        );
       case 'invites':
-        return canOpenInvites ? renderInvitesSection() : null;
+        return renderInvitesSection();
       case 'safety':
-        return canManageServer ? renderSafetySection() : null;
-      default:
-        return null;
+        return renderSafetySection();
     }
   };
 

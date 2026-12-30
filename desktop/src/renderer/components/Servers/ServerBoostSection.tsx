@@ -248,6 +248,49 @@ const ServerBoostPlanCard: React.FC<{
   );
 };
 
+const CurrentTierCard: React.FC<{ tier: NonNullable<Server['server_tier']> }> = ({ tier }) => {
+  const ent = serverEntitlementsFor(tier);
+  return (
+    <div className="settings-section" id="section-server-boost">
+      <h2 className="settings-section-title">
+        {tier === 'selfhost' ? 'Server Perks' : 'Server Boost'}
+      </h2>
+
+      <div className="server-boost-status-card" data-testid="server-boost-status-card">
+        <div className="server-boost-status-header">
+          <div className="server-boost-status-info">
+            <span className="server-boost-status-title">
+              <Zap size={16} className="server-boost-status-icon" aria-hidden="true" />
+              Current Tier: {serverTierLabel(tier)}
+            </span>
+            <span className="settings-row-hint">
+              Upload limit: {formatUploadCap(ent.maxUploadBytes)}
+              {ent.videoFloor
+                ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor`
+                : ''}
+            </span>
+          </div>
+        </div>
+        <div className="server-boost-entitlement-pills">
+          <span className="server-boost-pill">
+            {formatSlots(ent.maxCustomEmoji, 'emoji slots')}
+          </span>
+          <span className="server-boost-pill">{formatSlots(ent.maxStickers, 'stickers')}</span>
+          <span className="server-boost-pill">
+            {formatSlots(ent.maxSoundboards, 'soundboard sounds')}
+          </span>
+          {ent.allowAnimatedIcon && (
+            <span className="server-boost-pill">Animated icon &amp; banner</span>
+          )}
+          {ent.allowServerTag && (
+            <span className="server-boost-pill">Server Tag &amp; Custom Invite Link</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   server,
   isOwner,
@@ -579,7 +622,6 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     server.allow_role_subscription_management ??
     status?.allow_role_subscription_management ??
     false;
-  const ent = serverEntitlementsFor(currentTier);
   const sub = status?.subscription ?? null;
   const otherInterval: BillingInterval = interval === 'month' ? 'year' : 'month';
   const filteredPlans: ServerPlanEntry[] =
@@ -588,43 +630,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
 
   return (
     <>
-      <div className="settings-section" id="section-server-boost">
-        <h2 className="settings-section-title">
-          {currentTier === 'selfhost' ? 'Server Perks' : 'Server Boost'}
-        </h2>
-
-        <div className="server-boost-status-card" data-testid="server-boost-status-card">
-          <div className="server-boost-status-header">
-            <div className="server-boost-status-info">
-              <span className="server-boost-status-title">
-                <Zap size={16} className="server-boost-status-icon" aria-hidden="true" />
-                Current Tier: {serverTierLabel(currentTier)}
-              </span>
-              <span className="settings-row-hint">
-                Upload limit: {formatUploadCap(ent.maxUploadBytes)}
-                {ent.videoFloor
-                  ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor`
-                  : ''}
-              </span>
-            </div>
-          </div>
-          <div className="server-boost-entitlement-pills">
-            <span className="server-boost-pill">
-              {formatSlots(ent.maxCustomEmoji, 'emoji slots')}
-            </span>
-            <span className="server-boost-pill">{formatSlots(ent.maxStickers, 'stickers')}</span>
-            <span className="server-boost-pill">
-              {formatSlots(ent.maxSoundboards, 'soundboard sounds')}
-            </span>
-            {ent.allowAnimatedIcon && (
-              <span className="server-boost-pill">Animated icon &amp; banner</span>
-            )}
-            {ent.allowServerTag && (
-              <span className="server-boost-pill">Server Tag &amp; Custom Invite Link</span>
-            )}
-          </div>
-        </div>
-      </div>
+      <CurrentTierCard tier={currentTier} />
 
       {perks}
 

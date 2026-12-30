@@ -62,6 +62,42 @@ function describeVanityFailure(status: number, body: unknown): string {
   return `Request failed (${status})`;
 }
 
+const ErrorNote: React.FC<{ message: string | null }> = ({ message }) =>
+  message ? (
+    <div className="form-error-banner" role="alert">
+      <span>{message}</span>
+    </div>
+  ) : null;
+
+/** Always mounted: a live region announces a change only if it was there first. */
+const SuccessNote: React.FC<{ message: string | null }> = ({ message }) => (
+  <output
+    className={
+      message
+        ? 'vanity-invite-editor__success'
+        : 'vanity-invite-editor__success vanity-invite-editor__success--empty'
+    }
+  >
+    {message ?? ''}
+  </output>
+);
+
+const GraceNote: React.FC<{ status: VanityInviteStatus | null }> = ({ status }) => {
+  if (status?.paused_reason !== 'tier_downgraded' || !status.slug) return null;
+  return (
+    <output className="vanity-invite-editor__grace-banner">
+      <Link2 size={14} aria-hidden="true" />
+      <span>
+        Your custom link <strong>{status.slug}</strong> is paused because the server is below Mach
+        2.
+        {status.grace_expires_at
+          ? ` It stays reserved until ${formatDateLabel(status.grace_expires_at)} if you upgrade again.`
+          : ''}
+      </span>
+    </output>
+  );
+};
+
 const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
   serverId,
   allowVanityInvite,
@@ -131,11 +167,8 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
 
   const normalizedDraft = draftSlug.trim().toLowerCase();
   const currentSlug = status?.slug ?? '';
-  const cooldownActive =
-    cooldownUntil !== null && !Number.isNaN(Date.parse(cooldownUntil))
-      ? Date.parse(cooldownUntil) > nowMs
-      : false;
-  const pausedByDowngrade = status?.paused_reason === 'tier_downgraded';
+  // A null or unreadable time parses to NaN, which is never later than now.
+  const cooldownActive = Date.parse(cooldownUntil ?? '') > nowMs;
   const editDisabled = isBusy || !canManageServer || !allowVanityInvite || cooldownActive;
   const hasDraftSyntaxError =
     !editDisabled &&
@@ -283,25 +316,6 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       ? 'Custom invite links must be 3–32 characters using lowercase letters, numbers, and single hyphens (no leading, trailing, or consecutive hyphens).'
       : null);
 
-  const errorNote = displayedError && (
-    <div className="form-error-banner" role="alert">
-      <span>{displayedError}</span>
-    </div>
-  );
-
-  // Always mounted: a live region announces a change only if it was there first.
-  const successNote = (
-    <output
-      className={
-        successMessage
-          ? 'vanity-invite-editor__success'
-          : 'vanity-invite-editor__success vanity-invite-editor__success--empty'
-      }
-    >
-      {successMessage ?? ''}
-    </output>
-  );
-
   const removeButton = canRemove && (
     <button
       type="button"
@@ -312,19 +326,6 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
       <Trash2 size={14} aria-hidden="true" />
       <span>Remove Custom Link</span>
     </button>
-  );
-
-  const graceNote = pausedByDowngrade && status?.slug && (
-    <output className="vanity-invite-editor__grace-banner">
-      <Link2 size={14} aria-hidden="true" />
-      <span>
-        Your custom link <strong>{status.slug}</strong> is paused because the server is below Mach
-        2.
-        {status.grace_expires_at
-          ? ` It stays reserved until ${formatDateLabel(status.grace_expires_at)} if you upgrade again.`
-          : ''}
-      </span>
-    </output>
   );
 
   return (
@@ -355,7 +356,7 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
             )}
           </div>
 
-          {graceNote}
+          <GraceNote status={status} />
 
           {cooldownActive && cooldownUntil && (
             <output className="vanity-invite-editor__cooldown-banner">
@@ -414,8 +415,8 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
                 </div>
               )}
 
-              {errorNote}
-              {successNote}
+              <ErrorNote message={displayedError} />
+              <SuccessNote message={successMessage} />
 
               <div className="vanity-invite-editor__actions">
                 <button
@@ -439,9 +440,9 @@ const VanityInviteEditor: React.FC<VanityInviteEditorProps> = ({
             flag="allowVanityInvite"
             onSeePlans={onSeePlans}
           />
-          {graceNote}
-          {errorNote}
-          {successNote}
+          <GraceNote status={status} />
+          <ErrorNote message={displayedError} />
+          <SuccessNote message={successMessage} />
           {removeButton}
         </>
       )}

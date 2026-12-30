@@ -22,16 +22,17 @@ const UserManagementTabs: React.FC<UserManagementTabsProps> = ({
   onSelect,
   children,
 }) => {
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    const index = buttons.findIndex((b) => b === document.activeElement);
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const strip = e.currentTarget.parentElement;
+    const buttons = Array.from(strip?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
+    const index = buttons.indexOf(e.currentTarget);
     const targets: Record<string, number> = {
       ArrowRight: (index + 1) % buttons.length,
       ArrowLeft: (index - 1 + buttons.length) % buttons.length,
       Home: 0,
       End: buttons.length - 1,
     };
-    if (index < 0 || !Object.hasOwn(targets, e.key)) return;
+    if (!Object.hasOwn(targets, e.key)) return;
     e.preventDefault();
     buttons[targets[e.key]].focus();
   };
@@ -41,12 +42,7 @@ const UserManagementTabs: React.FC<UserManagementTabsProps> = ({
       <h2 className="settings-section-title">User Management</h2>
       {tabs.length > 1 ? (
         <>
-          <div
-            className="server-settings-tabs"
-            role="tablist"
-            aria-label="User Management"
-            onKeyDown={handleKeyDown}
-          >
+          <div className="server-settings-tabs" role="tablist" aria-label="User Management">
             {tabs.map((tab) => (
               <button
                 key={tab}
@@ -58,6 +54,7 @@ const UserManagementTabs: React.FC<UserManagementTabsProps> = ({
                 aria-controls="user-management-panel"
                 tabIndex={tab === active ? 0 : -1}
                 onClick={() => onSelect(tab)}
+                onKeyDown={handleKeyDown}
               >
                 {TAB_LABELS[tab]}
               </button>
