@@ -49,6 +49,7 @@ Your password no longer leaves your device when you sign in. Update every device
 
 ### Fixed
 
+- **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device. A folder you made there before your account's folders loaded is not kept.
 - **Account:** Confirming a new primary email keeps you signed in on servers that return new session tokens. On older servers, the app now goes to the sign-in screen and tells you that the email was changed.
 - **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
 - **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
