@@ -124,6 +124,17 @@ describe('DockShell', () => {
     );
   });
 
+  it('captures the pointer on the resize handle so a snap cannot end the hover mid-drag', () => {
+    renderDock({ side: 'left', label: 'Threads' });
+    const separator = screen.getByRole('separator', { name: 'Resize Threads sidebar' });
+    const setPointerCapture = vi.fn();
+    Object.assign(separator, { setPointerCapture });
+
+    fireEvent.pointerDown(separator, { pointerId: 7 });
+
+    expect(setPointerCapture).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes a focusable adjustable separator and commits keyboard resize steps', () => {
     useLayoutStore.setState({ sidebarProfiles: profiles(SIDEBAR_RAIL_MAX_WIDTH) });
     renderDock({ side: 'left', label: 'Threads' });
