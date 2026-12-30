@@ -53,12 +53,15 @@ describe('VoiceRestartConfirmDialog', () => {
     expect(mockInstallUpdate).not.toHaveBeenCalled();
   });
 
-  it('saves recovery intent and installs when Restart & Update is clicked', async () => {
+  it.each([
+    ['the keyboard', 0],
+    ['a single click', 1],
+  ])('saves recovery intent and installs on Restart & Update with %s', async (_how, detail) => {
     useUpdateStatusStore.getState().setDownloaded('0.9.0');
     useUpdateStatusStore.getState().setVoiceRestartConfirmOpen(true);
     render(<VoiceRestartConfirmDialog />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Restart & Update' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restart & Update' }), { detail });
     await waitFor(() => {
       expect(mockSavePendingUpdateRejoin).toHaveBeenCalledTimes(1);
       expect(mockInstallUpdate).toHaveBeenCalledTimes(1);
