@@ -372,6 +372,7 @@ does not reshuffle under the pointer.
 - Props typed with interfaces, not inline types
 - Co-locate CSS files with components (`Component.tsx` + `Component.css`)
 - Custom hooks: `use` prefix, in `src/renderer/hooks/<concern>/`
+- Settings panels: wrap related settings in one `.settings-group` (no line inside it). Leave unrelated settings as separate rows or groups, so `SettingsPage.css` draws a divider between them
 
 ### A global overlay must be reachable over the Settings dialog
 
