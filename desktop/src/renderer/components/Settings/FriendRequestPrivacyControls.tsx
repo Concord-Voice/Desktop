@@ -1,4 +1,5 @@
 import ToggleSwitch from './ToggleSwitch';
+import { usePendingPrivacyCopy } from './usePendingPrivacyCopy';
 import { usePrivacyStore, type FriendRequestPrivacyMode } from '../../stores/ui/privacyStore';
 
 /**
@@ -50,6 +51,7 @@ const FriendRequestPrivacyControls = ({
 }: FriendRequestPrivacyControlsProps) => {
   const autoAcceptFriendCodes = usePrivacyStore((s) => s.settings.autoAcceptFriendCodes);
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
+  const pending = usePendingPrivacyCopy();
   // Defence in depth: the store narrows the wire value, so -1 should be
   // unreachable. If it ever is reached, clamping keeps the thumb, the tick and
   // aria-valuetext describing the SAME mode rather than disagreeing.
@@ -118,7 +120,7 @@ const FriendRequestPrivacyControls = ({
             value={index}
             disabled={!isLoaded}
             aria-labelledby={FR_LABEL_ID}
-            aria-valuetext={isLoaded ? FR_TITLES[displayMode] : 'Loading'}
+            aria-valuetext={isLoaded ? FR_TITLES[displayMode] : pending.title}
             onChange={(e) => setMode(FR_MODES[Number(e.target.value)])}
           />
         </div>
@@ -127,10 +129,8 @@ const FriendRequestPrivacyControls = ({
           {/* No value until the server has confirmed one. Rendering the store
             default here would state, with the authority of the UI, a more
             permissive setting than the user may actually hold. */}
-          <span>{isLoaded ? FR_TITLES[displayMode] : 'Loading your setting…'}</span>
-          <span>
-            {isLoaded ? FR_DESCRIPTIONS[displayMode] : 'Your current setting has not loaded yet.'}
-          </span>
+          <span>{isLoaded ? FR_TITLES[displayMode] : pending.title}</span>
+          <span>{isLoaded ? FR_DESCRIPTIONS[displayMode] : pending.hint}</span>
           {isLoaded && displayMode === 'nobody' && (
             <span className="settings-row-hint">
               Requests already in your inbox aren&apos;t affected — you can still accept them. This

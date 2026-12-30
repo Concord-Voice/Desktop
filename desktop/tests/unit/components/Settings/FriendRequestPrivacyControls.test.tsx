@@ -103,7 +103,7 @@ describe('FriendRequestPrivacyControls', () => {
     expect(screen.queryByText(/no one can send you a friend request/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/anyone can send you/i)).not.toBeInTheDocument();
     expect(screen.getByText(/has not loaded yet/i)).toBeInTheDocument();
-    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext', 'Loading');
+    expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext', 'Loading your setting…');
   });
 
   it('suppresses the nobody corollary copy until loaded', () => {

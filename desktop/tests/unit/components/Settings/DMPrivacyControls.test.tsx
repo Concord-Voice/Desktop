@@ -98,9 +98,18 @@ describe('DMPrivacyControls — before the privacy settings load', () => {
     }
     const slider = screen.getByRole('slider', { name: 'Who Can DM You' });
     expect(slider).toBeDisabled();
-    expect(slider).toHaveAttribute('aria-valuetext', 'Loading');
+    expect(slider).toHaveAttribute('aria-valuetext', 'Loading your setting…');
     expect(screen.getByText(/has not loaded yet/i)).toBeInTheDocument();
     expect(screen.queryByText(/social butterfly/i)).not.toBeInTheDocument();
+  });
+
+  it('says the setting is unavailable, not loading, after a failed load', () => {
+    usePrivacyStore.setState({ error: 'Failed to load privacy settings' });
+    render(<DMPrivacyControls localDmLevel={2} setDmPrivacyLevel={vi.fn()} isLoaded={false} />);
+
+    expect(screen.getByText('Setting unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/use retry under content safety/i)).toBeInTheDocument();
+    expect(screen.queryByText('Loading your setting…')).not.toBeInTheDocument();
   });
 
   it('calls no updatePrivacy when the switch is clicked', () => {

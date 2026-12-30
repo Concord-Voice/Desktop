@@ -1,4 +1,5 @@
 import ToggleSwitch from './ToggleSwitch';
+import { usePendingPrivacyCopy } from './usePendingPrivacyCopy';
 import { usePrivacyStore, DMPrivacyLevel } from '../../stores/ui/privacyStore';
 
 const DM_LABEL_ID = 'dm-privacy-label';
@@ -49,6 +50,7 @@ const DMPrivacyControls = ({
 }: DMPrivacyControlsProps) => {
   const privacySettings = usePrivacyStore((s) => s.settings);
   const updatePrivacy = usePrivacyStore((s) => s.updatePrivacy);
+  const pending = usePendingPrivacyCopy();
 
   // As in FriendRequestPrivacyControls: mark nothing as selected until the server answers.
   const activeLevel = isLoaded ? localDmLevel : -1;
@@ -96,17 +98,13 @@ const DMPrivacyControls = ({
             value={localDmLevel}
             disabled={!isLoaded}
             aria-labelledby={DM_LABEL_ID}
-            aria-valuetext={isLoaded ? DM_LEVEL_TITLES[localDmLevel] : 'Loading'}
+            aria-valuetext={isLoaded ? DM_LEVEL_TITLES[localDmLevel] : pending.title}
             onChange={(e) => setDmPrivacyLevel(Number(e.target.value) as DMPrivacyLevel)}
           />
         </div>
         <div className="settings-tier-description">
-          <span>{isLoaded ? DM_LEVEL_TITLES[localDmLevel] : 'Loading your setting…'}</span>
-          <span>
-            {isLoaded
-              ? DM_LEVEL_DESCRIPTIONS[localDmLevel]
-              : 'Your current setting has not loaded yet.'}
-          </span>
+          <span>{isLoaded ? DM_LEVEL_TITLES[localDmLevel] : pending.title}</span>
+          <span>{isLoaded ? DM_LEVEL_DESCRIPTIONS[localDmLevel] : pending.hint}</span>
         </div>
         {saveError && (
           <span className="settings-row-hint" role="alert">
