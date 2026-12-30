@@ -493,22 +493,8 @@
   color: var(--text-primary);
 }
 
-.subscription-plan-change select {
-  min-height: 36px;
-  padding: 6px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-}
-
 .subscription-plan-change .subscription-plan-blurb {
   flex-basis: 100%;
-}
-
-.subscription-plan-change select:focus-visible {
-  outline: 2px solid var(--state-focused);
-  outline-offset: 2px;
 }
 
 .subscription-pending-change,
@@ -874,21 +860,6 @@
   color: var(--text-secondary);
   font-size: calc(13px * var(--font-scale, 1));
   font-weight: 600;
-}
-
-.subscription-picker-tier select {
-  padding: 6px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: calc(14px * var(--font-scale, 1));
-}
-
-.subscription-picker-tier select:focus-visible {
-  outline: 2px solid var(--state-focused);
-  outline-offset: 2px;
 }
 
 .subscription-picker-value,

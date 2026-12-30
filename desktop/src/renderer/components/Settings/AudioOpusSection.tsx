@@ -114,55 +114,60 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           onActivateSection="music-mode"
         >
           <ToggleSwitch
+            label="Music Mode"
             checked={musicMode}
             onChange={(v) => setDraftAudioSetting('musicMode', v)}
           />
         </PremiumGate>
       </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Adaptive Frame Size (AFS)</span>
-          <span className="settings-row-hint">
-            {adaptivePtime
-              ? 'Enabled. Concord Voice dynamically adjusts packet duration during congestion, trading latency for reliability. Manual Frame Size is overridden.'
-              : 'Disabled. Packet duration is fixed at the configured Frame Size value below.'}
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={adaptivePtime}
-          onChange={(v) => setDraftAudioSetting('adaptivePtime', v)}
-        />
-      </div>
-
-      <div className={`settings-row ${adaptivePtime ? 'settings-row-disabled' : ''}`}>
-        <div className="settings-row-info">
-          <span className="settings-row-label">Frame Size (ptime)</span>
-          <span className="settings-row-hint">
-            {frameSizeHint(adaptivePtime, frameSize, tierConfig.preferredFrameSize)}
-          </span>
-          {ptimeLockHinted && (
-            <span className="settings-row-premium-note">
-              <PremiumChip
-                label="lower latency"
-                onActivate={ptimeGate.onActivate}
-                id={ptimeGate.describedById}
-              />
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Adaptive Frame Size (AFS)</span>
+            <span className="settings-row-hint">
+              {adaptivePtime
+                ? 'Enabled. Concord Voice dynamically adjusts packet duration during congestion, trading latency for reliability. Manual Frame Size is overridden.'
+                : 'Disabled. Packet duration is fixed at the configured Frame Size value below.'}
             </span>
-          )}
+          </div>
+          <ToggleSwitch
+            label="Adaptive Frame Size (AFS)"
+            checked={adaptivePtime}
+            onChange={(v) => setDraftAudioSetting('adaptivePtime', v)}
+          />
         </div>
-        <CustomSelect
-          className="settings-select"
-          // L2: premium ptime options carry a trailing 🔒 + "Premium" marker in
-          // their label. The select stays usable; selecting one snaps back.
-          options={frameSizeOptions.map((o) => ({
-            value: o.value,
-            label: o.premium ? `${o.label} · Supersonic` : o.label,
-          }))}
-          value={String(adaptivePtime ? 0 : frameSize)}
-          onChange={handleFrameSizeChange}
-          disabled={adaptivePtime}
-        />
+
+        <div className={`settings-row ${adaptivePtime ? 'settings-row-disabled' : ''}`}>
+          <div className="settings-row-info">
+            <span className="settings-row-label">Frame Size (ptime)</span>
+            <span className="settings-row-hint">
+              {frameSizeHint(adaptivePtime, frameSize, tierConfig.preferredFrameSize)}
+            </span>
+            {ptimeLockHinted && (
+              <span className="settings-row-premium-note">
+                <PremiumChip
+                  label="lower latency"
+                  onActivate={ptimeGate.onActivate}
+                  id={ptimeGate.describedById}
+                />
+              </span>
+            )}
+          </div>
+          <CustomSelect
+            ariaLabel="Frame Size (ptime)"
+            className="settings-select"
+            // L2: premium ptime options carry a trailing 🔒 + "Premium" marker in
+            // their label. The select stays usable; selecting one snaps back.
+            options={frameSizeOptions.map((o) => ({
+              value: o.value,
+              label: o.premium ? `${o.label} · Supersonic` : o.label,
+            }))}
+            value={String(adaptivePtime ? 0 : frameSize)}
+            onChange={handleFrameSizeChange}
+            disabled={adaptivePtime}
+          />
+        </div>
       </div>
 
       <div className="settings-row">
@@ -175,6 +180,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <ToggleSwitch
+          label="Silence Detection (DTX)"
           checked={silenceDetection}
           onChange={(v) => setDraftAudioSetting('silenceDetection', v)}
         />
@@ -190,6 +196,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Mic Channel Mode"
           className="settings-select"
           options={[
             { value: 'stereo', label: 'Stereo' },
@@ -203,34 +210,41 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
       {/* ── Error Correction & Reliability ── */}
       <h3 className="settings-subsection-title">Error Correction &amp; Reliability</h3>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">In-Line Forward Error Correction (FEC)</span>
-          <span className="settings-row-hint">
-            {inlineFec
-              ? 'Enabled. Every packet includes a low-quality copy of the previous frame as a safety net. The receiver uses it to fill gaps when a packet goes missing. VBR keeps the overhead minimal on easy frames.'
-              : 'Disabled. Packets carry only primary audio with no redundancy. Maximizes quality per-packet, but the receiver has nothing to fall back on during packet loss.'}
-          </span>
-        </div>
-        <ToggleSwitch checked={inlineFec} onChange={(v) => setDraftAudioSetting('inlineFec', v)} />
-      </div>
-
-      {inlineFec && (
+      <div className="settings-group">
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">Grant FEC Headroom</span>
+            <span className="settings-row-label">In-Line Forward Error Correction (FEC)</span>
             <span className="settings-row-hint">
-              {fecHeadroom
-                ? 'Enabled. When packet loss is detected, the bitrate ceiling is raised so the always-present FEC payload does not eat into primary audio quality.'
-                : "Disabled. The bitrate ceiling stays fixed at the tier's base rate. Since FEC is always encoded, it competes with primary audio for the same budget on complex frames."}
+              {inlineFec
+                ? 'Enabled. Every packet includes a low-quality copy of the previous frame as a safety net. The receiver uses it to fill gaps when a packet goes missing. VBR keeps the overhead minimal on easy frames.'
+                : 'Disabled. Packets carry only primary audio with no redundancy. Maximizes quality per-packet, but the receiver has nothing to fall back on during packet loss.'}
             </span>
           </div>
           <ToggleSwitch
-            checked={fecHeadroom}
-            onChange={(v) => setDraftAudioSetting('fecHeadroom', v)}
+            label="In-Line Forward Error Correction (FEC)"
+            checked={inlineFec}
+            onChange={(v) => setDraftAudioSetting('inlineFec', v)}
           />
         </div>
-      )}
+
+        {inlineFec && (
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Grant FEC Headroom</span>
+              <span className="settings-row-hint">
+                {fecHeadroom
+                  ? 'Enabled. When packet loss is detected, the bitrate ceiling is raised so the always-present FEC payload does not eat into primary audio quality.'
+                  : "Disabled. The bitrate ceiling stays fixed at the tier's base rate. Since FEC is always encoded, it competes with primary audio for the same budget on complex frames."}
+              </span>
+            </div>
+            <ToggleSwitch
+              label="Grant FEC Headroom"
+              checked={fecHeadroom}
+              onChange={(v) => setDraftAudioSetting('fecHeadroom', v)}
+            />
+          </div>
+        )}
+      </div>
 
       <div className="settings-row">
         <div className="settings-row-info">
@@ -241,7 +255,11 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
               : 'Disabled. Lost packets are not retransmitted. Relies on FEC or interpolation to handle gaps.'}
           </span>
         </div>
-        <ToggleSwitch checked={opusNack} onChange={(v) => setDraftAudioSetting('opusNack', v)} />
+        <ToggleSwitch
+          label="NACK (Retransmission)"
+          checked={opusNack}
+          onChange={(v) => setDraftAudioSetting('opusNack', v)}
+        />
       </div>
 
       {/* ── Transport ── */}
@@ -258,6 +276,7 @@ const AudioOpusSection: React.FC<AudioOpusSectionProps> = ({ qualityTier }) => {
           </span>
         </div>
         <CustomSelect
+          ariaLabel="Quality of Service for Audio"
           className="settings-select"
           options={[
             { value: 'off', label: 'Off (No Tagging)' },

@@ -7,6 +7,7 @@ import {
   usePendingRegistrationStore,
 } from '../../stores/auth/pendingRegistrationStore';
 import { revokeAbortedSession } from '../../services/system/apiClient';
+import { isHostedService } from '../../services/system/hostedService';
 import { apiPath, buildApiUrl } from '../../services/system/apiPath';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import {
@@ -156,6 +157,7 @@ async function admitVerifiedSession(params: {
   useAuthStore.getState().setEmailVerified(true);
   useAuthStore.getState().setMfaSetupRequired?.(data.user?.mfa_setup_required === true);
   useAuthStore.getState().setSignupMfaPromptPending?.(true);
+  useAuthStore.getState().setCommunityEntryPending(isHostedService());
   clearPending();
   onSuccess();
 }

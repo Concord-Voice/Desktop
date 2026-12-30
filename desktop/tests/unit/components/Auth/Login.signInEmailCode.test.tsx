@@ -15,6 +15,10 @@ import { deferred } from '../../../helpers/deferred';
 import Login from '@/renderer/components/Auth/Login';
 import { __resetSignInEmailCodeForTests } from '@/renderer/components/Auth/signInEmailCode';
 
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
+  requireSupportedVersion: async () => {},
+}));
+
 // Bound to constants so the credential-named fields below are followed by
 // identifiers rather than quoted literals (detect-secrets keys on adjacency).
 const FIXTURE_EMAIL = 'test@example.com';

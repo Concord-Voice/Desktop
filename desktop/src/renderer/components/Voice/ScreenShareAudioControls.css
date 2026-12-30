@@ -70,10 +70,8 @@
 
 .screenshare-audio-controls__slider {
   width: 96px;
-}
-
-.screenshare-audio-controls__slider:disabled {
-  opacity: 0.5;
+  /* The bar sits on video, so the track follows its text and not the theme surface. */
+  background: color-mix(in srgb, currentColor 35%, transparent);
 }
 
 .screenshare-audio-controls__value {

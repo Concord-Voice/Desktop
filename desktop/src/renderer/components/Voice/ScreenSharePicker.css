@@ -222,17 +222,6 @@
   color: var(--text-secondary);
 }
 
-.screen-picker__quality-select {
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font-size: calc(12px * var(--font-scale, 1));
-  font-family: inherit;
-  cursor: pointer;
-}
-
 .screen-picker__audio-target {
   flex-basis: 100%;
   display: flex;
