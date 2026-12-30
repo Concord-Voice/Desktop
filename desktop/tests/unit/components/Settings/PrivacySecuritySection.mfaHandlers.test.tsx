@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, render, screen } from '../../../test-utils';
 import { vi } from 'vitest';
 import {
@@ -49,6 +50,10 @@ const mockSecurityGetFetch = vi.fn(async () => ({
   json: async () => ({ password_login_disabled: false, trust_sso_security: false }),
   text: async () => JSON.stringify({ password_login_disabled: false, trust_sso_security: false }),
 }));
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => {
     const [path, init] = args;
@@ -286,7 +291,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     );
     // TOTPDisable binds the code as `code`, not `mfa_code`.
     expect(lastBodyFor('/api/v1/mfa/totp/disable')).toEqual({
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       code: '123456',
     });
   });
@@ -358,7 +363,9 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       expect.objectContaining({ context: expect.anything() })
     );
     // The route verifies the password alone.
-    expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-1')).toEqual({ password: 'pw' }); // pragma: allowlist secret
+    expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-1')).toEqual({
+      password: proofOf('pw'),
+    });
     expect(signal).toHaveBeenCalledWith(
       expect.objectContaining({ rpId: 'localhost', userId: expect.anything() })
     );
@@ -379,7 +386,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       ).resolves.toMatchObject({ kind: 'accepted' });
       expect(signal).toHaveBeenCalledWith(expect.objectContaining({ rpId: 'voice.example.test' }));
       expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-selected')).toEqual({
-        password: 'pw',
+        password: proofOf('pw'),
       }); // pragma: allowlist secret
     } finally {
       resetRuntimeServerBase();
@@ -444,7 +451,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       expect.objectContaining({ context: expect.anything() })
     );
     expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -453,7 +460,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     const h = await renderAndCaptureHandlers();
     mockApiFetch.mockResolvedValueOnce(ok({}));
     await h.onDisableEmailSms('pw', '', ctx());
-    expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({ password: 'pw' }); // pragma: allowlist secret
+    expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({ password: proofOf('pw') }); // pragma: allowlist secret
   });
 
   it('onDisableEmailSms maps a step-up refusal instead of throwing', async () => {
@@ -479,7 +486,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     );
     expect(lastBodyFor('/api/v1/mfa/backup-email')).toEqual({
       email: 'new@example.com',
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -490,7 +497,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     await h.onSetBackupEmail('new@example.com', 'pw', '', ctx());
     expect(lastBodyFor('/api/v1/mfa/backup-email')).toEqual({
       email: 'new@example.com',
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
     });
   });
 
@@ -512,7 +519,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     expect(lastBodyFor('/api/v1/mfa/recovery-hardened')).toEqual({
       enabled: true,
       scope: 'email_phone',
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -548,7 +555,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
     expect(lastBodyFor('/api/v1/mfa/recovery-only')).toEqual({
       methods: ['totp'],
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });

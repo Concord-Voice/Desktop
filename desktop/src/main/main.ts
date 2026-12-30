@@ -4187,6 +4187,7 @@ function isValidApiBase(value: unknown): value is string {
 const MAX_TOKEN_LENGTH = 8192;
 const MAX_SYMMETRIC_KEY_LENGTH = 1024;
 const MAX_WRAPPED_KEY_LENGTH = 16_384;
+const MAX_CREDENTIAL_DESCRIPTOR_LENGTH = 256;
 
 function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
@@ -4221,12 +4222,15 @@ function isStoreE2EEKeysPayload(data: unknown): data is {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 } {
   return (
     isRecord(data) &&
     isBoundedString(data.wrappingKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
     isBoundedString(data.preferencesKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
-    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH)
+    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH) &&
+    (data.credentialDescriptor === undefined ||
+      isBoundedString(data.credentialDescriptor, MAX_CREDENTIAL_DESCRIPTOR_LENGTH))
   );
 }
 

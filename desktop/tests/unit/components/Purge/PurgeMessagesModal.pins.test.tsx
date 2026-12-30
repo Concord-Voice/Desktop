@@ -8,6 +8,11 @@ import PurgeMessagesModal from '@/renderer/components/Purge/PurgeMessagesModal';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { answerCapabilityRefresh } from '../../../helpers/capabilityRefresh';
 import { clientConfigService } from '@/renderer/services/system/clientConfigService';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Opening a purge dialog refreshes the capability and offers the pin choice
 // only once that answer lands (#3552 review). These tests set the capability
@@ -234,7 +239,11 @@ describe('PurgeMessagesModal — include pinned messages (#3458)', () => {
     await user.type(screen.getByLabelText('Password'), FIXTURE_PW);
     await user.click(screen.getByRole('button', { name: 'Confirm and Purge' }));
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ range: '7d', include_pinned: true, current_password: FIXTURE_PW });
+    expect(bodies[0]).toEqual({
+      range: '7d',
+      include_pinned: true,
+      current_password: proofOf(FIXTURE_PW),
+    });
   });
 
   // A peer's pinned message is never hidden by a purge, so an include-mode

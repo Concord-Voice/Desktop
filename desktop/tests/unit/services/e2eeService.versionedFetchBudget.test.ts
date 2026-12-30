@@ -6,11 +6,8 @@ import {
   CHANNEL_VERSIONED_FETCH_LIMIT,
   GLOBAL_VERSIONED_FETCH_LIMIT,
 } from '@/renderer/services/e2ee/versionedKeyFetchBudget';
-import {
-  generateChannelKey,
-  generateRegistrationKeys,
-  wrapChannelKey,
-} from '@/renderer/utils/crypto/crypto';
+import { generateChannelKey, wrapChannelKey } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 
 const mockApiFetch = vi.fn();
@@ -35,7 +32,7 @@ function jsonResponse(
 }
 
 describe('e2eeService versioned key fetch budget and per-channel 429 lockout', () => {
-  const testPassword = 'TestPassword123!@#';
+  const testPassword = 'TestPassword123!@#'; // pragma: allowlist secret
   let regKeys: Awaited<ReturnType<typeof generateRegistrationKeys>>;
 
   beforeEach(async () => {

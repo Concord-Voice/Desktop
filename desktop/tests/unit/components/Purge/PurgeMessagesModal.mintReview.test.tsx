@@ -5,6 +5,10 @@ import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { FIXTURE_PW, MINT_PATH } from '../../../helpers/stepUpTokenWire';
 import PurgeMessagesModal from '@/renderer/components/Purge/PurgeMessagesModal';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Reproductions from the #3509 frontend review for the self-purge soft-lock:
 // M1 — mint mfa_required moves the stage to the MFA prompt;

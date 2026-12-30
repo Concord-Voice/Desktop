@@ -7,7 +7,8 @@
  * passphrase can), so we block app entry until the user proves possession of
  * the passphrase by unwrapping the private key locally.
  *
- * On success: calls `e2eeService.initialize`, which derives the wrap-key,
+ * On success: `unlockCredential` derives the split credential (ADR-0051), or the
+ * legacy path of `e2eeService.initialize` derives the wrap-key. The service
  * unwraps the private key, and persists session keys in safeStorage through
  * the owner-scoped IPC bridge — the same credential-ownership boundary used
  * by the SSO callback. The `onUnlock` callback signals the parent (Task 21
@@ -19,8 +20,7 @@
  * the app to retry. We do NOT reset the counter mid-session even after Social
  * Recovery is shown; reverting back to the prompt would defeat the rate-limit.
  *
- * Privacy: the passphrase never leaves this component except into
- * `e2eeService.initialize`, which is the canonical, audited entry point.
+ * Privacy: the passphrase never leaves this component except into those two.
  * Errors are caught generically — we never log the passphrase, key material,
  * or the underlying decrypt error (which can sometimes carry a chunk of
  * ciphertext in the cause chain). The user-facing copy is fixed:
@@ -35,7 +35,13 @@ import {
   captureAuthSession,
 } from '../../services/system/apiClient';
 import { type KeyDerivationAlgorithm } from '../../utils/crypto/crypto';
-import { e2eeService, type E2EEInitializationReceipt } from '../../services/e2ee/e2eeService';
+import { errorMessage } from '../../utils/runtime/redactError';
+import { rememberAccount, unlockCredential } from '../../services/auth/credentialSession';
+import {
+  e2eeService,
+  type E2EEInitializationGuard,
+  type E2EEInitializationReceipt,
+} from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import {
   captureRuntimeServerSelection,
@@ -131,6 +137,43 @@ async function describeKeysFetchFailure(
   return { message: "Couldn't load your encrypted keys. Please try again.", reauthRequired: false };
 }
 
+const readKeys = (res: Response): Promise<KeysResponse> =>
+  safeJson<KeysResponse>(res).catch(() => {
+    throw new Error("Couldn't read the server's response. Please try again.");
+  });
+
+/** `credential` is `null` for a legacy account. */
+function openKeys(
+  keys: KeysResponse['e2ee_keys'],
+  {
+    credential,
+    passphrase,
+  }: { credential: Awaited<ReturnType<typeof unlockCredential>>; passphrase: string },
+  guard: E2EEInitializationGuard,
+  teardownEpoch: number
+): Promise<E2EEInitializationReceipt | null> {
+  const { wrapped_private_key: wrapped, key_derivation_salt: salt } = keys;
+  return credential === null
+    ? e2eeService.initialize(
+        passphrase,
+        wrapped,
+        salt,
+        keys.key_derivation_alg ?? 'argon2id',
+        guard,
+        teardownEpoch
+      )
+    : e2eeService.initializeFromDerivedKeys(credential, wrapped, guard, teardownEpoch);
+}
+
+/** Without a loaded profile there is no name to remember; the next app start does it. */
+function rememberUnlocked(
+  names: readonly (string | undefined)[],
+  receipt: E2EEInitializationReceipt | null,
+  selection: ReturnType<typeof captureRuntimeServerSelection>
+): void {
+  if (receipt && names.some(Boolean)) void rememberAccount(names, receipt.sessionKeys, selection);
+}
+
 const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
   const [passphrase, setPassphrase] = useState('');
   const [attemptCount, setAttemptCount] = useState(0);
@@ -203,19 +246,19 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       return;
     }
 
+    // A server that this device refuses is not a wrong passphrase either.
     let data: KeysResponse;
+    let credential: Awaited<ReturnType<typeof unlockCredential>>;
+    const user = useUserStore.getState().user;
+    const names = [user?.id, user?.email, user?.username];
     try {
-      data = await safeJson<KeysResponse>(res);
-    } catch {
-      setError("Couldn't read the server's response. Please try again.");
+      data = await readKeys(res);
+      credential = await unlockCredential(data, passphrase, names, requestSelection);
+    } catch (err) {
+      setError(errorMessage(err));
       setSubmitting(false);
       return;
     }
-    const {
-      wrapped_private_key: wrappedPrivateKey,
-      key_derivation_salt: salt,
-      key_derivation_alg: alg = 'argon2id',
-    } = data.e2ee_keys;
 
     // Re-capture after the refresh-capable keys fetch (Codex P1, #2337): a
     // 401 that apiFetch recovered installed a rotated token + session ID for
@@ -241,12 +284,11 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       // its guard declined the commit), so the receipt records exactly the keys
       // this call committed — never a successor's ambient state. A later cleanup
       // via clearKeysIfInitializationCurrent therefore cannot clear a successor.
-      flowInitializationReceipt = await e2eeService.initialize(
-        passphrase,
-        wrappedPrivateKey,
-        salt,
-        alg,
-        { signal: new AbortController().signal, isCurrent: requestIsCurrent },
+      const guard = { signal: new AbortController().signal, isCurrent: requestIsCurrent };
+      flowInitializationReceipt = await openKeys(
+        data.e2ee_keys,
+        { credential, passphrase },
+        guard,
         teardownEpoch
       );
       if (!requestIsCurrent()) {
@@ -317,6 +359,7 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       return;
     }
 
+    rememberUnlocked(names, flowInitializationReceipt, requestSelection);
     onUnlock();
   };
 

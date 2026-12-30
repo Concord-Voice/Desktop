@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { render, screen, userEvent, waitFor, within } from '../../../test-utils';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
@@ -7,6 +8,10 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/components/Settings/MFATierSelector', () => ({
   default: () => null,
   WebAuthnCredential: {},
@@ -277,7 +282,7 @@ describe('PurgeFenceStepUpDialog — the read decides which fields exist (§1.3)
     await userEvent.click(primary());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0].current_password).toBe(FIXTURE_PW);
+    expect(bodies[0].current_password).toBe(proofOf(FIXTURE_PW));
     expect(bodies[0]).not.toHaveProperty('mfa_code');
   });
 
@@ -302,7 +307,7 @@ describe('PurgeFenceStepUpDialog — the read decides which fields exist (§1.3)
     await userEvent.click(primary());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0].current_password).toBe(FIXTURE_PW);
+    expect(bodies[0].current_password).toBe(proofOf(FIXTURE_PW));
     expect(screen.queryByLabelText(CODE_LABEL)).not.toBeInTheDocument();
   });
 
@@ -401,7 +406,7 @@ describe('PurgeFenceStepUpDialog — an empty password is never excused by a fac
     await userEvent.click(primary());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0].current_password).toBe(FIXTURE_PW);
+    expect(bodies[0].current_password).toBe(proofOf(FIXTURE_PW));
     expect(bodies[0].mfa_code).toBe(FIXTURE_OTP);
     await waitFor(() =>
       expect(screen.queryByRole('heading', { name: DIALOG_TITLE })).not.toBeInTheDocument()
@@ -450,7 +455,7 @@ describe('PurgeFenceStepUpDialog — the security key (§3)', () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0].mfa_code).toBe(WEBAUTHN_TOKEN);
-    expect(bodies[0].current_password).toBe(FIXTURE_PW);
+    expect(bodies[0].current_password).toBe(proofOf(FIXTURE_PW));
     // The token is spendable on this route only; begin must name it.
     expect(begins).toEqual([{ purpose: 'privacy.purge_fence_disable' }]);
     expect(get).toHaveBeenCalledTimes(1);
@@ -692,7 +697,7 @@ describe('PurgeFenceStepUpDialog — accounts that hold only some factors (#2765
     await userEvent.click(primary());
 
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1].current_password).toBe(FIXTURE_PW);
+    expect(bodies[1].current_password).toBe(proofOf(FIXTURE_PW));
     expect(bodies[1].mfa_code).toBe(FIXTURE_OTP);
   });
 

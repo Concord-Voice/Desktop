@@ -7,7 +7,13 @@ import { SSOButton } from './SSOButton';
 import NegativeCertificationField from './NegativeCertificationField';
 import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
-import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
+import { deriveSplitCredential, type AuthText } from '../../utils/crypto/splitCredential';
+import {
+  fetchCredentialSettings,
+  signInName,
+  type CredentialSettings,
+} from '../../services/auth/credentialSettings';
+import { newAccountKey } from '../../services/auth/passwordProof';
 import { ensureMachineId, revokeAbortedSession } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
@@ -208,6 +214,34 @@ async function handleDirectRegistrationResponse(
   });
 }
 
+/**
+ * The sign-up of this app run that the server still waits to confirm. A user who corrects a
+ * mistyped address comes back to a new form, and the settings for the new address do not
+ * describe the first sign-up, so its login secret must come from here.
+ */
+let waitingSignUp: {
+  readonly apiBase: string;
+  readonly username: string;
+  readonly email: string;
+  readonly auth: AuthText;
+} | null = null;
+
+/** Proves to the server that a sign-up which replaces a waiting one comes from the same person. */
+async function pendingAuth(
+  { username, email, password }: RegistrationFormData,
+  settings: CredentialSettings,
+  apiBase: string
+): Promise<AuthText> {
+  if (
+    waitingSignUp?.apiBase === apiBase &&
+    waitingSignUp.username === username.toLowerCase() &&
+    waitingSignUp.email !== email.trim().toLowerCase()
+  ) {
+    return waitingSignUp.auth;
+  }
+  return (await deriveSplitCredential(password, settings.descriptor)).auth;
+}
+
 type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
 
 const EMPTY_OAUTH_PROVIDERS: string[] = [];
@@ -320,8 +354,18 @@ const Register: React.FC<RegisterProps> = ({
 
       // Generate E2EE keys
       console.debug('Generating E2EE keys...');
-      const keys = await generateRegistrationKeys(formData.password);
-      const publicKeyBase64 = await exportPublicKey(keys.publicKey);
+      const { emailPolicy } = registrationPolicy;
+      const typedEmail = emailPolicy === 'disabled' ? '' : formData.email.trim();
+      const settings = await fetchCredentialSettings(
+        signInName(typedEmail || formData.username, emailPolicy),
+        requestSelection
+      );
+      const pending_auth = await pendingAuth(formData, settings, requestSelection.apiBase);
+      const { credential, descriptorText, wrapped, fields } = await newAccountKey(
+        formData.password,
+        settings.descriptor.realm,
+        1
+      );
 
       console.debug('Keys generated, registering with server...');
 
@@ -340,10 +384,9 @@ const Register: React.FC<RegisterProps> = ({
         credentials: 'include', // Include cookies for refresh token
         body: JSON.stringify(
           buildRegistrationRequestBody(formData, registrationPolicy, {
-            publicKeyBase64,
-            wrappedPrivateKey: keys.wrappedPrivateKey,
-            keyDerivationSalt: keys.keyDerivationSalt,
-            keyDerivationAlg: keys.keyDerivationAlg,
+            ...fields,
+            password: credential.auth,
+            pending_auth,
           })
         ),
       });
@@ -358,6 +401,15 @@ const Register: React.FC<RegisterProps> = ({
       }
 
       console.debug('Registration successful, pending email verification...');
+      waitingSignUp =
+        data.pending_verification === false
+          ? null
+          : {
+              apiBase: requestSelection.apiBase,
+              username: formData.username.toLowerCase(),
+              email: formData.email.trim().toLowerCase(),
+              auth: credential.auth,
+            };
 
       // Initialize the E2EE service with the keys we just generated, so the user
       // can use encrypted features (channel creation, messaging) immediately
@@ -370,17 +422,15 @@ const Register: React.FC<RegisterProps> = ({
       //
       // The two failure modes are handled SEPARATELY (per #1278 review):
       //
-      //   1. initialize() failure → clearKeys(). finalizeKeys assigns wrappingKey
+      //   1. An init failure → clearKeys(). finalizeKeys assigns wrappingKey
       //      before later steps, so a mid-init throw could leave isInitialized
       //      === true on a half-initialized service; rolling back makes it
       //      honestly false. Non-fatal: registration already succeeded
       //      server-side; secure messaging falls back to a manual logout→login.
       try {
-        await e2eeService.initialize(
-          formData.password,
-          keys.wrappedPrivateKey,
-          keys.keyDerivationSalt,
-          keys.keyDerivationAlg
+        await e2eeService.initializeFromDerivedKeys(
+          { ...credential, descriptor: descriptorText },
+          wrapped
         );
       } catch (initError) {
         e2eeService.clearKeys();

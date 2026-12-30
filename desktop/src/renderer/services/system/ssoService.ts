@@ -184,8 +184,8 @@ export async function startSSOFlow(provider: SSOProvider, apiBase: string): Prom
 
 /**
  * Complete first-time SSO registration. Submits the user's chosen username,
- * passphrase, and E2EE key material (wrapped private key + salt + public key)
- * along with the short-lived `sso_token` returned by the callback step.
+ * login secret, and E2EE key material (wrapped private key + descriptor + salt +
+ * public key), never the passphrase, along with the short-lived `sso_token` returned by the callback step.
  *
  * Returns a renderer-safe access/session reference plus the opaque main-process
  * credential owner. The refresh token never crosses the IPC boundary.
@@ -202,7 +202,7 @@ export async function completeSSORegistration(
 
 /**
  * Link an SSO identity to an existing password-authenticated account.
- * The caller must provide the existing account password to authorize the link.
+ * The login secret of that account authorizes the link; the password stays here.
  */
 export async function completeSSOLink(
   params: SSOCompleteLinkPayload,

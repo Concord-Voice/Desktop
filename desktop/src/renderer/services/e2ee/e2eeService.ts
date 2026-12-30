@@ -184,6 +184,8 @@ export interface E2EESessionKeys {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  /** The split credential that the two keys come from. Absent for a legacy session. */
+  credentialDescriptor?: string;
 }
 
 /**
@@ -337,6 +339,40 @@ class E2EEService {
   }
 
   /**
+   * initialize() for a split credential, whose keys the caller already derived. Same guards
+   * and receipt. Rejects with an `OperationError` when `wrap` does not open the account key.
+   */
+  async initializeFromDerivedKeys(
+    keys: { wrap: CryptoKey; prefs: CryptoKey; descriptor: string },
+    wrappedPrivateKeyBase64: string,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<E2EEInitializationReceipt | null> {
+    if (!initializationIsCurrent(guard)) return null;
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Before the attempt number is taken, so that a stale caller cannot cancel a newer one.
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
+    const attempt = ++this.initAttemptSequence;
+    const opened = await this.openPrivateKeyForCommit(
+      wrappedPrivateKeyBase64,
+      keys.wrap,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return null;
+    return this.finalizeKeys(
+      keys.wrap,
+      keys.prefs,
+      wrappedPrivateKeyBase64,
+      startGeneration,
+      attempt,
+      guard,
+      keys.descriptor
+    );
+  }
+
+  /**
    * The current teardown epoch. Callers that begin auth-flow work BEFORE
    * invoking initialize() (e.g. Login publishes the access token and unwraps
    * keys first) capture this up front and pass it as initialize()'s
@@ -457,7 +493,8 @@ class E2EEService {
     wrappedPrivateKeyBase64: string,
     startGeneration: number,
     attempt: number,
-    guard?: E2EEInitializationGuard
+    guard?: E2EEInitializationGuard,
+    credentialDescriptor?: string
   ): Promise<E2EEInitializationReceipt | null> {
     const wrappingRaw = await crypto.subtle.exportKey('raw', exportableWrapping);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
@@ -487,6 +524,7 @@ class E2EEService {
       wrappingKeyBase64: arrayBufferToBase64(wrappingRaw),
       preferencesKeyBase64: arrayBufferToBase64(prefsRaw),
       wrappedPrivateKeyBase64,
+      ...(credentialDescriptor === undefined ? {} : { credentialDescriptor }),
     };
 
     // Commit the complete keyset synchronously so cancellation or an account

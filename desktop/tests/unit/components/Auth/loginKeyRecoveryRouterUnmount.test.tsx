@@ -28,10 +28,18 @@ import { ModalProvider } from '@/renderer/components/ui/ModalContext';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
+import { newKeyReplacement } from '@/renderer/services/auth/passwordProof';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { wrongKey } from '../../../helpers/signInAttempt';
 import { resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
 import { isE2EEUnlockPending } from '@/renderer/utils/auth/authAdmissionGate';
 
+vi.mock('@/renderer/services/auth/credentialSession', async () =>
+  (await import('../../../helpers/signInAttempt')).mockCredentialSession()
+);
+vi.mock('@/renderer/services/auth/passwordProof', async () =>
+  (await import('../../../helpers/signInAttempt')).mockPasswordProof()
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
   requireSupportedVersion: async () => {},
 }));
@@ -39,13 +47,6 @@ vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
-const mockUnwrapLoginKeys = vi.fn().mockResolvedValue(undefined);
-const mockGenerateRegistrationKeys = vi.fn().mockResolvedValue({
-  wrappedPrivateKey: 'mock', // pragma: allowlist secret
-  keyDerivationSalt: 'mock',
-  keyDerivationAlg: 'argon2id',
-  publicKey: {},
-});
 const { mockE2EESessionKeys, mockE2EEInitializationReceipt, mockE2EEClearKeys } = vi.hoisted(() => {
   const sessionKeys = {
     wrappingKeyBase64: 'mock-wrapping-key',
@@ -59,15 +60,9 @@ const { mockE2EESessionKeys, mockE2EEInitializationReceipt, mockE2EEClearKeys } 
   };
 });
 
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  unwrapLoginKeys: (...args: unknown[]) => mockUnwrapLoginKeys(...args),
-  generateRegistrationKeys: (...args: unknown[]) => mockGenerateRegistrationKeys(...args),
-  exportPublicKey: vi.fn().mockResolvedValue('mock-public-key'),
-}));
-
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn().mockResolvedValue(undefined),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue(undefined),
     clearKeys: mockE2EEClearKeys,
     captureTeardownEpoch: vi.fn().mockReturnValue(0),
     wasTornDownSince: vi.fn().mockReturnValue(false),
@@ -106,7 +101,7 @@ function makeLoginResponse(overrides = {}) {
     e2ee_keys: {
       wrapped_private_key: 'mock-wrapped', // pragma: allowlist secret
       key_derivation_salt: 'mock-salt',
-      key_derivation_alg: 'pbkdf2',
+      key_derivation_alg: 'split-auth-wrap-v1',
     },
     ...overrides,
   };
@@ -154,6 +149,8 @@ function renderUnderRoutingGate() {
 
 const originalElectron = globalThis.electron;
 
+const mockOpenKeys = () => vi.mocked(e2eeService.initializeFromDerivedKeys);
+
 describe('Login key-recovery prompt under App routing gate (#2346)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -186,7 +183,7 @@ describe('Login key-recovery prompt under App routing gate (#2346)', () => {
   });
 
   it('keeps the consented key-recovery prompt reachable when unwrapLoginKeys fails', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => makeLoginResponse() });
 
     const user = userEvent.setup();

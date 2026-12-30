@@ -10,7 +10,6 @@ import {
   importPublicKey,
   arrayBufferToBase64,
   base64ToArrayBuffer,
-  generateRegistrationKeys,
   unwrapLoginKeys,
   generateChannelKey,
   exportChannelKey,
@@ -28,6 +27,7 @@ import {
   unwrapWithRecoveryKey,
   deriveKeyArgon2idExportable,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 
 describe('crypto utilities', () => {
   describe('arrayBufferToBase64 / base64ToArrayBuffer', () => {
@@ -126,18 +126,6 @@ describe('crypto utilities', () => {
       );
       const exported = await exportPublicKey(weak.publicKey);
       await expect(importPublicKey(exported)).rejects.toThrow('Invalid public key.');
-    });
-  });
-
-  describe('generateRegistrationKeys', () => {
-    it('returns all required key material', { timeout: 30_000 }, async () => {
-      const keys = await generateRegistrationKeys('MySecurePassword123!');
-      expect(keys.publicKey).toBeDefined();
-      expect(keys.privateKey).toBeDefined();
-      expect(typeof keys.wrappedPrivateKey).toBe('string');
-      expect(typeof keys.keyDerivationSalt).toBe('string');
-      expect(keys.wrappedPrivateKey.length).toBeGreaterThan(0);
-      expect(keys.keyDerivationSalt.length).toBeGreaterThan(0);
     });
   });
 

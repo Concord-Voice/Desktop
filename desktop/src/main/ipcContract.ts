@@ -478,7 +478,9 @@ import type {
  *        and `credential:resetAccountMemory` (`app-global-mutate`),
  *        `credential:recallAccount` and `credential:rememberAccount` (`connection-bound`).
  *        A shell without them cannot check the identity of a server, so the renderer
- *        does not sign in there with a password.
+ *        does not sign in there with a password. `sso:completeRegistration` takes `auth`
+ *        and `credentialDescriptor`, and `sso:completeLink` takes `auth`, where both took
+ *        the password. Main refuses any other form, so neither can carry a password.
  */
 export const IPC_CONTRACT_VERSION = 51;
 
@@ -610,6 +612,7 @@ export interface RestoreSessionResult {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
     wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
   } | null;
   rememberMe?: boolean;
   credentialOwner?: CredentialOwner;

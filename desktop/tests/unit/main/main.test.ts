@@ -2041,6 +2041,7 @@ describe('main.ts', () => {
       ['wrappingKeyBase64', 1025],
       ['preferencesKeyBase64', 1025],
       ['wrappedPrivateKeyBase64', 16_385],
+      ['credentialDescriptor', 257],
     ])('auth:storeE2EEKeysIfOwner rejects an oversized %s', async (field, length) => {
       const { storeE2EEKeysIfOwner } = await import('../../../src/main/tokenManager');
       (storeE2EEKeysIfOwner as Mock).mockClear();
@@ -2067,6 +2068,7 @@ describe('main.ts', () => {
           wrappingKeyBase64: 'k'.repeat(1024),
           preferencesKeyBase64: 'k'.repeat(1024),
           wrappedPrivateKeyBase64: 'k'.repeat(16_384),
+          credentialDescriptor: 'k'.repeat(256),
         },
         41
       );

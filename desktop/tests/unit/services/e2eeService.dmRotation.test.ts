@@ -14,11 +14,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  generateRegistrationKeys,
   generateChannelKey,
   wrapChannelKey,
   exportPublicKey,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import {

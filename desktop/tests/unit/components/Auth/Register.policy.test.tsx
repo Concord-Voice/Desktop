@@ -4,9 +4,20 @@ import Register from '@/renderer/components/Auth/Register';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { fetchCredentialSettings } from '@/renderer/services/auth/credentialSettings';
+import { authOf, newKeyFields } from '../../../helpers/fakeAccountKey';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
+vi.mock('@/renderer/services/auth/credentialSettings', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeCredentialSettings(original)
+);
+vi.mock('@/renderer/utils/crypto/splitCredential', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeSplitCredential(original)
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
   requireSupportedVersion: async () => {},
 }));
@@ -14,19 +25,9 @@ vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock-wrapped', // pragma: allowlist secret
-    keyDerivationSalt: 'mock-salt',
-    keyDerivationAlg: 'argon2id',
-    publicKey: {},
-  }),
-  exportPublicKey: vi.fn().mockResolvedValue('mock-pub'),
-}));
-
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn().mockResolvedValue(undefined),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue(undefined),
     getSessionKeys: vi.fn(() => ({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
@@ -168,6 +169,15 @@ describe('Register self-hosted policies', () => {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(body).not.toHaveProperty('email');
     expect(body).not.toHaveProperty('age_confirmation');
+    expect(body).toMatchObject({
+      ...newKeyFields,
+      password: authOf('Str0ng!Passphrase#2026'),
+      pending_auth: authOf('Str0ng!Passphrase#2026'),
+    });
+    expect(fetchCredentialSettings).toHaveBeenCalledWith(
+      { identifier: 'alice_local' },
+      expect.anything()
+    );
     expect(body.service_invite_code).toBe('INV-123');
     expect(useAuthStore.getState().emailVerified).toBe(true);
     expect(useUserStore.getState().user?.username).toBe('alice_local');

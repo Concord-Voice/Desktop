@@ -6,6 +6,10 @@ import { FIXTURE_PW, MINT_PATH, MINTED_TOKEN } from '../../helpers/stepUpTokenWi
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { purgeMessages } from '@/renderer/services/messaging/purgeApi';
 import { clearDMHistory } from '@/renderer/services/messaging/dmVisibilityApi';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 
 // Codex on #3509 (P1): a password exchange and the request that spends its
 // token are two requests. If another account signs in between them, the

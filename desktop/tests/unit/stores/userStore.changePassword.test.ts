@@ -20,7 +20,7 @@ vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
     clearKeys: vi.fn(),
     isInitialized: false,
-    initialize: vi.fn().mockResolvedValue(undefined),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue(undefined),
     encryptPreferences: vi.fn(),
     // #2415: the post-adoption E2EE re-persist reads the freshly derived keyset.
     getSessionKeys: vi.fn().mockReturnValue(null),
@@ -97,17 +97,33 @@ vi.mock('@/renderer/services/system/linkPreviewPolicySync', () => ({
   },
 }));
 
-// Mock all crypto functions
+// Mock all crypto functions. `auth(<password>)` stands for the login secret of a password.
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  deriveKeyFromPassword: vi.fn().mockResolvedValue({} as CryptoKey),
-  deriveKeyArgon2id: vi.fn().mockResolvedValue({} as CryptoKey),
-  derivePreferencesKeyArgon2id: vi.fn().mockResolvedValue({} as CryptoKey),
   exportRecoveryAccountKey: vi.fn().mockResolvedValue(new ArrayBuffer(32)),
-  rewrapRecoveryAccountKey: vi.fn().mockResolvedValue('mock-base64-string'),
+  publicKeyOfAccountKey: vi.fn().mockResolvedValue('public-key'),
   encryptBlob: vi.fn().mockResolvedValue('new-preference-key-ciphertext'),
-  generateSalt: vi.fn().mockReturnValue(new Uint8Array(16)),
-  base64ToArrayBuffer: vi.fn().mockReturnValue(new ArrayBuffer(32)),
-  arrayBufferToBase64: vi.fn().mockReturnValue('mock-base64-string'),
+}));
+vi.mock('@/renderer/utils/crypto/splitCredential', () => ({
+  deriveSplitCredential: vi.fn(async (password: string) => ({ auth: `auth(${password})` })),
+}));
+vi.mock('@/renderer/services/auth/confirmPassword', () => ({
+  sessionDescriptor: vi.fn().mockResolvedValue({}),
+}));
+vi.mock('@/renderer/services/auth/credentialSession', () => ({ rememberAccount: vi.fn() }));
+vi.mock('@/renderer/services/auth/passwordProof', () => ({
+  passwordProblem: () => null,
+  nextCredential: vi.fn(() => ({ realm: 'realm', generation: 2, accountKeyGeneration: 1 })),
+  rewrapAccountKey: vi.fn(async (_pkcs8: ArrayBuffer, _publicKey: string, password: string) => ({
+    descriptorText: 'next-descriptor',
+    credential: { auth: `auth(${password})`, prefs: 'new-preferences-key' },
+    wrapped: 'new-wrapped-key',
+    fields: {
+      wrapped_private_key: 'new-wrapped-key', // pragma: allowlist secret
+      key_derivation_salt: 'new-salt',
+      key_derivation_alg: 'split-auth-wrap-v1',
+      credential_descriptor: 'next-descriptor',
+    },
+  })),
 }));
 
 import { useUserStore } from '@/renderer/stores/auth/userStore';
@@ -120,12 +136,8 @@ import { preferencesSyncService } from '@/renderer/services/system/preferencesSy
 import { savedGifsSyncService } from '@/renderer/services/system/savedGifsSync';
 import { friendOrgSyncService } from '@/renderer/services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '@/renderer/services/system/presenceOverrideSync';
-import {
-  derivePreferencesKeyArgon2id,
-  encryptBlob,
-  exportRecoveryAccountKey,
-  rewrapRecoveryAccountKey,
-} from '@/renderer/utils/crypto/crypto';
+import { encryptBlob, exportRecoveryAccountKey } from '@/renderer/utils/crypto/crypto';
+import { rewrapAccountKey } from '@/renderer/services/auth/passwordProof';
 import { usePresenceOverrideStore } from '@/renderer/stores/ui/presenceOverrideStore';
 import { useSavedGifsStore } from '@/renderer/stores/chat/savedGifsStore';
 import { useFriendOrgStore } from '@/renderer/stores/chat/friendOrgStore';
@@ -133,11 +145,11 @@ import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { mockUser } from '../../mocks/fixtures';
 import { deferred } from '../../helpers/deferred';
 
+const NEW = 'New-password-1'; // pragma: allowlist secret
 const mockApiFetch = vi.mocked(apiFetch);
-const mockDerivePreferencesKey = vi.mocked(derivePreferencesKeyArgon2id);
 const mockEncryptBlob = vi.mocked(encryptBlob);
 const mockExportAccountKey = vi.mocked(exportRecoveryAccountKey);
-const mockRewrapAccountKey = vi.mocked(rewrapRecoveryAccountKey);
+const mockRewrapAccountKey = vi.mocked(rewrapAccountKey);
 
 /**
  * #2415: the continuation triple an ADOPTING server appends to a committed 2xx
@@ -226,7 +238,7 @@ describe('userStore - changePassword', () => {
       }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({ success: true });
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
@@ -237,7 +249,7 @@ describe('userStore - changePassword', () => {
       '/api/v1/users/me/keys/reveal',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ current_password: 'oldpass' }),
+        body: JSON.stringify({ current_password: 'auth(oldpass)' }),
         signal: expect.any(AbortSignal),
       })
     );
@@ -257,8 +269,14 @@ describe('userStore - changePassword', () => {
       encrypted_data: 'new-preference-key-ciphertext',
       expected_version: 7,
     });
-    expect(mockDerivePreferencesKey).toHaveBeenCalledWith('newpass', expect.any(Uint8Array));
-    expect(mockEncryptBlob).toHaveBeenCalledWith({ v: 1, excludedUserIds }, expect.anything());
+    expect(requestBody).toMatchObject({
+      current_password: 'auth(oldpass)', // pragma: allowlist secret
+      new_password: `auth(${NEW})`, // pragma: allowlist secret
+      key_derivation_alg: 'split-auth-wrap-v1',
+      credential_descriptor: 'next-descriptor',
+      account_key_generation: 1,
+    });
+    expect(mockEncryptBlob).toHaveBeenCalledWith({ v: 1, excludedUserIds }, 'new-preferences-key');
     expect(usePresenceOverrideStore.getState().excludedUserIds).toEqual(excludedUserIds);
     expect(usePresenceOverrideStore.getState().appliedVersion).toBe(8);
     expect(presenceOverrideSyncService.save).not.toHaveBeenCalled();
@@ -300,13 +318,13 @@ describe('userStore - changePassword', () => {
         }),
       } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({
       success: false,
       error: 'Presence exceptions changed on another device. Please retry password change.',
     });
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(preferencesSyncService.pushPreferences).not.toHaveBeenCalled();
     expect(presenceOverrideSyncService.save).not.toHaveBeenCalled();
     expect(presenceOverrideSyncService.fetchAndApply).toHaveBeenCalledOnce();
@@ -330,7 +348,7 @@ describe('userStore - changePassword', () => {
         json: async () => ({ presence_override_version: 9, ...CONTINUATION_FIELDS }),
       } as Response);
 
-    await expect(useUserStore.getState().changePassword('oldpass', 'newpass')).resolves.toEqual({
+    await expect(useUserStore.getState().changePassword('oldpass', NEW)).resolves.toEqual({
       success: true,
     });
     const retryBody = JSON.parse(String(mockApiFetch.mock.calls[3]?.[1]?.body)) as {
@@ -361,7 +379,7 @@ describe('userStore - changePassword', () => {
         }),
       } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({ success: true });
     const requestBody = JSON.parse(String(mockApiFetch.mock.calls[1]?.[1]?.body)) as Record<
@@ -390,7 +408,7 @@ describe('userStore - changePassword', () => {
       } as Response)
       .mockImplementationOnce(() => heldPost.promise);
 
-    const passwordChange = useUserStore.getState().changePassword('oldpass', 'newpass');
+    const passwordChange = useUserStore.getState().changePassword('oldpass', NEW);
     await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
 
     const postSignal = (mockApiFetch.mock.calls[1]?.[1] as RequestInit | undefined)?.signal;
@@ -407,7 +425,7 @@ describe('userStore - changePassword', () => {
       success: false,
       error: 'Password change was cancelled',
     });
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(preferencesSyncService.pushPreferences).not.toHaveBeenCalled();
     expect(usePresenceOverrideStore.getState().appliedVersion).toBe(7);
   });
@@ -428,7 +446,7 @@ describe('userStore - changePassword', () => {
       } as Response)
       .mockImplementationOnce(() => heldPost.promise);
 
-    const passwordChange = useUserStore.getState().changePassword('oldpass', 'newpass');
+    const passwordChange = useUserStore.getState().changePassword('oldpass', NEW);
     await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
     const postSignal = (mockApiFetch.mock.calls[1]?.[1] as RequestInit | undefined)?.signal;
 
@@ -444,7 +462,7 @@ describe('userStore - changePassword', () => {
       success: false,
       error: 'Password change was cancelled',
     });
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
   });
 
   it('does not apply old-account state when the account switches during E2EE initialization', async () => {
@@ -467,13 +485,15 @@ describe('userStore - changePassword', () => {
         status: 200,
         json: async () => ({ presence_override_version: 8, ...CONTINUATION_FIELDS }),
       } as Response);
-    vi.mocked(e2eeService.initialize).mockImplementationOnce(() => heldInitialize.promise);
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementationOnce(
+      () => heldInitialize.promise
+    );
 
-    const passwordChange = useUserStore.getState().changePassword('oldpass', 'newpass');
-    await vi.waitFor(() => expect(e2eeService.initialize).toHaveBeenCalledTimes(1));
+    const passwordChange = useUserStore.getState().changePassword('oldpass', NEW);
+    await vi.waitFor(() => expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalledTimes(1));
 
     useUserStore.getState().setUser({ ...mockUser, id: '22222222-2222-4222-8222-222222222222' });
-    const initializationGuard = vi.mocked(e2eeService.initialize).mock.calls[0]?.[4];
+    const initializationGuard = vi.mocked(e2eeService.initializeFromDerivedKeys).mock.calls[0]?.[2];
     expect(initializationGuard?.signal.aborted).toBe(true);
     heldInitialize.resolve();
 
@@ -505,9 +525,11 @@ describe('userStore - changePassword', () => {
         status: 200,
         json: async () => ({ presence_override_version: 8, ...CONTINUATION_FIELDS }),
       } as Response);
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new E2EEInitTeardownError());
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(
+      new E2EEInitTeardownError()
+    );
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     // NOT the retryable-cancellation lie:
@@ -548,14 +570,14 @@ describe('userStore - changePassword', () => {
       },
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     expect(result.error).toContain('sign in again with your new password');
     expect(useAuthStore.getState().loginNotice).toContain('sign in again with your new password');
     expect(mockNuclearReset).toHaveBeenCalledTimes(1);
     // Never proceeded to reinit or re-pushed domains against an already-committed change.
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(preferencesSyncService.pushPreferences).not.toHaveBeenCalled();
     // The data-loss crux: watchers were stopped for the rotation and NOT restarted.
     expect(preferencesSyncService.stopWatching).toHaveBeenCalled();
@@ -571,11 +593,11 @@ describe('userStore - changePassword', () => {
       json: async () => ({ presence_override_version: 'not-a-number' }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.error).toContain('sign in again with your new password');
     expect(mockNuclearReset).toHaveBeenCalledTimes(1);
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
   });
 
   it('#2422: 200 with malformed sync_domain_versions fails closed to re-auth', async () => {
@@ -585,7 +607,7 @@ describe('userStore - changePassword', () => {
       json: async () => ({ presence_override_version: 8, sync_domain_versions: 'garbage' }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.error).toContain('sign in again with your new password');
     expect(mockNuclearReset).toHaveBeenCalledTimes(1);
@@ -602,7 +624,7 @@ describe('userStore - changePassword', () => {
       },
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     // Cancellation stays a cancellation; the stale flow must NOT nuclearReset the successor.
@@ -619,7 +641,7 @@ describe('userStore - changePassword', () => {
       },
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     // Not a committed outcome: no re-auth notice, no custody teardown.
@@ -645,12 +667,12 @@ describe('userStore - changePassword', () => {
     // nuclearReset would), so the password-change lifecycle is already superseded when the
     // fail-closed path runs: nuclearReset must NOT fire again (isCurrent() is false), but
     // the loginNotice still stages (clearAccessToken preserves it).
-    vi.mocked(e2eeService.initialize).mockImplementationOnce(async () => {
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementationOnce(async () => {
       useAuthStore.getState().clearAccessToken();
       throw new E2EEInitTeardownError();
     });
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.error).toContain('sign in again with your new password');
     expect(useAuthStore.getState().loginNotice).toContain('sign in again with your new password');
@@ -673,12 +695,12 @@ describe('userStore - changePassword', () => {
       } as Response);
     // A newer login became current mid-re-init (its token replaced ours). The stale
     // password-change flow must NOT nuclearReset it and must NOT clobber its loginNotice.
-    vi.mocked(e2eeService.initialize).mockImplementationOnce(async () => {
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementationOnce(async () => {
       useAuthStore.getState().setAccessToken('newer-session-token');
       throw new E2EEInitTeardownError();
     });
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     // The newer session's notice channel is left untouched.
@@ -702,9 +724,9 @@ describe('userStore - changePassword', () => {
       } as Response);
     // A non-teardown error is a normal failure — it must propagate unchanged, NOT trigger
     // the fail-closed re-auth path (no notice, no nuclearReset).
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new Error('init boom'));
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(new Error('init boom'));
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result.success).toBe(false);
     expect(result.error).toBe('init boom');
@@ -732,7 +754,7 @@ describe('userStore - changePassword', () => {
       json: async () => ({ error: 'Current password is incorrect' }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('wrongpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('wrongpass', NEW);
 
     expect(result).toEqual({ success: false, error: 'Current password is incorrect' });
     // Auth tokens should NOT be cleared when the error is about wrong password
@@ -751,7 +773,7 @@ describe('userStore - changePassword', () => {
       }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('wrongpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('wrongpass', NEW);
 
     expect(result).toEqual({ success: false, error: 'Current password is incorrect' });
     expect(useAuthStore.getState().accessToken).toBe('mock-access');
@@ -778,7 +800,7 @@ describe('userStore - changePassword', () => {
       json: async () => ({ error: 'Token expired' }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({ success: false, error: 'Session expired' });
     // Auth tokens should be cleared for a generic 401
@@ -793,7 +815,7 @@ describe('userStore - changePassword', () => {
       json: async () => ({ error: 'Internal server error' }),
     } as Response);
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({ success: false, error: 'Internal server error' });
     // Should only have called the keys endpoint, not the password endpoint
@@ -816,7 +838,7 @@ describe('userStore - changePassword', () => {
     // Simulate crypto failure (wrong password causes unwrap to fail)
     mockExportAccountKey.mockRejectedValueOnce(new Error('Decryption failed'));
 
-    const result = await useUserStore.getState().changePassword('wrongpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('wrongpass', NEW);
 
     expect(result).toEqual({ success: false, error: 'Decryption failed' });
     // The password endpoint should not have been called
@@ -840,13 +862,15 @@ describe('userStore - changePassword', () => {
     } as Response);
     const rawKey = new Uint8Array(32).fill(7);
     mockExportAccountKey.mockResolvedValueOnce(rawKey.buffer);
-    mockRewrapAccountKey.mockImplementationOnce(async (_pkcs8, _key, assertCurrent) => {
-      interrupt();
-      assertCurrent();
-      throw new Error('Rewrap failed');
-    });
+    mockRewrapAccountKey.mockImplementationOnce(
+      async (_pkcs8, _publicKey, _password, _place, assertCurrent) => {
+        interrupt();
+        assertCurrent();
+        throw new Error('Rewrap failed');
+      }
+    );
 
-    const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+    const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
     expect(result).toEqual({ success: false, error });
     expect(rawKey).toEqual(new Uint8Array(32));
@@ -909,7 +933,7 @@ describe('userStore - changePassword', () => {
         successResponse({ preferences: 5, saved_gifs: 0, friend_organization: 9 })
       );
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result).toEqual({ success: true });
       const body = lastPasswordPostBody();
@@ -919,7 +943,7 @@ describe('userStore - changePassword', () => {
         friend_organization: { expected_version: 9 },
       });
       // Re-encryption input is the FETCHED plaintext under the NEW preferences key.
-      const newKey = await mockDerivePreferencesKey.mock.results[0]!.value;
+      const newKey = 'new-preferences-key';
       expect(mockEncryptBlob).toHaveBeenCalledWith({ v: 1, data: { theme: 'dark' } }, newKey);
     });
 
@@ -927,7 +951,7 @@ describe('userStore - changePassword', () => {
       mockDomainRows({ saved_gifs: { kind: 'error' } });
       mockApiFetch.mockResolvedValueOnce(keysResponse);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/Could not fetch encrypted settings/);
@@ -955,7 +979,7 @@ describe('userStore - changePassword', () => {
         successResponse({ preferences: 5, saved_gifs: 0, friend_organization: 0 })
       );
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result).toEqual({ success: true });
       expect(
@@ -978,7 +1002,7 @@ describe('userStore - changePassword', () => {
       mockApiFetch.mockResolvedValueOnce(conflictResponse);
       mockApiFetch.mockResolvedValueOnce(conflictResponse);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/changed on another device/);
@@ -1015,19 +1039,19 @@ describe('userStore - changePassword', () => {
         }),
       } as Response);
       // Reconcile fetch: server already persisted the salt this attempt submitted
-      // (arrayBufferToBase64 is mocked to a constant, so the submitted salt is 'mock-base64-string').
+      // (the mocked rewrap always submits 'new-salt').
       mockApiFetch.mockResolvedValueOnce({
         ok: true,
         status: 200,
         json: async () => ({
           e2ee_keys: {
             wrapped_private_key: 'new-wrapped-key', // pragma: allowlist secret
-            key_derivation_salt: 'mock-base64-string',
+            key_derivation_salt: 'new-salt',
           },
         }),
       } as Response);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('sign in again with your new password');
@@ -1037,13 +1061,13 @@ describe('userStore - changePassword', () => {
         ([url]) => url === '/api/v1/users/me/keys/reveal'
       );
       expect(reveals.map(([, init]) => (init as RequestInit).body)).toEqual([
-        JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
-        JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
-        JSON.stringify({ current_password: 'newpass' }), // pragma: allowlist secret
+        JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
+        JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
+        JSON.stringify({ current_password: `auth(${NEW})` }), // pragma: allowlist secret
       ]);
       // Nothing sequenced after adoption may run on the fenced old token: no
       // reinit, no presence refetch.
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
       expect(presenceOverrideSyncService.fetchAndApply).not.toHaveBeenCalled();
       // Absence of a pair is NEVER retried (the routes are rate-limited).
       expect(
@@ -1070,11 +1094,11 @@ describe('userStore - changePassword', () => {
         }),
       } as Response);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/did not complete/);
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     });
 
     it('does not retry the reveal with the new password on a 403 that is not a wrong password', async () => {
@@ -1086,7 +1110,7 @@ describe('userStore - changePassword', () => {
         json: async () => ({ error: 'Recent sign-in required', code: 'recent_auth_required' }),
       } as Response);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/outcome is unknown/);
@@ -1094,8 +1118,8 @@ describe('userStore - changePassword', () => {
         ([url]) => url === '/api/v1/users/me/keys/reveal'
       );
       expect(reveals.map(([, init]) => (init as RequestInit).body)).toEqual([
-        JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
-        JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
+        JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
+        JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
       ]);
     });
 
@@ -1117,17 +1141,17 @@ describe('userStore - changePassword', () => {
           json: async () => body,
         } as Response);
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result.success).toBe(false);
         expect(result.error).toMatch(/outcome is unknown/);
-        expect(e2eeService.initialize).not.toHaveBeenCalled();
+        expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
         const reveals = mockApiFetch.mock.calls.filter(
           ([url]) => url === '/api/v1/users/me/keys/reveal'
         );
         expect(reveals.map(([, init]) => (init as RequestInit).body)).toEqual([
-          JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
-          JSON.stringify({ current_password: 'oldpass' }), // pragma: allowlist secret
+          JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
+          JSON.stringify({ current_password: 'auth(oldpass)' }), // pragma: allowlist secret
         ]);
       }
     );
@@ -1137,11 +1161,11 @@ describe('userStore - changePassword', () => {
       mockApiFetch.mockRejectedValueOnce(new TypeError('network dropped'));
       mockApiFetch.mockRejectedValueOnce(new TypeError('still down'));
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/outcome is unknown/);
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     });
 
     it('re-pushes decryptable domains under the new key when a skewed server omits sync_domain_versions', async () => {
@@ -1165,7 +1189,7 @@ describe('userStore - changePassword', () => {
       // Repair PUT for the one decryptable domain.
       mockApiFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result).toEqual({ success: true });
       // Only the decryptable domain has plaintext to restore; absent and
@@ -1196,7 +1220,7 @@ describe('userStore - changePassword', () => {
       // Repair PUT fails.
       mockApiFetch.mockResolvedValueOnce({ ok: false, status: 500 } as Response);
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/password WAS changed/);
@@ -1225,14 +1249,14 @@ describe('userStore - changePassword', () => {
         json: async () => ({
           e2ee_keys: {
             wrapped_private_key: 'new-wrapped-key', // pragma: allowlist secret
-            key_derivation_salt: 'mock-base64-string',
+            key_derivation_salt: 'new-salt',
           },
         }),
       } as Response);
       // Deliberately NO repair-PUT response queued: a repush must never be attempted,
       // and an unconsumed `...Once` would leak into the next test in this file.
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('sign in again with your new password');
@@ -1251,7 +1275,7 @@ describe('userStore - changePassword', () => {
         successResponse({ preferences: 0, saved_gifs: 0, friend_organization: 0 })
       );
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result).toEqual({ success: true });
       expect(preferencesSyncService.stopWatching).toHaveBeenCalled();
@@ -1268,7 +1292,7 @@ describe('userStore - changePassword', () => {
         successResponse({ preferences: 0, saved_gifs: 0, friend_organization: 0 })
       );
 
-      const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+      const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
       expect(result).toEqual({ success: true });
       // The superseded snapshot-push methods were removed outright; only the
@@ -1316,7 +1340,7 @@ describe('userStore - changePassword', () => {
       // it seeded would otherwise hand this suite its leftovers (including a
       // deliberately never-resolving `initialize`). Seed both from empty.
       mockApiFetch.mockReset();
-      vi.mocked(e2eeService.initialize).mockReset().mockResolvedValue(undefined);
+      vi.mocked(e2eeService.initializeFromDerivedKeys).mockReset().mockResolvedValue(undefined);
     });
 
     afterEach(() => {
@@ -1360,7 +1384,7 @@ describe('userStore - changePassword', () => {
       );
       // Adoption precedes the E2EE reinit, and therefore every later network call.
       expect(storeRefreshToken.mock.invocationCallOrder[0]).toBeLessThan(
-        vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0]
+        vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0]
       );
     });
 
@@ -1420,11 +1444,11 @@ describe('userStore - changePassword', () => {
       // Ordering is load-bearing: storeRefreshToken mints the owner BEFORE the
       // reinit, but the keys it persists do not exist until the reinit has run.
       expect(storeRefreshToken.mock.invocationCallOrder[0]).toBeLessThan(
-        vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0]
+        vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0]
       );
-      expect(vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0]).toBeLessThan(
-        storeE2EEKeysIfOwner.mock.invocationCallOrder[0]
-      );
+      expect(
+        vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0]
+      ).toBeLessThan(storeE2EEKeysIfOwner.mock.invocationCallOrder[0]);
     });
 
     // ── Case 2: absent / partial continuation fields ────────────────────────
@@ -1496,7 +1520,7 @@ describe('userStore - changePassword', () => {
         expect(useAuthStore.getState().accessToken).toBeNull();
         expect(storeRefreshToken).not.toHaveBeenCalled();
         // Nothing sequenced after adoption runs on the fenced old token.
-        expect(e2eeService.initialize).not.toHaveBeenCalled();
+        expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
         expect(presenceOverrideSyncService.fetchAndApply).not.toHaveBeenCalled();
         // ZERO retries — exactly the keys GET plus the one password POST.
         expect(mockApiFetch).toHaveBeenCalledTimes(2);
@@ -1553,7 +1577,7 @@ describe('userStore - changePassword', () => {
       // No partial adoption: the republish never runs on a declined CAS, so the
       // keychain keeps the successor's refresh token.
       expect(storeRefreshToken).not.toHaveBeenCalled();
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
       // A declined CAS is itself proof a successor became current, so this arm
       // returns the notice DIRECTLY instead of routing through
       // failClosedToReauth — whose isCurrent() is blind to a generation-only
@@ -1601,7 +1625,7 @@ describe('userStore - changePassword', () => {
       expect(mockNuclearReset).toHaveBeenCalledTimes(1);
       expect(storeRefreshToken).toHaveBeenCalledTimes(1);
       // Nothing sequenced after the republish ran.
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
       expect(storeE2EEKeysIfOwner).not.toHaveBeenCalled();
       // Watchers quiesced for the rotation and deliberately left stopped.
       expect(preferencesSyncService.stopWatching).toHaveBeenCalled();
@@ -1632,7 +1656,7 @@ describe('userStore - changePassword', () => {
       // The actual hazard: the keychain owner is UNKNOWN, so writing the new
       // keyset under it would persist E2EE material against a bogus owner.
       expect(storeE2EEKeysIfOwner).not.toHaveBeenCalled();
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
       expect(preferencesSyncService.startWatching).not.toHaveBeenCalled();
     });
 
@@ -1656,7 +1680,7 @@ describe('userStore - changePassword', () => {
       expect(result.error).toContain('sign in again with your new password');
       expect(mockNuclearReset).toHaveBeenCalledTimes(1);
       expect(storeE2EEKeysIfOwner).not.toHaveBeenCalled();
-      expect(e2eeService.initialize).not.toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
       expect(preferencesSyncService.startWatching).not.toHaveBeenCalled();
     });
 
@@ -1753,7 +1777,7 @@ describe('userStore - changePassword', () => {
           })
         );
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result).toEqual({ success: true });
         expect(mockRefreshServerCapabilities).toHaveBeenCalledTimes(1);
@@ -1782,7 +1806,7 @@ describe('userStore - changePassword', () => {
           })
         );
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result).toEqual({ success: true });
         expect(passwordPostBody().sync_domains.link_preview_policy).toEqual({
@@ -1808,7 +1832,7 @@ describe('userStore - changePassword', () => {
           })
         );
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result.success).toBe(false);
         expect(result.error).toContain('sign in again with your new password');
@@ -1827,7 +1851,7 @@ describe('userStore - changePassword', () => {
           committedResponse({ preferences: 0, saved_gifs: 0, friend_organization: 0 })
         );
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result.success).toBe(false);
         expect(result.error).toContain('sign in again with your new password');
@@ -1846,7 +1870,7 @@ describe('userStore - changePassword', () => {
           status: 200,
           json: async () => ({ presence_override_version: 0, ...CONTINUATION_FIELDS }),
         } as Response);
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
         expect(result.error).toContain('sign in again with your new password');
         expect(mockNuclearReset).toHaveBeenCalledTimes(1);
         expect(
@@ -1861,7 +1885,7 @@ describe('userStore - changePassword', () => {
         });
         mockApiFetch.mockResolvedValueOnce(keysResponse);
 
-        const result = await useUserStore.getState().changePassword('oldpass', 'newpass');
+        const result = await useUserStore.getState().changePassword('oldpass', NEW);
 
         expect(result.success).toBe(false);
         expect(mockApiFetch.mock.calls.map(([url]) => url)).toEqual([

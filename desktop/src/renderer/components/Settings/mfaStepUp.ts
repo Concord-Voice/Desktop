@@ -1,9 +1,6 @@
 import type { StepUpSubmitOutcome } from '../../hooks/auth/useStepUpFactor';
-import {
-  apiFetchInContext,
-  isAbortError,
-  type ApiRequestContext,
-} from '../../services/system/requestContext';
+import { fetchWithPassword } from '../../services/auth/confirmPassword';
+import { isAbortError, type ApiRequestContext } from '../../services/system/requestContext';
 import { classifyStepUpRefusal, type StepUpRefusal } from '../../services/system/stepUpRefusal';
 
 /**
@@ -72,12 +69,15 @@ export async function submitMfaStepUp(
   credentials: { password: string; mfaCode: string | undefined },
   opts: SubmitMfaStepUpOptions = {}
 ): Promise<MfaStepUpResult> {
-  const payload: Record<string, unknown> = { ...body, password: credentials.password };
+  const payload: Record<string, unknown> = { ...body };
   if (credentials.mfaCode) payload[opts.codeField ?? 'mfa_code'] = credentials.mfaCode;
   try {
-    const res = await apiFetchInContext(
+    const res = await fetchWithPassword(
       path,
-      { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+      method,
+      payload,
+      'password',
+      credentials.password,
       opts.context
     );
     return await mapMfaStepUpResponse(res);

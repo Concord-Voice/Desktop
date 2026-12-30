@@ -14,6 +14,12 @@ import {
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/credentialSettings', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeCredentialSettings(original)
+);
+vi.mock('@/renderer/utils/crypto/splitCredential', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeSplitCredential(original)
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 vi.mock('@/renderer/services/system/apiClient', async (orig) => {
@@ -77,9 +83,32 @@ describe('SSOAccountLinkConfirm', () => {
     expect(screen.getByLabelText(/password/i)).toBeInTheDocument();
   });
 
+  it('says that an account from before the update must sign in first', async () => {
+    completeLink.mockResolvedValueOnce({
+      kind: 'error',
+      status: 401,
+      code: 'invalid_credentials',
+      body: { error_code: 'invalid_credentials', credential_upgrade_required: true },
+    });
+    render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: 'a@example.test' } });
+    fireEvent.change(screen.getByLabelText(/password/i), {
+      target: { value: 'CorrectPW!' }, // pragma: allowlist secret
+    });
+    fireEvent.click(screen.getByRole('button', { name: /link account/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/must be updated first/);
+    // The server used the provider's token up.
+    expect(screen.queryByRole('button', { name: /link account/i })).not.toBeInTheDocument();
+    expect(abandonSSOReservation).toHaveBeenCalledTimes(1);
+  });
+
   it('sends no password when the server needs a newer app, and allows another try', async () => {
     requireSupportedVersion.mockRejectedValueOnce(new VersionCheckError('Update the app'));
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -100,6 +129,9 @@ describe('SSOAccountLinkConfirm', () => {
       }
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -109,7 +141,7 @@ describe('SSOAccountLinkConfirm', () => {
     expect(completeLink).toHaveBeenCalledWith('http://localhost:8080', {
       provider: 'google',
       ssoToken: 'tok-link',
-      password: 'CorrectPW!', // pragma: allowlist secret
+      auth: 'auth(CorrectPW!)',
     });
 
     await waitFor(() => {
@@ -143,6 +175,9 @@ describe('SSOAccountLinkConfirm', () => {
     });
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -186,6 +221,9 @@ describe('SSOAccountLinkConfirm', () => {
       credentialOwner: 41,
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'test input' },
     });
@@ -213,6 +251,9 @@ describe('SSOAccountLinkConfirm', () => {
       credentialOwner: 41,
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -235,6 +276,9 @@ describe('SSOAccountLinkConfirm', () => {
       credentialOwner: 41,
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -265,6 +309,9 @@ describe('SSOAccountLinkConfirm', () => {
     });
     try {
       render(<SSOAccountLinkConfirm />);
+      fireEvent.change(screen.getByLabelText(/^email/i), {
+        target: { value: 'a@example.test' },
+      });
       fireEvent.change(screen.getByLabelText(/password/i), {
         target: { value: 'CorrectPW!' }, // pragma: allowlist secret
       });
@@ -288,6 +335,9 @@ describe('SSOAccountLinkConfirm', () => {
       credentialOwner: 41,
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -315,6 +365,9 @@ describe('SSOAccountLinkConfirm', () => {
       credentialOwner: 41,
     });
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -358,6 +411,9 @@ describe('SSOAccountLinkConfirm', () => {
     );
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -396,6 +452,9 @@ describe('SSOAccountLinkConfirm', () => {
     );
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -420,6 +479,9 @@ describe('SSOAccountLinkConfirm', () => {
     });
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -439,6 +501,9 @@ describe('SSOAccountLinkConfirm', () => {
     });
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'CorrectPW!' }, // pragma: allowlist secret
     });
@@ -456,9 +521,13 @@ describe('SSOAccountLinkConfirm', () => {
   // it gave leaves nothing to retry: the copy says why, and the form offers only
   // the way back. Codes are the server's real complete-link codes.
   it.each([
-    [401, { error_code: 'invalid_credentials' }, 'Wrong password. Sign in again to try once more.'],
+    [
+      401,
+      { error_code: 'invalid_credentials' },
+      'Wrong sign-in name or password. Sign in again to try once more.',
+    ],
     [401, { error_code: 'sso_token_invalid' }, 'This sign-in expired. Please sign in again.'],
-    [401, undefined, 'Wrong password. Sign in again to try once more.'],
+    [401, undefined, 'Wrong sign-in name or password. Sign in again to try once more.'],
     [403, { error_code: 'account_disabled' }, 'This account is disabled.'],
     [423, undefined, 'Too many failed attempts. Try again in 15 minutes.'],
     [
@@ -491,6 +560,9 @@ describe('SSOAccountLinkConfirm', () => {
       });
 
       render(<SSOAccountLinkConfirm />);
+      fireEvent.change(screen.getByLabelText(/^email/i), {
+        target: { value: 'a@example.test' },
+      });
       fireEvent.change(screen.getByLabelText(/password/i), {
         target: { value: 'CorrectPW!' }, // pragma: allowlist secret
       });
@@ -515,6 +587,9 @@ describe('SSOAccountLinkConfirm', () => {
     });
 
     render(<SSOAccountLinkConfirm />);
+    fireEvent.change(screen.getByLabelText(/^email/i), {
+      target: { value: 'a@example.test' },
+    });
     fireEvent.change(screen.getByLabelText(/password/i), {
       target: { value: 'whatever' }, // pragma: allowlist secret
     });

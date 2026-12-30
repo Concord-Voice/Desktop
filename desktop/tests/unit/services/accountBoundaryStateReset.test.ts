@@ -17,7 +17,7 @@ import {
 } from '@/renderer/services/system/runtimeServerBase';
 import { getWebSocketService } from '@/renderer/services/messaging/websocketService';
 import { API_BASE } from '@/renderer/config';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -230,7 +230,7 @@ describe('account-boundary renderer state cleanup and encryption', () => {
 
   describe('encrypted drafts at rest', () => {
     it('keeps drafts memory-only while E2EE is locked', async () => {
-      const secret = 'E2EE-ONLY: meet at 22:00';
+      const secret = 'E2EE-ONLY: meet at 22:00'; // pragma: allowlist secret
       useDraftMessageStore.getState().setDraft('dm-1', { text: secret, updatedAt: Date.now() });
       await flushDraftPersistence();
 
@@ -239,11 +239,11 @@ describe('account-boundary renderer state cleanup and encryption', () => {
     });
 
     it('encrypts drafts when E2EE is unlocked and restores them for the same unlocked account', async () => {
-      const password = 'DraftTestPassword123!@#';
+      const password = 'DraftTestPassword123!@#'; // pragma: allowlist secret
       const regKeys = await generateRegistrationKeys(password);
       await e2eeService.initialize(password, regKeys.wrappedPrivateKey, regKeys.keyDerivationSalt);
 
-      const secret = 'E2EE-ONLY: meet at the safehouse 22:00';
+      const secret = 'E2EE-ONLY: meet at the safehouse 22:00'; // pragma: allowlist secret
       const now = Date.now();
       useDraftMessageStore.getState().setDraft('dm-1', { text: secret, updatedAt: now });
       useDraftMessageStore
@@ -322,7 +322,7 @@ describe('account-boundary renderer state cleanup and encryption', () => {
     });
 
     it('merges restored drafts with a draft typed while rehydration is awaiting decryption', async () => {
-      const password = 'DraftMergePassword123!@#';
+      const password = 'DraftMergePassword123!@#'; // pragma: allowlist secret
       const regKeys = await generateRegistrationKeys(password);
       await e2eeService.initialize(password, regKeys.wrappedPrivateKey, regKeys.keyDerivationSalt);
 

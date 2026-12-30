@@ -2,8 +2,8 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { fetchWithPassword } from '../../services/auth/confirmPassword';
 import {
-  apiFetchInContext,
   apiRequestContextIsCurrent,
   captureApiRequestContext,
   isAbortError,
@@ -686,17 +686,15 @@ export const usePrivacyStore = wrapStore(
             if (value !== undefined) body[wireField] = value;
           }
           // Factors remain request arguments, never state or persistence.
-          if (credentials?.currentPassword) body.current_password = credentials.currentPassword;
           if (credentials?.mfaCode) body.mfa_code = credentials.mfaCode;
 
           try {
-            const response = await apiFetchInContext(
+            const response = await fetchWithPassword(
               '/api/v1/users/me/privacy',
-              {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-              },
+              'PATCH',
+              body,
+              'current_password',
+              credentials?.currentPassword ?? '',
               context
             );
             if (!response.ok) {

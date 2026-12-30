@@ -5,15 +5,8 @@ import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
 import { usePhoneMfa, useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 import { eligiblePhoneOffer } from './PhoneChallenge';
-import {
-  unwrapWithRecoveryKey,
-  generateRegistrationKeys,
-  arrayBufferToBase64,
-  generateSalt,
-  exportPublicKey,
-  rewrapRecoveryAccountKey,
-  deriveKeyArgon2id,
-} from '../../utils/crypto/crypto';
+import { unwrapWithRecoveryKey } from '../../utils/crypto/crypto';
+import { passwordProblem, recoveredAccountFields } from '../../services/auth/passwordProof';
 import {
   apiUrl,
   captureRuntimeServerSelection,
@@ -60,6 +53,9 @@ const RecoveryResponseSchema = z
     recovery_key_salt: z.string().optional(),
     recovery_wrapped_prefs_key: z.string().optional(),
     recovery_prefs_key_salt: z.string().optional(),
+    // Checked by `recoveredAccountFields`.
+    credential: z.unknown().optional(),
+    public_key: z.string().optional(),
   })
   .refine(
     (data) =>
@@ -102,6 +98,8 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
     recovery_key_salt?: string;
     recovery_wrapped_prefs_key?: string;
     recovery_prefs_key_salt?: string;
+    credential?: unknown;
+    public_key?: string;
   }>({});
   const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
   const [recoveredPkcs8, setRecoveredPkcs8] = useState<ArrayBuffer | null>(null);
@@ -310,6 +308,8 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       recovery_key_salt: data.recovery_key_salt,
       recovery_wrapped_prefs_key: data.recovery_wrapped_prefs_key,
       recovery_prefs_key_salt: data.recovery_prefs_key_salt,
+      credential: data.credential,
+      public_key: data.public_key,
     });
 
     setStep(data.has_recovery_key ? 'recovery-key' : 'reset-warning');
@@ -423,8 +423,9 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       setError('Passwords do not match');
       return;
     }
-    if (newPassword.length < 12) {
-      setError('Password must be at least 12 characters');
+    const problem = passwordProblem(newPassword);
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -448,57 +449,25 @@ const AccountRecovery: React.FC<AccountRecoveryProps> = ({ onBack, onComplete })
       assertCurrent();
       await requireSupportedVersion(server);
       assertCurrent();
-      if (recoveredPkcs8) {
-        // Recovery key path — same keypair
-        const salt = generateSalt();
-        const wrappingKey = await deriveKeyArgon2id(newPassword, salt);
-        assertCurrent();
-        const wrappedPrivateKey = await rewrapRecoveryAccountKey(
-          recoveredPkcs8,
-          wrappingKey,
-          assertCurrent
-        );
-        assertCurrent();
-
-        const res = await fetch(apiUrl('/api/v1/auth/recovery/reset-password'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            recovery_token: recoveryToken,
-            new_password: newPassword,
-            wrapped_private_key: wrappedPrivateKey,
-            key_derivation_salt: arrayBufferToBase64(salt.buffer as ArrayBuffer),
-            key_derivation_alg: 'argon2id',
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json();
-          throw new Error(data.error || 'Password reset failed');
-        }
-      } else {
-        // Account reset path — new keypair, data loss
-        const newKeys = await generateRegistrationKeys(newPassword);
-        assertCurrent();
-
-        const publicKey = await exportPublicKey(newKeys.publicKey);
-        assertCurrent();
-        const res = await fetch(apiUrl('/api/v1/auth/recovery/reset-account'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            recovery_token: recoveryToken,
-            new_password: newPassword,
-            wrapped_private_key: newKeys.wrappedPrivateKey,
-            key_derivation_salt: newKeys.keyDerivationSalt,
-            key_derivation_alg: newKeys.keyDerivationAlg,
-            public_key: publicKey,
-            acknowledge_data_loss: true,
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json();
-          throw new Error(data.error || 'Account reset failed');
-        }
+      const fields = await recoveredAccountFields(
+        recoveryData,
+        newPassword,
+        recoveredPkcs8,
+        server,
+        assertCurrent
+      );
+      // Without the old key the account gets a new one and loses its encrypted data.
+      const [path, acknowledgement, failed] = recoveredPkcs8
+        ? ['reset-password', {}, 'Password reset failed']
+        : ['reset-account', { acknowledge_data_loss: true }, 'Account reset failed'];
+      const res = await fetch(`${server.apiBase}/api/v1/auth/recovery/${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recovery_token: recoveryToken, ...fields, ...acknowledgement }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || failed);
       }
 
       assertCurrent();

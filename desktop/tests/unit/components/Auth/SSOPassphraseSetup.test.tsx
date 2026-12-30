@@ -10,10 +10,19 @@ import {
   resetRuntimeServerBase,
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
+import { authOf, newKey, newKeyFields } from '../../../helpers/fakeAccountKey';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SharedAgeModule from '@/shared/age';
 
 const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
+vi.mock('@/renderer/services/auth/credentialSettings', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeCredentialSettings(original)
+);
+const rememberAccount = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/credentialSession', () => ({ rememberAccount }));
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 const mockEstimateJurisdiction = vi.hoisted(() =>
@@ -61,18 +70,6 @@ vi.mock('@/renderer/services/system/apiClient', async (orig) => {
   };
 });
 
-// Mock crypto utilities so the test does not actually run RSA-4096 keygen
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'bW9jay13cmFwcGVkLXByaXZhdGUta2V5', // pragma: allowlist secret
-    keyDerivationSalt: 'bW9jay1zYWx0', // pragma: allowlist secret
-    keyDerivationAlg: 'argon2id',
-    publicKey: { __mockKey: 'public' },
-    privateKey: { __mockKey: 'private' },
-  }),
-  exportPublicKey: vi.fn().mockResolvedValue('bW9jay1wdWJsaWMta2V5'), // pragma: allowlist secret
-}));
-
 // Mock e2eeService — SSOPassphraseSetup must initialize it with the generated keys
 // on a successful SSO registration so a new SSO user has E2EE ready at /app without
 // a separate login (otherwise channel creation hits "Setting up secure messaging"
@@ -93,7 +90,7 @@ const e2eeState = vi.hoisted(() => ({
 }));
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn(async () => {
+    initializeFromDerivedKeys: vi.fn(async () => {
       e2eeState.initialized = true;
       e2eeState.attempt += 1;
       // #2423: initialize() returns THIS invocation's receipt.
@@ -146,7 +143,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   e2eeState.initialized = false;
   e2eeState.attempt = 0;
-  vi.mocked(e2eeService.initialize).mockImplementation(async () => {
+  vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementation(async () => {
     e2eeState.initialized = true;
     e2eeState.attempt += 1;
     // #2423: initialize() returns THIS invocation's receipt.
@@ -263,10 +260,11 @@ describe('SSOPassphraseSetup', () => {
       provider: 'google',
       ssoToken: 'tok-fake',
       username: 'newcomer',
-      passphrase: 'StrongPassphrase!12345', // pragma: allowlist secret
-      wrappedPrivateKey: 'bW9jay13cmFwcGVkLXByaXZhdGUta2V5', // pragma: allowlist secret
-      keyDerivationSalt: 'bW9jay1zYWx0', // pragma: allowlist secret
-      publicKey: 'bW9jay1wdWJsaWMta2V5', // pragma: allowlist secret
+      auth: authOf('StrongPassphrase!12345'),
+      credentialDescriptor: newKeyFields.credential_descriptor,
+      wrappedPrivateKey: newKeyFields.wrapped_private_key,
+      keyDerivationSalt: newKeyFields.key_derivation_salt,
+      publicKey: newKeyFields.public_key,
       termsAccepted: true,
       privacyAccepted: true,
     });
@@ -362,7 +360,7 @@ describe('SSOPassphraseSetup', () => {
     });
     expect(clearTokensIfOwner).toHaveBeenCalledWith(71);
     expect(storeRefreshToken).not.toHaveBeenCalled();
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(storeE2EEKeysIfOwner).not.toHaveBeenCalled();
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(useSSOStore.getState().state.phase).toBe('register_required');
@@ -380,7 +378,7 @@ describe('SSOPassphraseSetup', () => {
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     await waitFor(() => expect(revokeAbortedSession).toHaveBeenCalledTimes(1));
     expect(clearTokensIfOwner).toHaveBeenCalledWith(71);
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(storeE2EEKeysIfOwner).not.toHaveBeenCalled();
     expect(useAuthStore.getState().accessToken).toBe('successor-token');
     expect(useAuthStore.getState().sessionId).toBe('successor-session');
@@ -394,7 +392,7 @@ describe('SSOPassphraseSetup', () => {
       wrappedPrivateKeyBase64: 'successor-wpk', // pragma: allowlist secret
     };
     vi.mocked(e2eeService.getSessionKeys).mockReturnValue(successorKeys);
-    vi.mocked(e2eeService.initialize).mockImplementationOnce(async () => {
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementationOnce(async () => {
       useAuthStore.getState().beginAuthLifecycle('successor-token', 'successor-session');
     });
     completeRegistration.mockResolvedValueOnce(okRegistrationResult());
@@ -426,11 +424,9 @@ describe('SSOPassphraseSetup', () => {
 
     // Init with the passphrase + the (mocked) generated key material — this is what
     // lets a fresh SSO user create channels / message without a re-login.
-    expect(e2eeService.initialize).toHaveBeenCalledWith(
-      'StrongPassphrase!12345',
-      'bW9jay13cmFwcGVkLXByaXZhdGUta2V5', // pragma: allowlist secret
-      'bW9jay1zYWx0', // pragma: allowlist secret
-      'argon2id',
+    expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalledWith(
+      { ...newKey('StrongPassphrase!12345').credential, descriptor: 'new-descriptor' },
+      newKeyFields.wrapped_private_key,
       expect.objectContaining({
         signal: expect.any(AbortSignal),
         isCurrent: expect.any(Function),
@@ -450,13 +446,13 @@ describe('SSOPassphraseSetup', () => {
     expect(useAuthStore.getState().sessionId).toBe('session-xyz');
     expect(storeRefreshToken).not.toHaveBeenCalled();
     // ...and init precedes persistence.
-    const initOrder = vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0];
+    const initOrder = vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0];
     const persistOrder = storeE2EEKeysIfOwner.mock.invocationCallOrder[0];
     expect(initOrder).toBeLessThan(persistOrder);
   });
 
   it('completes SSO setup even if e2eeService init fails (non-fatal), rolling back via clearKeys', async () => {
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new Error('init boom'));
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(new Error('init boom'));
     completeRegistration.mockResolvedValueOnce(okRegistrationResult());
 
     render(<SSOPassphraseSetup />);
@@ -478,7 +474,7 @@ describe('SSOPassphraseSetup', () => {
     // is deliberately deferred until setup finishes, so no token is published.
     const { E2EEInitTeardownError } = await import('@/renderer/services/e2ee/e2eeErrors');
     let rejectInit: (e: unknown) => void = () => {};
-    vi.mocked(e2eeService.initialize).mockReturnValueOnce(
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockReturnValueOnce(
       new Promise<void>((_, reject) => {
         rejectInit = reject;
       })
@@ -488,7 +484,7 @@ describe('SSOPassphraseSetup', () => {
     render(<SSOPassphraseSetup />);
     fillAndSubmit();
 
-    await waitFor(() => expect(e2eeService.initialize).toHaveBeenCalled());
+    await waitFor(() => expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalled());
     expect(useAuthStore.getState().accessToken).toBeNull();
 
     // Now the mid-setup teardown makes initialize() reject.
@@ -516,7 +512,7 @@ describe('SSOPassphraseSetup', () => {
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
     // The token-only clear lands while init/persist is in flight.
-    vi.mocked(e2eeService.initialize).mockImplementationOnce(async () => {
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockImplementationOnce(async () => {
       useAuthStore.getState().clearAccessToken();
     });
     completeRegistration.mockResolvedValueOnce(okRegistrationResult());
@@ -542,7 +538,7 @@ describe('SSOPassphraseSetup', () => {
       useAuthStore.getState().setAccessToken('successor-token');
     });
     let rejectInit: (e: unknown) => void = () => {};
-    vi.mocked(e2eeService.initialize).mockReturnValueOnce(
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockReturnValueOnce(
       new Promise<void>((_, reject) => {
         rejectInit = reject;
       })
@@ -551,7 +547,7 @@ describe('SSOPassphraseSetup', () => {
 
     render(<SSOPassphraseSetup />);
     fillAndSubmit();
-    await waitFor(() => expect(e2eeService.initialize).toHaveBeenCalled());
+    await waitFor(() => expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalled());
     expect(useAuthStore.getState().accessToken).toBeNull();
     rejectInit(new E2EEInitTeardownError());
 
@@ -569,7 +565,7 @@ describe('SSOPassphraseSetup', () => {
     // authenticated shell must remain gated until this credential owner
     // completes SSOEagerUnlock.
     let clears = 0;
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new Error('init boom'));
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(new Error('init boom'));
     vi.mocked(e2eeService.clearKeys).mockImplementation(() => {
       e2eeState.initialized = false;
       clears += 1;

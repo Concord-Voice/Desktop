@@ -123,7 +123,7 @@ When the unlock screen finds a split key, the order is: read the key answer, cla
 
 ## 7. Provider sign-up and linking
 
-- **Linking.** The screen knows only a masked address, so the user types the full sign-in name and the password. Then: settings, realm, derivation. The IPC call carries `auth`, never the password. The server uses up the provider's token even when it answers `credential_upgrade_required`. The app then signs in with the password, upgrades, and starts the provider sign-in again.
+- **Linking.** The screen knows only a masked address, so the user types the full sign-in name and the password. Then: settings, realm, derivation. The IPC call carries `auth`, never the password. The server uses up the provider's token even when it answers `credential_upgrade_required`. The app then says that the account must be updated first: the user signs in with the password once, which upgrades it, and links again. An automatic sign-in here would need the whole upgrade flow, with MFA, on a screen that few legacy accounts will ever reach.
 - **Sign-up.** The IPC call and the request also carry the descriptor and `key_derivation_alg`.
 
 ## 8. Confirmations and new passwords

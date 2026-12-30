@@ -536,7 +536,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
   });
 
   it('D5: B cannot name A for sso:completeLink', async () => {
-    const link = { provider: 'google', ssoToken: 't', password: 'p' }; // pragma: allowlist secret
+    const link = { provider: 'google', ssoToken: 't', auth: 'A'.repeat(43) };
     await expect(
       handler('sso:completeLink')(B.event(), A_ORIGIN, link) as Promise<unknown>
     ).resolves.toMatchObject({ kind: 'error', status: 400 });
@@ -557,7 +557,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
     await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
     mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
     await expect(aResult).resolves.toMatchObject({ kind: 'sso_token', branch: 'account_link' });
-    const link = { provider: 'google', ssoToken: 'link-A', password: 'p' }; // pragma: allowlist secret
+    const link = { provider: 'google', ssoToken: 'link-A', auth: 'A'.repeat(43) };
     return (await handler('sso:completeLink')(A.event(), A_ORIGIN, link)) as {
       kind: string;
       credentialOwner?: number;
@@ -719,7 +719,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
       handler('sso:consumePendingAgeAssurance')(B.event()) as Promise<unknown>
     ).resolves.toBeNull();
 
-    const link = { provider: 'apple', ssoToken: 'link-A', password: 'p' }; // pragma: allowlist secret
+    const link = { provider: 'apple', ssoToken: 'link-A', auth: 'A'.repeat(43) };
     const challenge = (await handler('sso:completeLink')(A.event(), A_ORIGIN, link)) as {
       kind: string;
       credentialOwner?: number;
@@ -810,7 +810,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
     expect(googleTokenCall).toHaveBeenLastCalledWith(
       expect.objectContaining({
         clientId: HOSTED_GOOGLE_CLIENT_ID,
-        clientSecret: 'embedded-google-client-secret',
+        clientSecret: 'embedded-google-client-secret', // pragma: allowlist secret
       })
     );
 

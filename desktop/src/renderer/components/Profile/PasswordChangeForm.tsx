@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useUserStore, type PasswordChangeResult } from '../../stores/auth/userStore';
+import { passwordProblem } from '../../services/auth/passwordProof';
 import {
   adaptDangerousActionRefusal,
   withPasswordChangeMfaFlag,
@@ -112,8 +113,8 @@ const PasswordChangeForm: React.FC = () => {
     if (!currentPassword) errors.currentPassword = 'Current password is required';
     if (!newPassword) {
       errors.newPassword = 'New password is required';
-    } else if (newPassword.length < 12) {
-      errors.newPassword = 'Password must be at least 12 characters';
+    } else {
+      errors.newPassword = passwordProblem(newPassword) ?? undefined;
     }
     if (!confirmPassword) {
       errors.confirmPassword = 'Please confirm your new password';
@@ -121,7 +122,7 @@ const PasswordChangeForm: React.FC = () => {
       errors.confirmPassword = 'Passwords do not match';
     }
 
-    if (Object.keys(errors).length > 0) {
+    if (Object.values(errors).some(Boolean)) {
       setPasswordErrors(errors);
       return;
     }

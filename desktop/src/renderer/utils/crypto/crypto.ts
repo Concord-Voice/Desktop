@@ -394,38 +394,6 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
 }
 
 /**
- * Complete registration flow: generate keys and wrap private key
- *
- * @param password - User's password
- * @returns Promise<RegistrationKeys> - Keys ready for registration
- */
-export interface RegistrationKeys {
-  publicKey: CryptoKey;
-  privateKey: CryptoKey;
-  wrappedPrivateKey: string; // base64
-  keyDerivationSalt: string; // base64
-  keyDerivationAlg: KeyDerivationAlgorithm;
-}
-
-export async function generateRegistrationKeys(password: string): Promise<RegistrationKeys> {
-  const salt = generateSalt();
-
-  // Use Argon2id for all new registrations
-  const wrappingKey = await deriveKeyArgon2id(password, salt);
-
-  const keyPair = await generateKeyPair();
-  const wrappedKey = await wrapPrivateKey(keyPair.privateKey, wrappingKey);
-
-  return {
-    publicKey: keyPair.publicKey,
-    privateKey: keyPair.privateKey,
-    wrappedPrivateKey: arrayBufferToBase64(wrappedKey),
-    keyDerivationSalt: arrayBufferToBase64(salt.buffer as ArrayBuffer),
-    keyDerivationAlg: 'argon2id',
-  };
-}
-
-/**
  * Complete login flow: unwrap private key
  *
  * @param password - User's password
@@ -1204,6 +1172,54 @@ export async function rewrapRecoveryAccountKey(
   const result = await wrapPrivateKey(key, wrappingKey);
   assertCurrent();
   return arrayBufferToBase64(result);
+}
+
+/** The data was changed, or the key is another one. A malformed value fails with another name. */
+export const isAesGcmFailure = (error: unknown): boolean =>
+  (error as { name?: unknown } | null)?.name === 'OperationError';
+
+/** A wrapping key from the raw text that a session keeps. */
+export const importWrappingKey = (raw: string): Promise<CryptoKey> =>
+  crypto.subtle.importKey('raw', base64ToArrayBuffer(raw), 'AES-GCM', false, ['unwrapKey']);
+
+/** The public key of an account key, as the base64 SPKI text of `exportPublicKey`. */
+export async function publicKeyOfAccountKey(pkcs8: ArrayBuffer): Promise<string> {
+  const algorithm = { name: 'RSA-OAEP', hash: 'SHA-256' };
+  const key = await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, true, ['decrypt']);
+  const { n, e } = await crypto.subtle.exportKey('jwk', key);
+  const publicJwk = { kty: 'RSA', n, e };
+  return exportPublicKey(
+    await crypto.subtle.importKey('jwk', publicJwk, algorithm, true, ['encrypt'])
+  );
+}
+
+/**
+ * Moves a blob of `encryptBlob` to another key without looking inside. Returns an empty text
+ * when `from` does not open it, which only a failed AES-GCM check shows.
+ */
+export async function reencryptBlob(data: string, from: CryptoKey, to: CryptoKey): Promise<string> {
+  const sealed = new Uint8Array(base64ToArrayBuffer(data));
+  let plain: ArrayBuffer;
+  try {
+    plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: sealed.slice(0, AES_GCM_IV_LENGTH) },
+      from,
+      sealed.slice(AES_GCM_IV_LENGTH)
+    );
+  } catch (error) {
+    if (isAesGcmFailure(error)) return '';
+    throw error;
+  }
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(AES_GCM_IV_LENGTH));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, to, plain));
+    const out = new Uint8Array(iv.length + cipher.length);
+    out.set(iv);
+    out.set(cipher, iv.length);
+    return arrayBufferToBase64(out.buffer);
+  } finally {
+    new Uint8Array(plain).fill(0);
+  }
 }
 
 export async function exportECDHPublicKey(key: CryptoKey): Promise<string> {

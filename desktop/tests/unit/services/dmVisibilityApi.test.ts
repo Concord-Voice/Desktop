@@ -6,6 +6,10 @@ import { clearDMHistory, hideDMThread } from '@/renderer/services/messaging/dmVi
 import { clientConfigService } from '@/renderer/services/system/clientConfigService';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({ apiFetch: vi.fn() }));
 
 const mockApiFetch = vi.mocked(apiFetch);
@@ -66,7 +70,7 @@ describe('dm visibility API', () => {
       '/api/v1/auth/step-up/password',
       expect.objectContaining({
         method: 'POST',
-        body: '{"current_password":"test-password-123","purpose":"dm.clear"}', // pragma: allowlist secret
+        body: '{"purpose":"dm.clear","current_password":"auth(test-password-123)"}', // pragma: allowlist secret
       }),
       { context: expect.any(Object) },
     ]);

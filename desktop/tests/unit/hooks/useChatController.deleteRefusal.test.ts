@@ -12,10 +12,15 @@ import { confirmAndSettle, confirmInFlight } from '../../helpers/confirmDelete';
 import type { ChatContext } from '@/renderer/types/chat';
 
 import type * as ApiClientModule from '@/renderer/services/system/apiClient';
+import { proofOf } from '../../helpers/fakeConfirmPassword';
 // #3455 T7: the delete-rate soft-lock refusal slot in useChatController. The
 // hook owns one refusal slot, an in-flight dedupe, and the retry request; the
 // wire reading itself is pinned in deleteRefusal.test.ts.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },
@@ -154,7 +159,7 @@ describe('useChatController delete refusal (#3455)', () => {
       const [mintPath, mintInit] = mockApiFetch.mock.calls[1] as [string, RequestInit];
       expect(mintPath).toBe('/api/v1/auth/step-up/password');
       expect(JSON.parse(mintInit.body as string)).toEqual({
-        current_password: FIXTURE_PW,
+        current_password: proofOf(FIXTURE_PW),
         purpose: 'messages.delete',
       });
       expect(mockApiFetch.mock.calls[2][0]).toBe('/api/v1/messages/m1');

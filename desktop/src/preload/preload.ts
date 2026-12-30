@@ -404,18 +404,21 @@ contextBridge.exposeInMainWorld('electron', {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
     wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
   }): Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }> =>
     ipcRenderer.invoke('auth:stageRegistrationE2EEKeys', data),
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
     wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
   }): Promise<boolean | { status: 'rejected' }> => ipcRenderer.invoke('auth:storeE2EEKeys', data),
   storeE2EEKeysIfOwner: (
     data: {
       wrappingKeyBase64: string;
       preferencesKeyBase64: string;
       wrappedPrivateKeyBase64: string;
+      credentialDescriptor?: string;
     },
     owner: CredentialOwner
   ): Promise<boolean | { status: 'rejected' }> =>
@@ -1208,17 +1211,20 @@ export interface ElectronAPI {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
     wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
   }) => Promise<{ ok: true; registrationNonce: string } | { ok: false } | { status: 'rejected' }>;
   storeE2EEKeys: (data: {
     wrappingKeyBase64: string;
     preferencesKeyBase64: string;
     wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
   }) => Promise<boolean | { status: 'rejected' }>;
   storeE2EEKeysIfOwner: (
     data: {
       wrappingKeyBase64: string;
       preferencesKeyBase64: string;
       wrappedPrivateKeyBase64: string;
+      credentialDescriptor?: string;
     },
     owner: CredentialOwner
   ) => Promise<boolean | { status: 'rejected' }>;

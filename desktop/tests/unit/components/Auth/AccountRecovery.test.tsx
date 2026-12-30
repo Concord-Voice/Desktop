@@ -9,6 +9,9 @@ import { apiUrl } from '@/renderer/services/system/runtimeServerBase';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 // Queue API responses at the HTTP boundary; retain real fetch.
@@ -32,14 +35,6 @@ afterAll(() => server.close());
 // Mock crypto utilities
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
   unwrapWithRecoveryKey: vi.fn().mockResolvedValue(new ArrayBuffer(32)),
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock-wrapped-key',
-    keyDerivationSalt: 'mock-salt',
-    keyDerivationAlg: 'argon2id',
-    publicKey: {
-      // Minimal mock CryptoKey
-    },
-  }),
   exportPublicKey: vi.fn().mockResolvedValue('mock-base64'),
   rewrapRecoveryAccountKey: vi.fn().mockResolvedValue('mock-base64'),
   arrayBufferToBase64: vi.fn().mockReturnValue('mock-base64'),

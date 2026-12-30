@@ -12,6 +12,10 @@ import { PURGE_AUTH_SKEW_MESSAGE } from '@/renderer/stores/ui/privacyStore';
 // tests/unit/components/Purge/StepUp.test.tsx.
 const FIXTURE_PW = 'fixture-password-do-not-persist';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/components/Settings/MFATierSelector', () => ({
   default: () => null,
   WebAuthnCredential: {},

@@ -19,12 +19,15 @@ const vectors = {
 };
 import AccountRecovery from '@/renderer/components/Auth/AccountRecovery';
 import { apiUrl, resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
+import { deriveSplitCredential, parseDescriptor } from '@/renderer/utils/crypto/splitCredential';
+import { credentialBridge, REALM } from '../../../helpers/splitServer';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { deferred } from '../../../helpers/deferred';
 import {
   arrayBufferToBase64,
   base64ToArrayBuffer,
   exportECDHPublicKey,
+  exportPublicKey,
   generateKeyPair,
   deriveKeyArgon2id,
   unwrapPrivateKey,
@@ -48,6 +51,8 @@ import { RequesterDeviceRecoveryAttempt } from '@/renderer/services/system/devic
 const server = setupServer();
 let accountKeys: CryptoKeyPair;
 let pkcs8: ArrayBuffer;
+/** What the server says about the account next to a recovery token. */
+let accountState: Record<string, unknown>;
 let context: DeviceRecoveryContext | null;
 let pollResponse: DeviceRecoveryRequest | Record<string, unknown> | null;
 let requests: Array<{ path: string; body: Record<string, unknown> }>;
@@ -58,11 +63,16 @@ beforeAll(async () => {
   server.listen({ onUnhandledFrame: 'error' });
   accountKeys = await generateKeyPair();
   pkcs8 = await crypto.subtle.exportKey('pkcs8', accountKeys.privateKey);
+  accountState = {
+    credential: { protocol: 'legacy', realm: REALM, next_generation: 1, account_key_generation: 1 },
+    public_key: await exportPublicKey(accountKeys.publicKey),
+  };
 });
 afterAll(() => server.close());
 beforeEach(async () => {
   resetAllStores();
   resetRuntimeServerBase();
+  Object.assign(globalThis.electron!, { credential: credentialBridge() });
   context = null;
   pollResponse = null;
   requests = [];
@@ -83,6 +93,7 @@ beforeEach(async () => {
     http.post(apiUrl('/api/v1/auth/recovery/verify-code'), () =>
       HttpResponse.json({
         recovery_token: token,
+        ...accountState,
         has_trusted_devices: true,
         has_recovery_circle: false,
         has_recovery_key: false,
@@ -132,6 +143,7 @@ beforeEach(async () => {
 afterEach(() => {
   server.resetHandlers();
   vi.restoreAllMocks();
+  Object.assign(globalThis.electron!, { credential: undefined });
 });
 function retainedContext(): DeviceRecoveryContext {
   if (!context) throw new Error('Missing create context');
@@ -191,18 +203,20 @@ it('locks early approval until requester consent then acknowledges completion an
   confirm();
   await screen.findByLabelText('New Password');
   expect(requests.map((request) => request.path)).toEqual(['device-request', 'complete']);
-  const password = 'new-local-test-password'; // pragma: allowlist secret
+  const password = 'New-local-test-password'; // pragma: allowlist secret
   fireEvent.change(screen.getByLabelText('New Password'), { target: { value: password } });
   fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: password } });
   fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
   await screen.findByText('Password Reset Complete', undefined, { timeout: 6000 });
   const reset = requests.find((request) => request.path === 'reset-password')?.body;
   if (!reset) throw new Error('Missing password reset');
-  expect(reset.key_derivation_alg).toBe('argon2id');
-  const wrapping = await deriveKeyArgon2id(
+  expect(reset.key_derivation_alg).toBe('split-auth-wrap-v1');
+  const { auth, wrap: wrapping } = await deriveSplitCredential(
     password,
-    new Uint8Array(base64ToArrayBuffer(String(reset.key_derivation_salt)))
+    parseDescriptor(String(reset.credential_descriptor), REALM)
   );
+  expect(reset.new_password).toBe(auth);
+  expect(JSON.stringify(requests)).not.toContain(password);
   const recovered = await unwrapPrivateKey(
     base64ToArrayBuffer(String(reset.wrapped_private_key)),
     wrapping
@@ -397,6 +411,7 @@ it.each(['recovery-key', 'account-reset'] as const)(
         http.post(apiUrl('/api/v1/auth/recovery/verify-code'), () =>
           HttpResponse.json({
             recovery_token: token,
+            ...accountState,
             has_trusted_devices: true,
             has_recovery_circle: false,
             has_recovery_key: true,
@@ -440,7 +455,7 @@ it.each(['recovery-key', 'account-reset'] as const)(
       fireEvent.click(screen.getByRole('button', { name: 'Continue with Account Reset' }));
     }
     await screen.findByLabelText('New Password', undefined, { timeout: 6000 });
-    const password = 'synthetic-alternative-password'; // pragma: allowlist secret
+    const password = 'Synthetic-alternative-password'; // pragma: allowlist secret
     fireEvent.change(screen.getByLabelText('New Password'), { target: { value: password } });
     fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: password } });
     fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
@@ -450,7 +465,7 @@ it.each(['recovery-key', 'account-reset'] as const)(
       (request) =>
         request.path === (alternative === 'recovery-key' ? 'reset-password' : 'reset-account')
     );
-    expect(final?.body.key_derivation_alg).toBe('argon2id');
+    expect(final?.body.key_derivation_alg).toBe('split-auth-wrap-v1');
     if (alternative === 'account-reset') expect(final?.body.acknowledge_data_loss).toBe(true);
   },
   20_000
