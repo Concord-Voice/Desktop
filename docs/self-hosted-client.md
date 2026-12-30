@@ -273,10 +273,12 @@ forms without weakening CVNet (SaaS) defaults:
     `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
 - **Service invite code (`serviceInviteRequired`):** When advertised by a
   self-hosted server, registration displays a required **Service Invite Code**
-  field and transmits `service_invite_code`.
+  field and transmits `service_invite_code`. First-time Google or Apple signup
+  does not collect or send this code yet.
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
-  the corresponding URL. CVNet always displays and requires both.
+  the corresponding URL. CVNet always displays and requires both. First-time
+  Google or Apple signup always displays and requires both too.
 - **Operator local recovery tokens (`localRecoveryModes`):** When `admin_token`
   is advertised in `localRecoveryModes` (on self-hosted servers with `disabled`
   or `optional` email), **Account Recovery** supports redeeming a single-use,

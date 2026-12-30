@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, fireEvent, waitFor } from '../../../test-utils';
 import { VersionCheckError } from '@/renderer/utils/runtime/clientVersion';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import SSOPassphraseSetup from '@/renderer/components/Auth/SSOPassphraseSetup';
@@ -283,6 +283,27 @@ describe('SSOPassphraseSetup', () => {
     expect(useAuthStore.getState().communityEntryPending).toBe(true); // Desktop#61
   });
 
+  function setSelfHostedAgePolicy(agePolicy: 'enabled' | 'disabled') {
+    useClientConfigStore.setState({
+      serviceDescriptor: {
+        service: { instanceType: 'self-hosted' },
+        registration: { agePolicy },
+        capabilities: {},
+      } as unknown as ServiceDescriptorSnapshot,
+    });
+  }
+
+  it('brings the age checks back when the server turns its age policy on mid-form', () => {
+    setSelfHostedAgePolicy('disabled');
+    render(<SSOPassphraseSetup />);
+    expect(ensureAgeJurisdictionPolicyLoaded).not.toHaveBeenCalled();
+
+    act(() => setSelfHostedAgePolicy('enabled'));
+
+    expect(ensureAgeJurisdictionPolicyLoaded).toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: /16 years old/i })).toBeInTheDocument();
+  });
+
   describe('in a region with a sign-up block and an open residency question', () => {
     const unblocked = mockEstimateJurisdiction.getMockImplementation()!;
 
@@ -299,18 +320,13 @@ describe('SSOPassphraseSetup', () => {
     });
 
     it('completes sign-up with no age step when the server age policy is disabled', async () => {
-      useClientConfigStore.setState({
-        serviceDescriptor: {
-          service: { instanceType: 'self-hosted' },
-          registration: { agePolicy: 'disabled' },
-          capabilities: {},
-        } as unknown as ServiceDescriptorSnapshot,
-      });
+      setSelfHostedAgePolicy('disabled');
       // A gate left by an abandoned attempt, which this sign-up must clear.
       useJurisdictionGateStore.getState().recordSignupObligation(1, true);
       render(<SSOPassphraseSetup />);
 
       expect(screen.queryByRole('checkbox', { name: /16 years old/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/residency confirmation/i)).not.toBeInTheDocument();
       expect(ensureAgeJurisdictionPolicyLoaded).not.toHaveBeenCalled();
       fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'newcomer' } });
       for (const label of [/^passphrase$/i, /confirm passphrase/i]) {

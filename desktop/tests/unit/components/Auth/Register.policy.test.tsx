@@ -316,4 +316,22 @@ describe('Register self-hosted policies', () => {
       });
     }
   );
+
+  it('asks for residency before Google sign-up when agePolicy is enabled', async () => {
+    setTimeZone('America/Chicago');
+    setSelfHostedDescriptor({
+      emailPolicy: 'required',
+      agePolicy: 'enabled',
+      serviceInviteRequired: false,
+    });
+    useClientConfigStore.setState({
+      serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+    });
+    render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /google/i }));
+
+    expect(await screen.findByText(/confirm your residency status/i)).toBeInTheDocument();
+    expect(mockBegin).not.toHaveBeenCalled();
+  });
 });
