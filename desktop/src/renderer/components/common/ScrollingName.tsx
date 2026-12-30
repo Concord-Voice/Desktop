@@ -29,7 +29,10 @@ const ScrollingName: React.FC<Readonly<ScrollingNameProps>> = ({ name, className
     const full = text.scrollWidth;
     // Scrolling changes the layout measured here, and both widths are rounded. The slack keeps a
     // name within a pixel of its box from flipping between the two states on every render.
-    setOverflowWidth((prev) => (full > box.clientWidth + (prev ? -1 : 1) ? full : 0));
+    setOverflowWidth((prev) => {
+      const slack = prev ? -1 : 1;
+      return full > box.clientWidth + slack ? full : 0;
+    });
   }, []);
 
   // Every render: a rename or the bold active state changes the text, not the box.
