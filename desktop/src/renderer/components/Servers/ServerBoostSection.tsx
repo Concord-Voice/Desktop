@@ -47,16 +47,24 @@ import type { Server } from '../../types/server';
 import {
   checkServerYearSavesMonth,
   formatPriceCents,
+  formatSlots,
   formatUploadCap,
   serverTierLabel,
   TIER_HIGHLIGHTS,
 } from './serverBoostCopy';
 import './ServerBoostSection.css';
 
+/** Focus target for "See plans". */
+export const SERVER_BOOST_PLANS_ID = 'section-server-boost-plans';
+
 interface ServerBoostSectionProps {
   server: Server;
   isOwner: boolean;
   canManageBilling?: boolean;
+  /** False for a viewer who may see the tier and perks, but not the plans or the pool. */
+  showBilling?: boolean;
+  /** The Perks card, shown between the current tier and the plans. */
+  perks?: React.ReactNode;
 }
 
 interface PendingStepUp {
@@ -244,6 +252,8 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   server,
   isOwner,
   canManageBilling = true,
+  showBilling = true,
+  perks,
 }) => {
   const [status, setStatus] = useState<ServerBillingStatusResponse | null>(null);
   const [plans, setPlans] = useState<ServerPlansResponse | null>(null);
@@ -290,6 +300,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   }, [canManageBilling, server.id]);
 
   useEffect(() => {
+    if (!showBilling) return;
     let active = true;
     void (async () => {
       if (active) {
@@ -299,7 +310,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
     return () => {
       active = false;
     };
-  }, [loadData]);
+  }, [loadData, showBilling]);
 
   const refreshAfterBilling = useCallback(async () => {
     const ctx = captureApiRequestContext();
@@ -347,6 +358,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   }, [canManageBilling, server.id]);
 
   useEffect(() => {
+    if (!showBilling) return;
     const ws = getWebSocketService();
     const unsubPool = ws.on('afterburner_pool_updated', (msg) => {
       if (msg.data.server_id === server.id) {
@@ -362,7 +374,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
       unsubPool();
       unsubBoost();
     };
-  }, [refreshAfterBilling, server.id]);
+  }, [refreshAfterBilling, server.id, showBilling]);
 
   const launchBillingUrl = async (kind: 'checkout' | 'portal', url: string) => {
     const outcome = await openBillingSheet(kind, url);
@@ -575,237 +587,258 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
   const yearSavesMonth = checkServerYearSavesMonth(plans);
 
   return (
-    <div ref={sectionRef} className="settings-section" id="section-server-boost">
-      <h2 className="settings-section-title">Server Boost</h2>
+    <>
+      <div className="settings-section" id="section-server-boost">
+        <h2 className="settings-section-title">
+          {currentTier === 'selfhost' ? 'Server Perks' : 'Server Boost'}
+        </h2>
 
-      <div className="server-boost-status-card" data-testid="server-boost-status-card">
-        <div className="server-boost-status-header">
-          <div className="server-boost-status-info">
-            <span className="server-boost-status-title">
-              <Zap size={16} className="server-boost-status-icon" aria-hidden="true" />
-              Current Tier: {serverTierLabel(currentTier)}
-            </span>
-            <span className="settings-row-hint">
-              Upload limit: {formatUploadCap(ent.maxUploadBytes)}
-              {ent.videoFloor
-                ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor`
-                : ''}
-            </span>
+        <div className="server-boost-status-card" data-testid="server-boost-status-card">
+          <div className="server-boost-status-header">
+            <div className="server-boost-status-info">
+              <span className="server-boost-status-title">
+                <Zap size={16} className="server-boost-status-icon" aria-hidden="true" />
+                Current Tier: {serverTierLabel(currentTier)}
+              </span>
+              <span className="settings-row-hint">
+                Upload limit: {formatUploadCap(ent.maxUploadBytes)}
+                {ent.videoFloor
+                  ? ` · ${ent.videoFloor.height}p${ent.videoFloor.fps} video floor`
+                  : ''}
+              </span>
+            </div>
           </div>
-        </div>
-        {(ent.allowAnimatedIcon || ent.allowServerTag) && (
           <div className="server-boost-entitlement-pills">
+            <span className="server-boost-pill">
+              {formatSlots(ent.maxCustomEmoji, 'emoji slots')}
+            </span>
+            <span className="server-boost-pill">{formatSlots(ent.maxStickers, 'stickers')}</span>
+            <span className="server-boost-pill">
+              {formatSlots(ent.maxSoundboards, 'soundboard sounds')}
+            </span>
             {ent.allowAnimatedIcon && (
               <span className="server-boost-pill">Animated icon &amp; banner</span>
             )}
             {ent.allowServerTag && (
-              <span className="server-boost-pill">Server Tag &amp; Vanity Invite</span>
+              <span className="server-boost-pill">Server Tag &amp; Custom Invite Link</span>
             )}
           </div>
-        )}
+        </div>
       </div>
 
-      {error && <ErrorBanner error={error} />}
+      {perks}
 
-      {loading ? (
-        <div className="settings-loading-row">
-          <LoadingSpinner size="small" inline /> Loading server boost status...
-        </div>
-      ) : (
-        <>
-          {sub && (
-            <div className="settings-card" data-testid="server-active-subscription">
-              <div className="settings-row">
-                <div className="settings-row-info">
-                  <span className="settings-row-label">
-                    Active Subscription ({serverTierLabel(sub.tier)})
-                  </span>
-                  <span className="settings-row-hint">
-                    Status: {sub.status}
-                    {sub.source === 'bundle_slot' ? " · Included with a member's bundle plan" : ''}
-                    {sub.source === 'afterburner' ? ' · Funded by Afterburner pool' : ''}
-                    {formatPeriodEndHint(sub)}
-                    {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
-                  </span>
-                </div>
-                <div className="server-settings-actions">
-                  {sub.is_payer && sub.can_open_portal && launcherAvailable && (
-                    <button
-                      type="button"
-                      className="server-settings-submit-btn"
-                      disabled={busyAction !== null}
-                      onClick={handlePortal}
-                    >
-                      Manage Billing
-                    </button>
+      {showBilling && (
+        <div ref={sectionRef} tabIndex={-1} className="settings-section" id={SERVER_BOOST_PLANS_ID}>
+          <h2 className="settings-section-title">
+            {canManageBilling ? 'Plans and Afterburner' : 'Afterburner'}
+          </h2>
+
+          {error && <ErrorBanner error={error} />}
+
+          {loading ? (
+            <div className="settings-loading-row">
+              <LoadingSpinner size="small" inline /> Loading server boost status...
+            </div>
+          ) : (
+            <>
+              {sub && (
+                <div className="settings-card" data-testid="server-active-subscription">
+                  <div className="settings-row">
+                    <div className="settings-row-info">
+                      <span className="settings-row-label">
+                        Active Subscription ({serverTierLabel(sub.tier)})
+                      </span>
+                      <span className="settings-row-hint">
+                        Status: {sub.status}
+                        {sub.source === 'bundle_slot'
+                          ? " · Included with a member's bundle plan"
+                          : ''}
+                        {sub.source === 'afterburner' ? ' · Funded by Afterburner pool' : ''}
+                        {formatPeriodEndHint(sub)}
+                        {sub.cancel_at_period_end ? ' · Cancels at period end' : ''}
+                      </span>
+                    </div>
+                    <div className="server-settings-actions">
+                      {sub.is_payer && sub.can_open_portal && launcherAvailable && (
+                        <button
+                          type="button"
+                          className="server-settings-submit-btn"
+                          disabled={busyAction !== null}
+                          onClick={handlePortal}
+                        >
+                          Manage Billing
+                        </button>
+                      )}
+                      {sub.can_cancel_at_period_end && !confirmCancel && (
+                        <button
+                          type="button"
+                          className="invite-copy-btn"
+                          disabled={busyAction !== null}
+                          onClick={() => setConfirmCancel(true)}
+                        >
+                          Cancel at Period End
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {boostSummary?.can_toggle_credit && (
+                    <div className="settings-row">
+                      <div className="settings-row-info">
+                        <span id="booster-credit-toggle-label" className="settings-row-label">
+                          Show my name as server booster
+                        </span>
+                        <span className="settings-row-hint">
+                          Display your name and avatar on this server&apos;s boost card.
+                        </span>
+                      </div>
+                      <ToggleSwitch
+                        checked={boostSummary.show_booster_credit}
+                        onChange={(next) => void handleToggleBoosterCredit(next)}
+                        disabled={busyAction !== null}
+                        ariaLabelledBy="booster-credit-toggle-label"
+                      />
+                    </div>
                   )}
-                  {sub.can_cancel_at_period_end && !confirmCancel && (
-                    <button
-                      type="button"
-                      className="invite-copy-btn"
-                      disabled={busyAction !== null}
-                      onClick={() => setConfirmCancel(true)}
-                    >
-                      Cancel at Period End
-                    </button>
+                  {confirmCancel && (
+                    <div className="settings-row">
+                      <span className="settings-row-hint">
+                        This stops renewal at the end of the current billing period.
+                      </span>
+                      <div className="server-settings-actions">
+                        <button
+                          type="button"
+                          className="server-settings-submit-btn"
+                          disabled={busyAction !== null}
+                          onClick={handleCancel}
+                        >
+                          Confirm Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="invite-copy-btn"
+                          disabled={busyAction !== null}
+                          onClick={() => setConfirmCancel(false)}
+                        >
+                          Keep Boost
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-              {boostSummary?.can_toggle_credit && (
-                <div className="settings-row">
+              )}
+
+              {status?.can_setup_subscription && (
+                <div className="server-boost-picker" data-testid="server-boost-plans">
+                  {!launcherAvailable && (
+                    <div className="settings-row">
+                      <span className="settings-row-hint">
+                        Billing launcher unavailable in this shell version.
+                      </span>
+                    </div>
+                  )}
+                  <div className="server-boost-picker-header">
+                    <span className="settings-row-label">Choose a Mach Tier</span>
+                    <fieldset className="server-boost-interval-group" aria-label="Billing interval">
+                      <button
+                        type="button"
+                        className={`server-boost-interval-btn${interval === 'month' ? ' active' : ''}`}
+                        aria-pressed={interval === 'month'}
+                        onClick={() => setInterval('month')}
+                      >
+                        Monthly
+                      </button>
+                      <button
+                        type="button"
+                        className={`server-boost-interval-btn${interval === 'year' ? ' active' : ''}`}
+                        aria-pressed={interval === 'year'}
+                        onClick={() => setInterval('year')}
+                      >
+                        <span>Yearly</span>
+                        {yearSavesMonth && (
+                          <span className="server-boost-save-badge">1 month free</span>
+                        )}
+                      </button>
+                    </fieldset>
+                  </div>
+
+                  <div className="server-boost-plan-grid">
+                    {filteredPlans.map((p) => (
+                      <ServerBoostPlanCard
+                        key={`${p.plan}-${p.interval}`}
+                        entry={p}
+                        otherEntry={plans?.plans.find(
+                          (other) => other.plan === p.plan && other.interval === otherInterval
+                        )}
+                        foundersActive={plans?.founders.active === true}
+                        yearSavesMonth={yearSavesMonth}
+                        busyAction={busyAction}
+                        purchaseAvailable={plans?.purchase_available === true}
+                        launcherAvailable={launcherAvailable}
+                        onCheckout={(plan) => void handleCheckout(plan)}
+                      />
+                    ))}
+                  </div>
+
+                  {plans?.founders.active && (
+                    <p className="server-boost-founders-note">
+                      Founders rate: 50% off for as long as the boost stays active.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isOwner && (
+                <div className="settings-row" id="section-role-subscription-delegation">
                   <div className="settings-row-info">
-                    <span id="booster-credit-toggle-label" className="settings-row-label">
-                      Show my name as server booster
+                    <span id="delegation-toggle-label" className="settings-row-label">
+                      Allow Role Subscription Management
                     </span>
                     <span className="settings-row-hint">
-                      Display your name and avatar on this server&apos;s boost card.
+                      Allow members with the Manage Server Subscription permission to set up a Mach
+                      boost for this server. Existing subscription billing remains payer-controlled.
                     </span>
                   </div>
                   <ToggleSwitch
-                    checked={boostSummary.show_booster_credit}
-                    onChange={(next) => void handleToggleBoosterCredit(next)}
+                    checked={delegationChecked}
+                    onChange={handleToggleDelegation}
                     disabled={busyAction !== null}
-                    ariaLabelledBy="booster-credit-toggle-label"
+                    ariaLabelledBy="delegation-toggle-label"
                   />
                 </div>
               )}
-              {confirmCancel && (
-                <div className="settings-row">
-                  <span className="settings-row-hint">
-                    This stops renewal at the end of the current billing period.
-                  </span>
-                  <div className="server-settings-actions">
-                    <button
-                      type="button"
-                      className="server-settings-submit-btn"
-                      disabled={busyAction !== null}
-                      onClick={handleCancel}
-                    >
-                      Confirm Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="invite-copy-btn"
-                      disabled={busyAction !== null}
-                      onClick={() => setConfirmCancel(false)}
-                    >
-                      Keep Boost
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
-          {status?.can_setup_subscription && (
-            <div className="server-boost-picker" data-testid="server-boost-plans">
-              {!launcherAvailable && (
-                <div className="settings-row">
-                  <span className="settings-row-hint">
-                    Billing launcher unavailable in this shell version.
-                  </span>
-                </div>
-              )}
-              <div className="server-boost-picker-header">
-                <span className="settings-row-label">Choose a Mach Tier</span>
-                <fieldset className="server-boost-interval-group" aria-label="Billing interval">
-                  <button
-                    type="button"
-                    className={`server-boost-interval-btn${interval === 'month' ? ' active' : ''}`}
-                    aria-pressed={interval === 'month'}
-                    onClick={() => setInterval('month')}
-                  >
-                    Monthly
-                  </button>
-                  <button
-                    type="button"
-                    className={`server-boost-interval-btn${interval === 'year' ? ' active' : ''}`}
-                    aria-pressed={interval === 'year'}
-                    onClick={() => setInterval('year')}
-                  >
-                    <span>Yearly</span>
-                    {yearSavesMonth && (
-                      <span className="server-boost-save-badge">1 month free</span>
-                    )}
-                  </button>
-                </fieldset>
-              </div>
-
-              <div className="server-boost-plan-grid">
-                {filteredPlans.map((p) => (
-                  <ServerBoostPlanCard
-                    key={`${p.plan}-${p.interval}`}
-                    entry={p}
-                    otherEntry={plans?.plans.find(
-                      (other) => other.plan === p.plan && other.interval === otherInterval
-                    )}
-                    foundersActive={plans?.founders.active === true}
-                    yearSavesMonth={yearSavesMonth}
-                    busyAction={busyAction}
-                    purchaseAvailable={plans?.purchase_available === true}
-                    launcherAvailable={launcherAvailable}
-                    onCheckout={(plan) => void handleCheckout(plan)}
-                  />
-                ))}
-              </div>
-
-              {plans?.founders.active && (
-                <p className="server-boost-founders-note">
-                  Founders rate: 50% off for as long as the boost stays active.
-                </p>
-              )}
-            </div>
-          )}
-
-          {isOwner && (
-            <div className="settings-row" id="section-role-subscription-delegation">
-              <div className="settings-row-info">
-                <span id="delegation-toggle-label" className="settings-row-label">
-                  Allow Role Subscription Management
-                </span>
-                <span className="settings-row-hint">
-                  Allow members with the Manage Server Subscription permission to set up a Mach
-                  boost for this server. Existing subscription billing remains payer-controlled.
-                </span>
-              </div>
-              <ToggleSwitch
-                checked={delegationChecked}
-                onChange={handleToggleDelegation}
-                disabled={busyAction !== null}
-                ariaLabelledBy="delegation-toggle-label"
+              <AfterburnerPoolPanel
+                server={server}
+                isOwner={isOwner}
+                hasNonAfterburnerSub={Boolean(sub && sub.source !== 'afterburner')}
+                afterburner={afterburner}
+                busyAction={busyAction}
+                setBusyAction={setBusyAction}
+                setError={setError}
+                launcherAvailable={launcherAvailable}
+                tierLabel={serverTierLabel}
+                formatCents={(cents) => formatPriceCents(cents)}
+                stepUpSeedFromError={billingStepUpSeed}
+                errorStatusBody={(err) =>
+                  err instanceof ServerBillingApiError
+                    ? { status: err.status, rawBody: err.rawBody }
+                    : null
+                }
+                onRequestStepUp={(req) =>
+                  setPendingStepUp({
+                    ...req,
+                    onSuccess: () => {
+                      setPendingStepUp(null);
+                      req.onSuccess();
+                    },
+                  })
+                }
+                onRefresh={refreshAfterBilling}
               />
-            </div>
+            </>
           )}
-
-          <AfterburnerPoolPanel
-            server={server}
-            isOwner={isOwner}
-            hasNonAfterburnerSub={Boolean(sub && sub.source !== 'afterburner')}
-            afterburner={afterburner}
-            busyAction={busyAction}
-            setBusyAction={setBusyAction}
-            setError={setError}
-            launcherAvailable={launcherAvailable}
-            tierLabel={serverTierLabel}
-            formatCents={(cents) => formatPriceCents(cents)}
-            stepUpSeedFromError={billingStepUpSeed}
-            errorStatusBody={(err) =>
-              err instanceof ServerBillingApiError
-                ? { status: err.status, rawBody: err.rawBody }
-                : null
-            }
-            onRequestStepUp={(req) =>
-              setPendingStepUp({
-                ...req,
-                onSuccess: () => {
-                  setPendingStepUp(null);
-                  req.onSuccess();
-                },
-              })
-            }
-            onRefresh={refreshAfterBilling}
-          />
-        </>
+        </div>
       )}
 
       {pendingStepUp && (
@@ -824,7 +857,7 @@ const ServerBoostSection: React.FC<ServerBoostSectionProps> = ({
           focusFallback={() => sectionRef.current}
         />
       )}
-    </div>
+    </>
   );
 };
 

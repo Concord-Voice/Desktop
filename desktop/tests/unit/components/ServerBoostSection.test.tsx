@@ -126,7 +126,7 @@ describe('ServerBoostSection', () => {
     expect(mach2Card).toHaveTextContent('$14.99/month');
     expect(mach2Card).toHaveTextContent('1440p60 video floor & studio audio');
     expect(mach2Card).toHaveTextContent('512 MiB file uploads');
-    expect(mach2Card).toHaveTextContent('Server Tag, Vanity Invite & animated icon/banner');
+    expect(mach2Card).toHaveTextContent('Server Tag, Custom Invite Link & animated icon/banner');
 
     const mach3Card = screen.getByTestId('server-boost-plan-mach3');
     expect(mach3Card).toHaveTextContent('Mach 3');
@@ -134,7 +134,7 @@ describe('ServerBoostSection', () => {
     expect(mach3Card).toHaveTextContent('$34.99/month');
     expect(mach3Card).toHaveTextContent('4K60 video floor & studio audio');
     expect(mach3Card).toHaveTextContent('1 GiB file uploads');
-    expect(mach3Card).toHaveTextContent('Server Tag, Vanity Invite & animated icon/banner');
+    expect(mach3Card).toHaveTextContent('Server Tag, Custom Invite Link & animated icon/banner');
 
     expect(screen.getByTestId('server-boost-plans')).not.toHaveTextContent(/emoji/i);
     expect(screen.getByText('Allow Role Subscription Management')).toBeInTheDocument();

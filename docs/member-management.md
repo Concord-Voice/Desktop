@@ -1,6 +1,6 @@
 # Managing server members
 
-Open **Server Settings**, then select **Members**. Moderators only see this
+Open **Server Settings**, then select **User Management** and the **Members** tab. Moderators only see this
 section when their server permissions allow an available action.
 
 ## Find members

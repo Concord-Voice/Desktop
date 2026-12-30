@@ -3,7 +3,128 @@
 @import '../Auth/AuthForm.css';
 @import './CreateServerModal.css';
 
-/* ─── General Section ─── */
+/* ─── Sidebar groups ─── */
+
+.server-settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+
+.server-settings-nav-label {
+  padding: 0 12px 4px;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+}
+
+/* ─── User Management tabs ─── */
+
+.server-settings-tabs {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* The tab strip draws the line under the title. */
+.settings-section-title:has(+ .server-settings-tabs) {
+  margin-bottom: 0;
+  border-bottom: none;
+}
+
+.server-settings-tab {
+  min-height: 40px;
+  padding: 8px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: calc(15px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.server-settings-tab:hover,
+.server-settings-tab[aria-selected='true'] {
+  color: var(--text-primary);
+}
+
+.server-settings-tab[aria-selected='true'] {
+  border-bottom-color: var(--accent-primary);
+}
+
+/* ─── Save bar ─── */
+
+/* No box of its own while clean, but in the layout tree: its live region must stay mounted. */
+.server-settings-save-bar--dirty,
+.server-settings-save-bar:has(.server-settings-save-bar__success:not(:empty)) {
+  position: sticky;
+  /* Sticks to the edge of the scroller, past its 32px padding. */
+  bottom: -32px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--accent-primary);
+  border-radius: 12px;
+  background: var(--bg-tertiary);
+}
+
+.server-settings-save-bar__text,
+.server-settings-save-bar__error,
+.server-settings-save-bar__success:not(:empty) {
+  flex: 1 1 200px;
+  color: var(--text-primary);
+  font-size: calc(14px * var(--font-scale, 1));
+}
+
+.server-settings-save-bar__error {
+  color: var(--text-error-strong);
+}
+
+.server-settings-save-bar [aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* A field that takes focus scrolls clear of the bar. */
+.settings-page-content:has(.server-settings-save-bar--dirty) {
+  scroll-padding-bottom: 96px;
+}
+
+/* A quiet button that opens another place in Settings. */
+.server-settings-link-btn {
+  padding: 8px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.server-settings-link-btn:hover {
+  border-color: var(--accent-primary);
+}
+
+.server-settings-link-btn:focus-visible,
+.server-settings-tab:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+/* ─── Overview Section ─── */
 
 .server-settings-form {
   display: flex;
@@ -11,7 +132,19 @@
   gap: 24px;
 }
 
-/* ─── Invite Code Section ─── */
+/* ─── Invites Section ─── */
+
+.server-settings-invite-code {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 16px;
+}
+
+.server-settings-invite-link {
+  padding: 16px 0 0;
+  border-top: 1px solid var(--border-color);
+}
 
 .invite-code-row {
   display: flex;
@@ -80,15 +213,6 @@
 .server-settings-invite-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
-}
-
-/* ─── Content Safety ─── */
-
-.settings-permission-note {
-  margin-top: 4px;
-  color: var(--text-secondary);
-  font-style: italic;
-  opacity: 0.75;
 }
 
 /* ─── Action Buttons ─── */

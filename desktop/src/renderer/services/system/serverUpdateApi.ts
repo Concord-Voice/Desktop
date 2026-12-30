@@ -68,7 +68,7 @@ type ServerBefore = Pick<
 >;
 
 function changedImage(field: ImageField, current: string | undefined): string | null | undefined {
-  if (field.removed) return null;
+  if (field.removed) return current ? null : undefined;
   return field.imageUrl && field.imageUrl !== current ? field.imageUrl : undefined;
 }
 
@@ -104,7 +104,7 @@ export function buildServerUpdateBody(
   if (icon !== undefined) body.icon_url = icon;
   const banner = changedImage(form.banner, server.banner_url);
   if (banner !== undefined) body.banner_url = banner;
-  if (form.allowEmbeddedContent !== server.allow_embedded_content) {
+  if (form.allowEmbeddedContent !== Boolean(server.allow_embedded_content)) {
     body.allow_embedded_content = form.allowEmbeddedContent;
   }
   if (
