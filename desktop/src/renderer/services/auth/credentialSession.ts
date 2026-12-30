@@ -272,7 +272,9 @@ export async function settleRestoredSession(
   emailPolicy: EmailPolicy,
   selection: RuntimeServerSelection
 ): Promise<void> {
-  const names = [user.id, user.email, user.username].filter((name) => name !== undefined);
+  const names = [user.id, user.email, user.username].filter(
+    (name): name is string => !!name?.trim()
+  );
   try {
     const known = await globalThis.electron?.credential?.recallAccount(names, selection.apiBase);
     const text = user.email || (emailPolicy === 'required' ? '' : user.username);
@@ -285,7 +287,7 @@ export async function settleRestoredSession(
   await rememberAccount(names, keys, selection);
 }
 
-const wipe = (bytes: ArrayBuffer): void => void new Uint8Array(bytes).fill(0);
+const wipe = (bytes: ArrayBuffer) => new Uint8Array(bytes).fill(0);
 
 // ---- Upgrade -------------------------------------------------------------------------------
 

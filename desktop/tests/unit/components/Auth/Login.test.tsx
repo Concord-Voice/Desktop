@@ -2833,7 +2833,7 @@ describe('Login', () => {
       vi.mocked(explainRefusal).mockResolvedValueOnce(' Restart the app.');
       mockFetch.mockResolvedValueOnce(answer({ error: 'Invalid credentials' }, 401));
       await signIn();
-      await screen.findByText('Invalid credentials. Restart the app.');
+      expect(await screen.findByText('Invalid credentials. Restart the app.')).toBeInTheDocument();
     });
   });
 });

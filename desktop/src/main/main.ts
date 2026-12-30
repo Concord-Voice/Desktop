@@ -249,7 +249,7 @@ import {
   showSaasForDeepLink,
 } from './shellWindow';
 import { runConnectionMigration } from './connectionMigration';
-import { readApprovalsFile } from './selfHostedApprovals';
+import { areApprovalsUnusable, readApprovalsFile } from './selfHostedApprovals';
 import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/connectionIdentity';
 import {
   IPC_CONTRACT_VERSION,
@@ -2358,7 +2358,10 @@ app.whenReady().then(async () => {
       clearReachability,
     },
   });
-  registerCredentialIpc({ window: shellWindow, savedOrigins: savedServerOrigins });
+  registerCredentialIpc({
+    window: shellWindow,
+    savedOrigins: () => (areApprovalsUnusable() ? null : savedServerOrigins()),
+  });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.
   // `audiocapHost`'s `retire()` is the only caller, and it never calls this for a stop, a

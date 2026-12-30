@@ -24,8 +24,11 @@ import { registerIpc } from './registry';
 
 export interface CredentialIpcDeps {
   window(): BaseWindow | null;
-  /** Every address the app keeps a connection for, Hosted and signed-out ones included. */
-  savedOrigins(): readonly string[];
+  /**
+   * Every address the app keeps a connection for, Hosted and signed-out ones included. Null
+   * when the list cannot be read.
+   */
+  savedOrigins(): readonly string[] | null;
 }
 
 const no = <R extends string>(reason: R): { status: 'rejected'; reason: R } => ({
@@ -71,7 +74,7 @@ export function realmDialog(
         detail:
           (question.others.length > 0
             ? `This device does not know the identity of these servers yet:\n${list(question.others)}\n\n`
-            : 'The list of known server identities on this device was damaged.\n\n') +
+            : 'The list of servers or of their identities on this device was damaged.\n\n') +
           `So the app cannot tell whether ${origin} uses the identity of another server. Continue only if you trust this address.`,
       };
   }

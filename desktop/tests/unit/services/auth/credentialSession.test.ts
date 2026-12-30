@@ -199,6 +199,14 @@ describe('credentialSession', () => {
       expect(server.sent(SETTINGS)).toEqual([JSON.stringify({ email: EMAIL })]);
     });
 
+    it('asks for an account without an email address by its username', async () => {
+      bridge.recallAccount.mockResolvedValue({ status: 'rejected', reason: 'no-realm' });
+      const keys = await legacyKeys();
+      await settleRestoredSession({ ...user, email: '' }, keys, 'disabled', selection());
+      expect(bridge.recallAccount).toHaveBeenCalledWith([USER_ID, 'me'], 'https://chat.example');
+      expect(server.sent(SETTINGS)).toEqual([JSON.stringify({ identifier: 'me' })]);
+    });
+
     it('keeps the session and the key when the server is refused', async () => {
       bridge.recallAccount.mockResolvedValue({ status: 'rejected', reason: 'no-realm' });
       bridge.claimRealm.mockResolvedValue({ status: 'rejected', reason: 'declined' });

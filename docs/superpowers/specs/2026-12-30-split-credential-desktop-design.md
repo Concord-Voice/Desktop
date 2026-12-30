@@ -19,6 +19,7 @@ Two rules shape everything below:
 | `services/auth/credentialSettings.ts` | asks for the settings, validates the answer, claims the realm                                                  |
 | `services/auth/credentialSession.ts`  | sign-in with the new fields, upgrade, automatic second sign-in                                                 |
 | `services/auth/passwordProof.ts`      | turns a typed password into `auth` for a confirmation, and makes a new credential for every flow that sets one |
+| `services/auth/confirmPassword.ts`    | sends a confirmation request with the `auth` text of a typed password                                          |
 | `main/credentialRealms.ts`            | the realm of each server address, one file for all connections                                                 |
 | `main/accountMemory.ts`               | what this device knows about each account: split mark and public key                                           |
 
@@ -137,7 +138,7 @@ When the unlock screen finds a split key, the order is: read the key answer, cla
 
 ## 8. Confirmations and new passwords
 
-Every screen that asks for the password uses `passwordProof`. With a stored descriptor it checks that the descriptor's realm is the claimed one, derives `auth`, and sends that.
+Every screen that asks for the password uses `passwordProof`, a confirmation through `confirmPassword`. With a stored descriptor it checks that the descriptor's realm is the claimed one, derives `auth`, and sends that.
 
 Without a descriptor the session is from before the update. The app asks for the settings first. On 404 it says "This server needs an update" and keeps the session, because the user could not sign in again. Only when the settings arrive does it say "Sign out and sign in again to continue". A restored legacy session keeps working until then and upgrades at the next sign-in.
 

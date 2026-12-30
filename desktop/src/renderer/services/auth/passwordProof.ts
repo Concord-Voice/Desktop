@@ -30,7 +30,7 @@ import type { RuntimeServerSelection } from '../system/runtimeServerBase';
 import type { SignInAttempt } from './credentialSession';
 import { SERVER_TOO_OLD, SignInStoppedError, claimRealm } from './credentialSettings';
 
-const CHARACTER_TYPES = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
+const CHARACTER_TYPES = [/[A-Z]/, /[a-z]/, /\d/, /[^A-Za-z0-9]/];
 
 /** The rule that the server cannot apply to a password it never sees. */
 export function passwordProblem(password: string): string | null {

@@ -14,7 +14,6 @@ const FILE = 'account-memory.json';
 const MAX_GROUPS = 256;
 const MAX_NAMES_PER_GROUP = 1024;
 const MAX_NAMES = 4;
-const MAX_NAME_LENGTH = 320;
 const SHA256 = /^[0-9a-f]{64}$/;
 /** A public key as the server sends it: base64 of an RSA-4096 SPKI is about 740 characters. */
 const PUBLIC_KEY = /^[A-Za-z0-9+/]{64,2048}={0,2}$/;
@@ -65,19 +64,33 @@ function hashName(scope: string, name: string): string {
   return createHash('sha256').update(`${scope}\0${name.trim().toLowerCase()}`).digest('hex');
 }
 
-export function isNameList(v: unknown): v is readonly string[] {
-  return (
-    Array.isArray(v) &&
-    v.length > 0 &&
-    v.length <= MAX_NAMES &&
-    v.every((n) => typeof n === 'string' && n.length <= MAX_NAME_LENGTH && n.trim() !== '')
-  );
-}
+/**
+ * Any length, and also none: most names come from the server, and one that it spoils must not
+ * keep the app from remembering the others or the key. Only hashes are stored.
+ */
+export const isNameList = (v: unknown): v is readonly string[] =>
+  Array.isArray(v) && v.length <= MAX_NAMES && v.every((n) => typeof n === 'string');
 
 function load(): MemoryFile | 'unreadable' | 'damaged' {
   const file = readStrictJson(FILE, isMemoryFile);
   if (file.status === 'ok') return file.value;
   return file.status === 'missing' ? EMPTY : file.status;
+}
+
+function keysOf(
+  memory: MemoryFile,
+  origins: readonly string[],
+  names: readonly string[]
+): string[] {
+  const keys = new Set<string>();
+  for (const address of origins) {
+    if (!Object.hasOwn(memory.keys, address)) continue;
+    for (const name of names) {
+      const key = memory.keys[address][hashName(address, name)];
+      if (key !== undefined) keys.add(key);
+    }
+  }
+  return [...keys];
 }
 
 /**
@@ -92,15 +105,7 @@ export function recallAccount(origin: string, names: readonly string[]): Account
   const at = realmAt(origin);
   if (at === null) return { status: 'rejected', reason: 'no-realm' };
   const marks = Object.hasOwn(memory.split, at.realm) ? memory.split[at.realm] : [];
-  const publicKeys = new Set<string>();
   const serverKeys = new Set<string>();
-  for (const address of at.origins) {
-    if (!Object.hasOwn(memory.keys, address)) continue;
-    for (const name of names) {
-      const key = memory.keys[address][hashName(address, name)];
-      if (key !== undefined) publicKeys.add(key);
-    }
-  }
   for (const [address, entries] of Object.entries(memory.keys)) {
     if ((realmAt(address)?.realm ?? at.realm) !== at.realm) continue;
     for (const key of Object.values(entries)) serverKeys.add(key);
@@ -108,7 +113,7 @@ export function recallAccount(origin: string, names: readonly string[]): Account
   return {
     status: 'ok',
     split: names.some((name) => marks.includes(hashName(at.realm, name))),
-    publicKeys: [...publicKeys],
+    publicKeys: keysOf(memory, at.origins, names),
     serverKeys: [...serverKeys],
   };
 }
@@ -127,7 +132,9 @@ export function rememberAccount(
   const memory = load();
   if (typeof memory === 'string') return memory;
   const known = Object.hasOwn(memory.keys, origin) ? memory.keys[origin] : {};
-  const offered = Object.fromEntries(names.map((name) => [hashName(origin, name), publicKey]));
+  // Without a name, the entry is named after the key: see rememberSavedKey.
+  const entryNames = names.length > 0 ? names : [publicKey];
+  const offered = Object.fromEntries(entryNames.map((name) => [hashName(origin, name), publicKey]));
   let next: MemoryFile = {
     ...memory,
     keys: { ...memory.keys, [origin]: split ? { ...known, ...offered } : { ...offered, ...known } },
@@ -176,7 +183,7 @@ export async function rememberSavedKey(
     const keys = await custody.restoreE2EEKeys();
     if (!keys) return;
     const publicKey = publicKeyOf(keys);
-    const refusal = rememberAccount(origin, [publicKey], publicKey, false);
+    const refusal = rememberAccount(origin, [], publicKey, false);
     if (refusal !== null) console.warn(`Could not remember the saved account: ${refusal}`);
   } catch {
     console.warn('Could not remember the saved account');

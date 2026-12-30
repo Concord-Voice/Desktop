@@ -26,6 +26,8 @@ function approvalsPath(): string {
 }
 
 let cache: ApprovalRecord[] | null = null;
+/** The file is there, but the last read could not use it. */
+let unusable = false;
 
 /**
  * `scheme://host:port` for the longest host normalizeSelfHostedUrl will accept (RFC 1035
@@ -91,7 +93,8 @@ export function readApprovalsFile(): ApprovalRecord[] {
   let raw: string;
   try {
     raw = fs.readFileSync(approvalsPath(), 'utf8'); // missing file is normal (first run)
-  } catch {
+  } catch (error) {
+    unusable = (error as NodeJS.ErrnoException).code !== 'ENOENT';
     cache = [];
     return cache;
   }
@@ -103,10 +106,18 @@ export function readApprovalsFile(): ApprovalRecord[] {
     if (parsed.approvals.length > MAX_RECORDS) throw new Error('too many records');
     if (!parsed.approvals.every(isValidRecord)) throw new Error('record');
     cache = parsed.approvals;
+    unusable = false;
   } catch {
+    unusable = true;
     cache = []; // do not salvage valid-looking entries: partial recovery of a trust file is a trust bug
   }
   return cache;
+}
+
+/** Whether the empty set of `readApprovalsFile` means "cannot tell" instead of "none". */
+export function areApprovalsUnusable(): boolean {
+  readApprovalsFile();
+  return unusable;
 }
 
 /** Atomic 0o600 write + re-read-verify. Returns false on any failure; leaves cache unchanged. */

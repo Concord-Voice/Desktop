@@ -38,6 +38,13 @@ describe('credentialRealms', () => {
     });
   });
 
+  it('asks for a new address when the saved servers cannot be read', () => {
+    expect(decideRealm(A, R1, null)).toEqual({
+      status: 'ask',
+      question: { kind: 'unproven', others: [] },
+    });
+  });
+
   it('continues for the same realm, whatever else is saved', () => {
     storeRealm(A, R1);
     storeRealm(B, R1);

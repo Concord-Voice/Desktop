@@ -42,11 +42,14 @@ function isRealmsFile(v: unknown): v is RealmsFile {
 
 const read = (): StrictRead<RealmsFile> => readStrictJson(FILE, isRealmsFile);
 
-/** What to do with `realm` at `origin`. `saved`: every address the app keeps a connection for. */
+/**
+ * What to do with `realm` at `origin`. `saved`: every address the app keeps a connection for, or
+ * null when that is not known, which asks.
+ */
 export function decideRealm(
   origin: string,
   realm: string,
-  saved: readonly string[]
+  saved: readonly string[] | null
 ): RealmDecision {
   const file = read();
   if (file.status === 'unreadable') return { status: 'unreadable' };
@@ -57,7 +60,8 @@ export function decideRealm(
     return { status: 'failed' };
   }
   const realms = file.status === 'ok' ? file.value.realms : {};
-  const mustAsk = file.status === 'damaged' || (file.status === 'ok' && file.value.mustAsk);
+  const mustAsk =
+    saved === null || file.status === 'damaged' || (file.status === 'ok' && file.value.mustAsk);
 
   const elsewhere = originsOf(realms, realm);
   if (Object.hasOwn(realms, origin)) {
@@ -69,7 +73,9 @@ export function decideRealm(
   if (elsewhere.length > 0) {
     return { status: 'ask', question: { kind: 'elsewhere', others: elsewhere } };
   }
-  const unclaimed = saved.filter((other) => other !== origin && !Object.hasOwn(realms, other));
+  const unclaimed = (saved ?? []).filter(
+    (other) => other !== origin && !Object.hasOwn(realms, other)
+  );
   if (mustAsk || unclaimed.length > 0) {
     return { status: 'ask', question: { kind: 'unproven', others: unclaimed } };
   }

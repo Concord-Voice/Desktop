@@ -108,6 +108,13 @@ describe('accountMemory', () => {
     });
   });
 
+  it('a name of any length, and no name at all, still leave the key and the mark', () => {
+    expect(rememberAccount(A, ['me', 'x'.repeat(5000)], K1, true)).toBeNull();
+    expect(recallAccount(A, ['me'])).toEqual(known(true, K1));
+    expect(rememberAccount(A, [], K2, true)).toBeNull();
+    expect(recallAccount(A, ['else'])).toMatchObject({ serverKeys: [K1, K2] });
+  });
+
   it('stores no names in clear text, mode 0600', () => {
     rememberAccount(A, NAMES, K1, true);
     expect(fs.readFileSync(file(), 'utf8')).not.toMatch(/example\.com|user-id/i);

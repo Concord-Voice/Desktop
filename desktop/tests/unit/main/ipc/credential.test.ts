@@ -158,10 +158,8 @@ describe('credential IPC', () => {
 
   it.each([
     null,
-    { names: [], publicKey: KEY, split: true },
-    { names: [' '], publicKey: KEY, split: true },
+    { names: [7], publicKey: KEY, split: true },
     { names: ['a', 'b', 'c', 'd', 'e'], publicKey: KEY, split: true },
-    { names: ['x'.repeat(321)], publicKey: KEY, split: true },
     { names: ['me'], publicKey: 'not base64!', split: true },
     { names: ['me'], publicKey: KEY, split: 'yes' },
   ])('refuses a malformed request %#', async (request) => {

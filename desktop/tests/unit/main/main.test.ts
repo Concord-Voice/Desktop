@@ -410,6 +410,7 @@ vi.mock('../../../src/main/selfHostedProbe', async (importActual) => ({
 // In-memory approval store so the ceremony's durable writer stays hermetic here.
 vi.mock('../../../src/main/selfHostedApprovals', () => ({
   readApprovalsFile: () => approvalStore.records,
+  areApprovalsUnusable: () => false,
   appendApprovalRecord: (r: { origin: string }) => {
     if (approvalStore.failAppend) return false;
     approvalStore.records.push(r);

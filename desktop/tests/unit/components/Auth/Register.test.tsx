@@ -655,7 +655,7 @@ describe('Register', () => {
         await user.type(screen.getByPlaceholderText('your_username'), '2');
         const before = mockFetch.mock.calls.length;
         await user.click(submitButton());
-        await waitFor(() => expect(mockFetch.mock.calls.length).toBe(before + 1));
+        await waitFor(() => expect(mockFetch.mock.calls).toHaveLength(before + 1));
         await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(before + 1));
         unmount();
       };

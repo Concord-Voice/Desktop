@@ -19,7 +19,7 @@ paths:
   - "desktop/src/renderer/services/messaging/attachmentUploadSession.ts"
   # The services/e2ee/crypto* glob above matches no file today; it is kept to catch a
   # future services/e2ee/cryptoX.ts. The crypto core is utils/crypto/crypto.ts
-  # (AES-256-GCM, RSA-OAEP, Argon2id, and the legacy PBKDF2-600k path) plus
+  # (AES-256-GCM, RSA-OAEP, Argon2id) plus
   # utils/crypto/persistE2EESessionKeys.ts, so both are named explicitly here.
   - "desktop/src/renderer/utils/crypto/crypto.ts"
   - "desktop/src/renderer/utils/crypto/persistE2EESessionKeys.ts"
@@ -67,8 +67,9 @@ paths:
   answer without `key_derivation_alg`, or with `pbkdf2`, is a protocol error (ADR-0051 in
   Self-Hosted). Do NOT add a PBKDF2 call site or a fallback to it.
 - **Split credential (ADR-0051)** — the raw password never goes into a request or an IPC
-  call. Requests carry the derived login secret (`AuthText`), and the wrapping key never
-  leaves the renderer. `tests/unit/auth-text-source.test.ts` guards both rules.
+  call. Requests carry the derived login secret (`AuthText`), which
+  `tests/unit/auth-text-source.test.ts` guards. The wrapping key never goes into a request;
+  only main also holds it, for the saved session (`tokenManager.ts`).
 - **CSPRNG only** — use WebCrypto `getRandomValues()` or Go `crypto/rand`
 
 ## Prohibited
