@@ -405,6 +405,30 @@ describe('SSOEagerUnlock', () => {
     expect(screen.queryByRole('button', { name: /sign in again/i })).not.toBeInTheDocument();
   });
 
+  it('returns to sign-in without waiting for the revoke', async () => {
+    const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
+    vi.mocked(revokeAbortedSession).mockImplementationOnce(() => new Promise<void>(() => {}));
+    useAuthStore.getState().beginAuthLifecycle('old-token', 'old-session');
+    mockFetch.mockImplementation(async () => Response.json(makeKeysResponse()));
+    mockE2eeInitialize.mockRejectedValue(new Error('decrypt_failed'));
+    const onSocialRecovery = vi.fn();
+    render(<SSOEagerUnlock onUnlock={vi.fn()} onSocialRecovery={onSocialRecovery} />);
+    for (let i = 0; i < 3; i++) {
+      const input = await screen.findByLabelText(/passphrase/i);
+      await waitFor(() => expect(input).toBeEnabled());
+      fireEvent.change(input, { target: { value: 'wrong' } });
+      fireEvent.click(screen.getByRole('button', { name: /unlock/i }));
+      await waitFor(() => expect(mockE2eeInitialize).toHaveBeenCalledTimes(i + 1));
+    }
+
+    fireEvent.click(await screen.findByRole('button', { name: /social recovery/i }));
+
+    expect(onSocialRecovery).toHaveBeenCalledTimes(1);
+    expect(revokeAbortedSession).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: 'old-token' })
+    );
+  });
+
   it('after 3 wrong attempts, offers Social Recovery', async () => {
     // The component fetches keys lazily on each submit so the failing unwrap
     // can re-fetch — three rounds of /users/me/keys then a unwrap rejection.

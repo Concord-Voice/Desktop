@@ -687,6 +687,19 @@ describe('resetService', () => {
   });
 
   describe('nuclearReset', () => {
+    it('clears the E2EE gate state', () => {
+      useE2EEStore.getState().setReady(true);
+      useE2EEStore.getState().setNeedsSSOUnlock(true, 41);
+
+      nuclearReset();
+
+      expect(useE2EEStore.getState()).toMatchObject({
+        ready: false,
+        needsSSOUnlock: false,
+        ssoCredentialOwner: null,
+      });
+    });
+
     it('clears freshly reseeded NSFW content intent', () => {
       useSettingsStore.getState().setAllowNsfwContent(true);
 

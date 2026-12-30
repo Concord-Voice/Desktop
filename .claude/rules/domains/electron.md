@@ -601,9 +601,9 @@ channel serve `concord://friend/CODE` deep links:
   tokens alone so a remembered session restores next launch (see the
   remembered-session invariant below). **Before treating a handler as a logout
   edge, check its callers rather than its name.**
-  The third caller, and the one that does NOT opt out, is `nuclearReset()` — a
-  refresh failure with `rememberMe === false`, documented in `resetService` as
-  *"ends the authenticated lifecycle"*. It never calls `auth:logout`, so it relies
+  The third caller, and the one that does NOT opt out, is `nuclearReset()`,
+  which runs on every transition that *"ends the authenticated lifecycle"*
+  (`resetService`), such as a refresh failure with `rememberMe === false`. It never calls `auth:logout`, so it relies
   on this handler's forgetting default. **It must issue exactly ONE clear.** A
   second, unflagged clear to do the forgetting is not idempotent: when the profile
   to delete resolves through a fallback chain, the first call can empty the state

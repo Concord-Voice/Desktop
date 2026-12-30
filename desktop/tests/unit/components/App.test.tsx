@@ -1186,16 +1186,21 @@ describe('App', () => {
   });
 
   it('returns to sign-in through the full account reset', async () => {
+    mockNuclearReset.mockImplementationOnce(() => {
+      useE2EEStore.getState().reset();
+      useAuthStore.getState().clearAccessToken();
+    });
     authenticateUser();
     useE2EEStore.getState().setNeedsSSOUnlock(true);
     render(<App />);
     act(() => {
       screen.getByTestId('sso-eager-unlock-recovery').click();
     });
-    await waitFor(() => expect(mockNuclearReset).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('auth-flow')).toBeInTheDocument();
+    expect(mockNuclearReset).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a failed return to sign-in', async () => {
+  it('still returns to sign-in when the reset fails', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockNuclearReset.mockImplementationOnce(() => {
       throw new Error('reset failed');
@@ -1209,6 +1214,9 @@ describe('App', () => {
     await waitFor(() =>
       expect(consoleSpy).toHaveBeenCalledWith('[App] Failed to return to sign-in:', 'reset failed')
     );
+    expect(await screen.findByTestId('auth-flow')).toBeInTheDocument();
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(useE2EEStore.getState().needsSSOUnlock).toBe(false);
     consoleSpy.mockRestore();
   });
 });

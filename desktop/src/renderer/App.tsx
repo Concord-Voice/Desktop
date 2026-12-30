@@ -401,11 +401,14 @@ function AuthenticatedLayout() {
       // AuthFlow's `forgot-password` step (it's an internal AuthStep), and
       // the IR playbook for first-device recovery passes through password
       // recovery anyway, so this redirect is the canonical entry.
-      // Every return to sign-in needs the full reset, not only the token.
+      // This ends the session, so it takes the full reset, not only the token.
       import('./services/system/resetService')
         .then((m) => m.nuclearReset())
         .catch((err: unknown) => {
           console.error('[App] Failed to return to sign-in:', errorMessage(err));
+          // Never leave a half-reset session signed in.
+          useAuthStore.getState().clearAccessToken();
+          useE2EEStore.getState().reset();
         });
     };
     return (
