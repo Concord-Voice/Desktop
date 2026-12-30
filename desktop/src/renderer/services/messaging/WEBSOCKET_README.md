@@ -105,7 +105,7 @@ affect a successor connection. Offline handling resumes after the gate, retainin
 the existing bounded online fallback.
 
 A token update that starts a new auth generation (including password-change
-continuation adoption) retires an obsolete connected socket and starts a fresh
+or email-change continuation adoption) retires an obsolete connected socket and starts a fresh
 connection with the latest token on the same selected server. An instance whose
 server selection is obsolete disconnects without sending that token to its old
 server. Ordinary same-generation refresh keeps the live socket and its renewal
