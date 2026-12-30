@@ -9,7 +9,7 @@
  *
  * Only propagation stops for keys; the browser still moves, picks and closes.
  */
-export function installSelectPickerGuard(target: Window = window): () => void {
+export function installSelectPickerGuard(): () => void {
   let dismissing: HTMLSelectElement | null = null;
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -40,8 +40,8 @@ export function installSelectPickerGuard(target: Window = window): () => void {
     ['mousedown', swallow],
     ['click', swallow],
   ];
-  for (const [type, listener] of listeners) target.addEventListener(type, listener, true);
+  for (const [type, listener] of listeners) globalThis.addEventListener(type, listener, true);
   return () => {
-    for (const [type, listener] of listeners) target.removeEventListener(type, listener, true);
+    for (const [type, listener] of listeners) globalThis.removeEventListener(type, listener, true);
   };
 }

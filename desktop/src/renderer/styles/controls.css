@@ -50,12 +50,12 @@
     border-color: var(--danger);
   }
 
-  /* The clock glyph follows the app theme, not the operating system's. */
-  :where([data-theme='dark'] input[type='time']) {
+  /* The clock and number-step glyphs follow the app theme, not the operating system's. */
+  :where([data-theme='dark'] input:is([type='time'], [type='number'])) {
     color-scheme: dark;
   }
 
-  :where([data-theme='light'] input[type='time']) {
+  :where([data-theme='light'] input:is([type='time'], [type='number'])) {
     color-scheme: light;
   }
 

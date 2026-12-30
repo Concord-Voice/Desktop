@@ -1277,7 +1277,8 @@
 }
 
 /* The row already dims; its control must not dim a second time. */
-.settings-row-disabled select:disabled {
+.settings-row-disabled select:disabled,
+.settings-radio-fieldset:disabled input {
   opacity: 1;
 }
 
