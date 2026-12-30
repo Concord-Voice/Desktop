@@ -324,6 +324,71 @@ describe('App', () => {
     expect(screen.queryByTestId('auth-flow')).not.toBeInTheDocument();
   });
 
+  it('Desktop#61: shows the community choice after a first registration, and only then', async () => {
+    useAuthStore.getState().setAccessToken('mock-token');
+    useAuthStore.setState({ emailVerified: true, communityEntryPending: true });
+    const first = render(<App />);
+    expect(
+      await screen.findByRole('dialog', { name: 'Create or join a community' })
+    ).toBeInTheDocument();
+    act(() => screen.getByRole('button', { name: 'Not now' }).click());
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    first.unmount();
+
+    globalThis.location.hash = '';
+    render(<App />);
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: 'Create or join a community' })
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['closing it brings the choice', false],
+    ['joining replaces the choice', true],
+  ])('Desktop#61: a held invite opens before the community choice, and %s', async (_n, joins) => {
+    let inviteHandler: ((payload: { code: string }) => void) | undefined;
+    Object.assign(globalThis.electron ?? {}, {
+      onInviteReceived: vi.fn((handler: (payload: { code: string }) => void) => {
+        inviteHandler = handler;
+        return vi.fn();
+      }),
+    });
+    useInviteStore.setState({
+      getInviteInfo: vi.fn().mockResolvedValue({ valid: true, server_name: 'New Place' }),
+      joinServer: vi.fn().mockResolvedValue({
+        status: 'joined',
+        response: {
+          server: { id: '11111111-1111-4111-8111-111111111111', name: 'New Place' },
+          role: 'member',
+        },
+      }),
+    });
+    render(<App />);
+    act(() => inviteHandler?.({ code: 'GHJKMNPQ' }));
+    act(() => {
+      authenticateUser();
+      useAuthStore.getState().setCommunityEntryPending(true);
+    });
+
+    expect(await screen.findByRole('dialog', { name: 'Join a Server' })).toBeInTheDocument();
+    expect(await screen.findByTestId('dm-view')).toBeInTheDocument();
+    const choice = { name: 'Create or join a community' };
+    expect(screen.queryByRole('dialog', choice)).not.toBeInTheDocument();
+
+    if (joins) {
+      const join = screen.getByRole('button', { name: 'Join Server' });
+      await waitFor(() => expect(join).toBeEnabled());
+      act(() => join.click());
+      expect(await screen.findByTestId('main-view', {}, { timeout: 3000 })).toBeInTheDocument();
+      expect(useAuthStore.getState().communityEntryPending).toBe(false);
+      expect(screen.queryByRole('dialog', choice)).not.toBeInTheDocument();
+    } else {
+      act(() => screen.getByRole('button', { name: 'Cancel' }).click());
+      expect(await screen.findByRole('dialog', choice)).toBeInTheDocument();
+    }
+  });
+
   it('redirects unverified users back to auth flow', () => {
     useAuthStore.getState().setAccessToken('mock-token');
     useAuthStore.setState({ emailVerified: false });

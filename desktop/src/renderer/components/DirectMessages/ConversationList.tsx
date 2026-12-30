@@ -35,6 +35,7 @@ import {
   useAuthenticatedGroupDmIconUrl,
   useAuthenticatedMediaUrl,
 } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { useImageContrastBackdrop } from '../../hooks/ui/useImageContrastBackdrop';
 import { describeMessagePreview, truncateSenderName } from '../../utils/messaging/messagePreview';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import CreateGroupModal from './CreateGroupModal';
@@ -120,6 +121,7 @@ const ConversationAvatar: React.FC<ConversationAvatarProps> = ({
   );
   const peerAvatarUrl = useAuthenticatedMediaUrl(other?.avatarUrl);
   const avatarSrc = conv.isGroup ? groupIconUrl : peerAvatarUrl;
+  const { backdrop, onImageLoad } = useImageContrastBackdrop(avatarSrc ?? undefined);
   const showImage = Boolean(avatarSrc && (conv.isGroup || avatarSrc !== failedAvatarUrl));
   const handleImageError = () => {
     if (conv.isGroup) {
@@ -147,6 +149,8 @@ const ConversationAvatar: React.FC<ConversationAvatarProps> = ({
           src={avatarSrc}
           alt=""
           className="conversation-avatar-img"
+          style={backdrop ? { backgroundColor: backdrop } : undefined}
+          onLoad={(event) => onImageLoad(event.currentTarget)}
           onError={handleImageError}
         />
       ) : (
@@ -529,6 +533,7 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
       // freely without re-announcing. Do not "simplify" this into `aria-labelledby`
       // or fold the preview into `aria-label`.
       aria-label={name}
+      title={name}
       aria-describedby={preview.sender || preview.body ? previewId : undefined}
     >
       <ConversationAvatar conv={conv} currentUserId={currentUserId} other={other} status={status} />

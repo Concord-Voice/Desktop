@@ -346,7 +346,7 @@
 }
 
 .user-panel-compact .user-avatar-initial {
-  font-size: calc(14px * var(--font-scale, 1));
+  font-size: calc(var(--rail-avatar, 36px) * 14 / 36 * var(--font-scale, 1));
 }
 
 .user-panel-compact .user-status-dot {

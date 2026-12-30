@@ -43,6 +43,7 @@ import {
 } from '../../services/system/runtimeServerBase';
 import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { VersionCheckError } from '../../utils/runtime/clientVersion';
+import { isHostedService } from '../../services/system/hostedService';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
 import { e2eeService, type E2EEInitializationReceipt } from '../../services/e2ee/e2eeService';
@@ -357,6 +358,7 @@ const SSOPassphraseSetup: React.FC = () => {
         useAuthStore.getState().authGeneration === admittedGeneration
       ) {
         useAuthStore.getState().setSignupMfaPromptPending?.(true);
+        useAuthStore.getState().setCommunityEntryPending(isHostedService());
         setSSOState({ phase: 'idle' });
       } else {
         await cleanupIssuedSession();

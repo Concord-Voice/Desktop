@@ -53,6 +53,10 @@
 .message-expiration-pinned-option.is-locked .message-expiration-pinned-label {
   cursor: default;
 }
+.message-expiration-pinned-option.is-locked input {
+  opacity: 1;
+  cursor: default;
+}
 .message-expiration-pinned-hint {
   margin: 0;
   color: var(--text-primary);

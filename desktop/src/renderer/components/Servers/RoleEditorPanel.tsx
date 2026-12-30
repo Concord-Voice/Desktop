@@ -56,7 +56,7 @@ interface RoleEditorPanelProps {
   ) => Promise<PermissionWriteOutcome>;
   /**
    * Whether the page around the panel holds edits of its own (Server Settings'
-   * General form, which outlives a switch to Roles). Setting up verification
+   * server edits, which outlive a switch to Roles). Setting up verification
    * leaves the page, so the panel's one discard question covers those too.
    */
   pageIsDirty?: () => boolean;

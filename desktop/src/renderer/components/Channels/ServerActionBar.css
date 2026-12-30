@@ -47,9 +47,9 @@
 
 .channel-actions-strip--compact .channel-action-item,
 .channel-actions-strip--compact.single .channel-action-item {
-  flex: 0 0 44px;
-  width: 44px;
-  height: 44px;
+  flex: 0 0 var(--rail-cell);
+  width: var(--rail-cell);
+  height: var(--rail-cell);
   padding: 0;
   border-radius: 8px;
 }

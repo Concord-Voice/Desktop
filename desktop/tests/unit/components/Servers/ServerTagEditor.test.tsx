@@ -34,7 +34,7 @@ describe('ServerTagEditor', () => {
     expect(onRemoveTag).toHaveBeenCalledTimes(1);
   });
 
-  it('locks editing below Mach 2 while keeping Remove Tag available for a saved tag', () => {
+  it('shows one locked row below Mach 2 while keeping removal available for a saved tag', () => {
     const onRemoveTag = vi.fn();
     render(
       <ServerTagEditor
@@ -48,17 +48,18 @@ describe('ServerTagEditor', () => {
       />
     );
 
-    expect(screen.getByRole('note')).toHaveTextContent(/Mach 2/i);
-    expect(screen.getByLabelText('Tag Text')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Crown' })).toBeDisabled();
+    expect(screen.getByText('Requires Mach 2')).toBeInTheDocument();
+    expect(screen.getByText('APEX')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Tag Text')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Crown' })).not.toBeInTheDocument();
 
-    const removeBtn = screen.getByRole('button', { name: 'Remove Tag' });
+    const removeBtn = screen.getByRole('button', { name: 'Remove saved tag' });
     expect(removeBtn).not.toBeDisabled();
     fireEvent.click(removeBtn);
     expect(onRemoveTag).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps Remove Tag available on a downgraded server when read payload suppressed server_tag to null', () => {
+  it('keeps removal available on a downgraded server when read payload suppressed server_tag to null', () => {
     const onRemoveTag = vi.fn();
     render(
       <ServerTagEditor
@@ -72,7 +73,7 @@ describe('ServerTagEditor', () => {
       />
     );
 
-    const removeBtn = screen.getByRole('button', { name: 'Remove Tag' });
+    const removeBtn = screen.getByRole('button', { name: 'Remove saved tag' });
     expect(removeBtn).not.toBeDisabled();
     fireEvent.click(removeBtn);
     expect(onRemoveTag).toHaveBeenCalledTimes(1);

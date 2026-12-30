@@ -14,23 +14,6 @@
 }
 
 .device-selector__select {
-  padding: 6px 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background-color: var(--bg-tertiary);
-  color: var(--text-primary);
-  font-size: calc(13px * var(--font-scale, 1));
-  cursor: pointer;
-  outline: none;
-  appearance: auto;
+  width: 100%;
   max-width: 220px;
-}
-
-.device-selector__select:focus {
-  border-color: var(--state-focused);
-}
-
-.device-selector__select option {
-  background-color: var(--bg-secondary);
-  color: var(--text-primary);
 }
