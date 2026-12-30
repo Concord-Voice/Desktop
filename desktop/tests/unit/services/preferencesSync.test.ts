@@ -468,6 +468,7 @@ describe('preferencesSyncService', () => {
       );
 
       preferencesSyncService.startWatching(true);
+      await vi.dynamicImportSettled(); // the watchers are attached
       await expect(preferencesSyncService.fetchAndApply()).resolves.toMatchObject({
         readFailed: true,
       });
