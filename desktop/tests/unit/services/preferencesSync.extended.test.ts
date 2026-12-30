@@ -319,7 +319,7 @@ describe('preferencesSyncService — extended', () => {
             channelPanelPinned: false,
             channelPanelWidth: 310,
             memberPanelMode: 'collapsed',
-            memberPanelWidth: 120,
+            memberPanelWidth: 56,
             friendsPanelMode: 'collapsed',
             serverBarHeight: 50,
             folderBarHeight: 40,
