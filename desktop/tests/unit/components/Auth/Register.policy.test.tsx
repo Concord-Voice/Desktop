@@ -1,10 +1,12 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useJurisdictionGateStore } from '@/renderer/stores/auth/jurisdictionGateStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { DEFAULT_AGE_JURISDICTION_POLICY } from '@/shared/age';
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
@@ -50,9 +52,15 @@ vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => (
 }));
 
 describe('Register self-hosted policies', () => {
+  let timeZoneSpy: { mockRestore: () => void } | undefined;
+
   beforeEach(() => {
     vi.clearAllMocks();
     resetAllStores();
+  });
+
+  afterEach(() => {
+    timeZoneSpy?.mockRestore();
   });
 
   function setSelfHostedDescriptor(overrides: {
@@ -203,5 +211,71 @@ describe('Register self-hosted policies', () => {
     render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
     expect(screen.getByRole('link', { name: /Terms of Service/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Privacy Policy/i })).toBeInTheDocument();
+  });
+
+  async function submitPendingSignupFromSydney(agePolicy: 'enabled' | 'disabled') {
+    const { resolvedOptions } = Intl.DateTimeFormat.prototype;
+    timeZoneSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...resolvedOptions.call(this), timeZone: 'Australia/Sydney' };
+      });
+    setSelfHostedDescriptor({ emailPolicy: 'required', agePolicy, serviceInviteRequired: false });
+    // The default policy rates AU as Level 2, which blocks signup. Load an AU Level 1 policy.
+    useJurisdictionGateStore.getState().setPolicy(
+      {
+        ...DEFAULT_AGE_JURISDICTION_POLICY,
+        jurisdictions: [{ code: 'AU', label: 'Australia', level: 1, effective_date: '2025-12-10' }],
+      },
+      null
+    );
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        pending_id: 'mock-pending-id',
+        email: 'test@example.com',
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+        code_expires_at: new Date(Date.now() + 2 * 60_000).toISOString(),
+      }),
+    });
+
+    const onSuccess = vi.fn();
+    render(<Register onBack={vi.fn()} onSuccess={onSuccess} onSwitchToLogin={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/email/i), 'test@example.com');
+    await user.type(screen.getByLabelText(/username/i), 'carol_local');
+    await user.type(screen.getByLabelText(/^password$/i), 'Str0ng!Passphrase#2026');
+    await user.type(screen.getByLabelText(/confirm password/i), 'Str0ng!Passphrase#2026');
+    if (agePolicy === 'enabled') {
+      await user.click(screen.getByRole('checkbox', { name: /at least 16 years old/i }));
+    }
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith({
+        pendingId: 'mock-pending-id',
+        email: 'test@example.com',
+      });
+    });
+  }
+
+  it('does not set a Level 1 gate after a pending signup when agePolicy is disabled', async () => {
+    await submitPendingSignupFromSydney('disabled');
+
+    const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
+    expect(
+      { pendingLevel1Gate, obligationLevel },
+      'after a pending signup on an age-disabled server, no Level 1 gate is pending and obligation is 0'
+    ).toEqual({ pendingLevel1Gate: false, obligationLevel: 0 });
+  });
+
+  it('sets a Level 1 gate after a pending signup from Australia when agePolicy is enabled', async () => {
+    await submitPendingSignupFromSydney('enabled');
+
+    const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
+    expect({ pendingLevel1Gate, obligationLevel }).toEqual({
+      pendingLevel1Gate: true,
+      obligationLevel: 1,
+    });
   });
 });
