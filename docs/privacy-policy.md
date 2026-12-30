@@ -2,9 +2,14 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** December 3, 2026
+**Last Updated:** December 30, 2026
 
-**Version:** 1.2
+**Version:** 1.3
+
+> **Notice of change:** We now keep pseudonymous security alerts for about
+> 180 days instead of 30, so that we can investigate security incidents that
+> are found late. See "Security records" in Section 1. These records still
+> contain no message or call content, passwords, or raw IP addresses.
 
 ---
 
@@ -248,7 +253,9 @@ If you use our application(s), we may also process the following:
   pseudonymous security event records (event type, severity, outcome, and
   an opaque reference). These records do not contain message or call
   content, passwords, or raw IP addresses. Security alerts are kept for
-  30 days unless an incident investigation or legal hold requires longer.
+  about 180 days unless an incident investigation or legal hold requires
+  longer. Encrypted backups of these alerts may be kept for about one month
+  more.
 - **Activity History.** If you explicitly turn on this optional feature,
   we store a server-readable history of later changes to your Custom
   Status text and emoji, with timestamps. Turning it on does not record
@@ -1490,8 +1497,8 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 **Document control**
 
-- **Version:** 1.2
+- **Version:** 1.3
 - **Effective Date:** November 30, 2026
-- **Last Updated:** December 3, 2026
+- **Last Updated:** December 30, 2026
 - **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
-- **Approval date:** December 3, 2026
+- **Approval date:** December 30, 2026
