@@ -40,6 +40,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
+- **Account:** Changing your password in Settings works again. It stopped with an error before anything was sent to the server. An account with a second factor is now asked for it, and unsent message drafts stay readable afterwards.
 - **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
 - **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
 - **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.

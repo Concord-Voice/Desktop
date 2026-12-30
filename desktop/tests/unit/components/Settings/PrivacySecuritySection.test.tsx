@@ -118,7 +118,7 @@ vi.mock('@/renderer/stores/auth/userStore', () => ({
   // answer belongs to).
   useUserStore: Object.assign(
     vi.fn((s) => s({ logout: vi.fn() })),
-    { getState: vi.fn(() => ({ user: { id: 'user-1' } })) }
+    { getState: vi.fn(() => ({ user: { id: 'user-1' } })), setState: vi.fn() }
   ),
 }));
 const mockFetchPrivacy = vi.fn().mockResolvedValue(undefined);
