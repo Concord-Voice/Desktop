@@ -291,10 +291,11 @@ export function isChannelMutedInMaps(
  * FolderBar count badge, and the folder tooltip).
  *
  * A precise entry was set by a mute-AWARE source (unread_notify / per-channel
- * fetch / recompute / DND refresh), so it already means "has an unmuted unread"
+ * fetch / recompute / DND refresh / complete bulk channel detail), so it already means "has an unmuted unread"
  * with channel-wins resolution applied, so it is trusted outright: a channel
  * explicitly unmuted under a muted server still lights up. An approximate
- * entry (the mute-UNAWARE bulk seed) falls back to the server-level mute gate.
+ * entry (`server_ids` without channel detail, or a notify that names no
+ * channel) falls back to the server-level mute gate.
  *
  * Shared by ServerBar and FolderBar so the top-level server icon and the
  * folder affordances agree; without this, a foldered muted server whose only

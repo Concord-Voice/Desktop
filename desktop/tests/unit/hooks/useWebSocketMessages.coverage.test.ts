@@ -2229,6 +2229,23 @@ describe('useWebSocketMessages — coverage boost', () => {
   });
 
   describe('unread_notify — edge cases', () => {
+    it('ignores a late notify for a server the user has left', () => {
+      useServerStore.getState().addServer(mockServer);
+      useServerStore.getState().setActiveServer('server-1');
+      const { handler } = setupHandler('unread_notify');
+
+      act(() => {
+        handler({
+          type: 'unread_notify',
+          data: { server_id: 'server-gone', channel_id: 'ch-5', mentioned: true },
+        });
+      });
+
+      const { serverUnreadSet, serverMentionSet } = useUnreadStore.getState();
+      expect(serverUnreadSet.has('server-gone')).toBe(false);
+      expect(serverMentionSet.has('server-gone')).toBe(false);
+    });
+
     it('marks server unread for non-active server', () => {
       useServerStore.getState().setActiveServer('server-1');
       const { handler } = setupHandler('unread_notify');
