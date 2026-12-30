@@ -64,4 +64,24 @@ describe('VoiceRestartConfirmDialog', () => {
       expect(mockInstallUpdate).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('ignores the second click of a double-click that opened the prompt', () => {
+    useUpdateStatusStore.getState().setVoiceRestartConfirmOpen(true);
+    render(<VoiceRestartConfirmDialog />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart & Update' }), { detail: 2 });
+    expect(useUpdateStatusStore.getState().voiceRestartConfirmOpen).toBe(true);
+    expect(mockSavePendingUpdateRejoin).not.toHaveBeenCalled();
+    expect(mockInstallUpdate).not.toHaveBeenCalled();
+  });
+
+  it('isolates the call name so its text direction cannot reorder the warning', () => {
+    useChannelStore.setState({
+      channels: [{ id: 'ch-1', server_id: 'srv-1', name: '\u202EGeneral', type: 'voice' } as never],
+    });
+    useUpdateStatusStore.getState().setVoiceRestartConfirmOpen(true);
+    render(<VoiceRestartConfirmDialog />);
+
+    expect(screen.getByText('\u202EGeneral in HQ').tagName).toBe('BDI');
+  });
 });
