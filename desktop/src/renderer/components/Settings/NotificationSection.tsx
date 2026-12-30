@@ -45,7 +45,7 @@ const CategoryVolumeRow: React.FC<CategoryVolumeRowProps> = ({
 }) => {
   const sliderDisabled = !masterEnabled || !toggle;
   return (
-    <>
+    <div className="settings-group">
       <div className="settings-row settings-row-child">
         <div className="settings-row-info">
           <span className="settings-row-label">{label}</span>
@@ -80,7 +80,7 @@ const CategoryVolumeRow: React.FC<CategoryVolumeRowProps> = ({
           />
         </div>
       </div>
-    </>
+    </div>
   );
 };
 
@@ -213,78 +213,80 @@ const NotificationSection: React.FC = () => {
 
       {/* Desktop Notifications */}
       <CollapsibleSection id="section-desktop-notifications" title="Desktop Notifications">
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Enable Desktop Notifications</span>
-            <span className="settings-row-hint">
-              {desktopNotificationsEnabled
-                ? 'Enabled. You will receive desktop notifications for activity.'
-                : 'Disabled. No desktop notifications will be shown.'}
-            </span>
+        <div className="settings-group">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Enable Desktop Notifications</span>
+              <span className="settings-row-hint">
+                {desktopNotificationsEnabled
+                  ? 'Enabled. You will receive desktop notifications for activity.'
+                  : 'Disabled. No desktop notifications will be shown.'}
+              </span>
+            </div>
+            <ToggleSwitch
+              checked={desktopNotificationsEnabled}
+              onChange={setDesktopNotificationsEnabled}
+              label="Enable Desktop Notifications"
+            />
           </div>
-          <ToggleSwitch
-            checked={desktopNotificationsEnabled}
-            onChange={setDesktopNotificationsEnabled}
-            label="Enable Desktop Notifications"
-          />
-        </div>
 
-        <div className="settings-row settings-row-child">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Direct Messages</span>
+          <div className="settings-row settings-row-child">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Direct Messages</span>
+            </div>
+            <ToggleSwitch
+              checked={desktopNotifyDMs}
+              onChange={setDesktopNotifyDMs}
+              disabled={!desktopNotificationsEnabled}
+              label="Direct Messages"
+            />
           </div>
-          <ToggleSwitch
-            checked={desktopNotifyDMs}
-            onChange={setDesktopNotifyDMs}
+
+          <div className="settings-row settings-row-child">
+            <div className="settings-row-info">
+              <span className="settings-row-label">@Mentions</span>
+            </div>
+            <ToggleSwitch
+              checked={desktopNotifyMentions}
+              onChange={setDesktopNotifyMentions}
+              disabled={!desktopNotificationsEnabled}
+              label="@Mentions"
+            />
+          </div>
+
+          <div className="settings-row settings-row-child">
+            <div className="settings-row-info">
+              <span className="settings-row-label">All Messages</span>
+            </div>
+            <ToggleSwitch
+              checked={desktopNotifyAllMessages}
+              onChange={setDesktopNotifyAllMessages}
+              disabled={!desktopNotificationsEnabled}
+              label="All Messages"
+            />
+          </div>
+
+          <fieldset
+            className="settings-radio-fieldset settings-row-child"
             disabled={!desktopNotificationsEnabled}
-            label="Direct Messages"
-          />
+          >
+            <legend className="settings-radio-legend">Notification content</legend>
+            <div className="settings-radio-options">
+              {NOTIFICATION_CONTENT_OPTIONS.map((option) => (
+                <label key={option.value} className="settings-radio-option">
+                  <input
+                    type="radio"
+                    name="notification-content"
+                    value={option.value}
+                    checked={notificationContent === option.value}
+                    onChange={() => setNotificationContent(option.value)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
         </div>
-
-        <div className="settings-row settings-row-child">
-          <div className="settings-row-info">
-            <span className="settings-row-label">@Mentions</span>
-          </div>
-          <ToggleSwitch
-            checked={desktopNotifyMentions}
-            onChange={setDesktopNotifyMentions}
-            disabled={!desktopNotificationsEnabled}
-            label="@Mentions"
-          />
-        </div>
-
-        <div className="settings-row settings-row-child">
-          <div className="settings-row-info">
-            <span className="settings-row-label">All Messages</span>
-          </div>
-          <ToggleSwitch
-            checked={desktopNotifyAllMessages}
-            onChange={setDesktopNotifyAllMessages}
-            disabled={!desktopNotificationsEnabled}
-            label="All Messages"
-          />
-        </div>
-
-        <fieldset
-          className="settings-radio-fieldset settings-row-child"
-          disabled={!desktopNotificationsEnabled}
-        >
-          <legend className="settings-radio-legend">Notification content</legend>
-          <div className="settings-radio-options">
-            {NOTIFICATION_CONTENT_OPTIONS.map((option) => (
-              <label key={option.value} className="settings-radio-option">
-                <input
-                  type="radio"
-                  name="notification-content"
-                  value={option.value}
-                  checked={notificationContent === option.value}
-                  onChange={() => setNotificationContent(option.value)}
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
 
         {/* Device-local pause for popups + chat sounds — distinct from the Do Not
          * Disturb presence STATUS, which also pauses badges (epic #1029 / #84). */}
@@ -307,54 +309,56 @@ const NotificationSection: React.FC = () => {
 
       {/* Sounds */}
       <CollapsibleSection id="section-notification-sounds" title="Sounds">
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Enable Notification Sounds</span>
-            <span className="settings-row-hint">
-              {enabled
-                ? 'Enabled. Notification sounds will play for events.'
-                : 'Disabled. All notification sounds are muted.'}
-            </span>
-          </div>
-          <ToggleSwitch
-            checked={enabled}
-            onChange={setEnabled}
-            label="Enable Notification Sounds"
-          />
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Master Volume</span>
-            <span className="settings-row-hint">
-              Applied on top of each category&apos;s volume.
-            </span>
-          </div>
-          <div className="settings-slider-wrapper">
-            <span className="settings-slider-value">{volume}%</span>
-            <input
-              type="range"
-              className="settings-slider"
-              min={0}
-              max={100}
-              step={1}
-              value={volume}
-              onChange={(e) => {
-                const nextVolume = Number(e.target.value);
-                const previewSound = getMasterPreviewSound();
-                setVolume(nextVolume);
-                if (previewSound) {
-                  scheduleSoundPreview(
-                    previewSound.type,
-                    effectivePreviewVolume(nextVolume, previewSound.categoryVolume),
-                    enabled
-                  );
-                } else {
-                  clearPreviewTimer();
-                }
-              }}
-              aria-label="Master volume"
+        <div className="settings-group">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Enable Notification Sounds</span>
+              <span className="settings-row-hint">
+                {enabled
+                  ? 'Enabled. Notification sounds will play for events.'
+                  : 'Disabled. All notification sounds are muted.'}
+              </span>
+            </div>
+            <ToggleSwitch
+              checked={enabled}
+              onChange={setEnabled}
+              label="Enable Notification Sounds"
             />
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Master Volume</span>
+              <span className="settings-row-hint">
+                Applied on top of each category&apos;s volume.
+              </span>
+            </div>
+            <div className="settings-slider-wrapper">
+              <span className="settings-slider-value">{volume}%</span>
+              <input
+                type="range"
+                className="settings-slider"
+                min={0}
+                max={100}
+                step={1}
+                value={volume}
+                onChange={(e) => {
+                  const nextVolume = Number(e.target.value);
+                  const previewSound = getMasterPreviewSound();
+                  setVolume(nextVolume);
+                  if (previewSound) {
+                    scheduleSoundPreview(
+                      previewSound.type,
+                      effectivePreviewVolume(nextVolume, previewSound.categoryVolume),
+                      enabled
+                    );
+                  } else {
+                    clearPreviewTimer();
+                  }
+                }}
+                aria-label="Master volume"
+              />
+            </div>
           </div>
         </div>
 

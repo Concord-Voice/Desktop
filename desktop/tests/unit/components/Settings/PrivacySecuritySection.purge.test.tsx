@@ -116,6 +116,21 @@ describe('PrivacySecuritySection — require authentication before purging (#135
     expect(screen.queryByText(/anyone with access to your unlocked account/i)).toBeNull();
   });
 
+  it('claims no protection and opens no dialog until the settings load', async () => {
+    server.use(http.get(PRIVACY_ENDPOINT, () => new HttpResponse(null, { status: 503 })));
+
+    render(<PrivacySecuritySection />);
+    const toggle = await screen.findByRole('switch', { name: TOGGLE_LABEL });
+    // The store's placeholder is on; the account may have this off.
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    // Not `disabled`: the purge dialog links here and focuses this switch.
+    expect(toggle).toBeEnabled();
+
+    await userEvent.click(toggle);
+    expect(screen.queryByRole('heading', { name: 'Confirm it is you' })).not.toBeInTheDocument();
+  });
+
   it('warns when the toggle is switched off', async () => {
     const patchBodies: unknown[] = [];
     server.use(
@@ -129,6 +144,7 @@ describe('PrivacySecuritySection — require authentication before purging (#135
 
     render(<PrivacySecuritySection />);
     const toggle = await screen.findByRole('switch', { name: TOGGLE_LABEL });
+    await waitFor(() => expect(toggle).toBeChecked());
     await userEvent.click(toggle);
 
     // #2765 moved the warning ahead of the change rather than after it: the same
@@ -154,7 +170,9 @@ describe('PrivacySecuritySection — require authentication before purging (#135
     );
 
     render(<PrivacySecuritySection />);
-    await userEvent.click(await screen.findByRole('switch', { name: TOGGLE_LABEL }));
+    const toggle = await screen.findByRole('switch', { name: TOGGLE_LABEL });
+    await waitFor(() => expect(toggle).toBeChecked());
+    await userEvent.click(toggle);
     // The skew 400 is now reached through the dialog — an old control-plane
     // still rejects the toggle-only body, and the dialog is where the user finds
     // out rather than being told nothing at all.

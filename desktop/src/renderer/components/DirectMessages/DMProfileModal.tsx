@@ -219,30 +219,30 @@ const DMProfileModal: React.FC<DMProfileModalProps> = ({
           </button>
         </div>
 
-        <div className="dm-profile-modal-body">
-          <div className="dm-profile-modal-header">
-            <div className="dm-profile-modal-avatar">
-              {resolveMediaUrl(peer.avatarUrl) ? (
-                <AuthenticatedMediaImage
-                  source={peer.avatarUrl}
-                  alt={peer.username}
-                  className="dm-profile-modal-avatar-img"
-                />
-              ) : (
-                <span
-                  className="dm-profile-modal-avatar-initial"
-                  style={identityInitialStyle(userColors)}
-                >
-                  {peer.username.charAt(0).toUpperCase()}
-                </span>
-              )}
-              <span
-                className={`dm-profile-modal-status-dot ${presenceStatus}`}
-                aria-label={`Status: ${statusText(presenceStatus)}`}
+        <div className="dm-profile-modal-header">
+          <div className="dm-profile-modal-avatar">
+            {resolveMediaUrl(peer.avatarUrl) ? (
+              <AuthenticatedMediaImage
+                source={peer.avatarUrl}
+                alt={peer.username}
+                className="dm-profile-modal-avatar-img"
               />
-            </div>
+            ) : (
+              <span
+                className="dm-profile-modal-avatar-initial"
+                style={identityInitialStyle(userColors)}
+              >
+                {peer.username.charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span
+              className={`dm-profile-modal-status-dot ${presenceStatus}`}
+              aria-label={`Status: ${statusText(presenceStatus)}`}
+            />
           </div>
+        </div>
 
+        <div className="dm-profile-modal-body">
           <div className="dm-profile-modal-identity">
             <div className="dm-profile-modal-name" id={labelId}>
               {displayName}
