@@ -126,8 +126,10 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
   }
 
   // A saved palette also exists under a preset scheme, so it is compared on its own.
+  // Without one, a palette that another account left here would be uploaded into this one.
   if (
-    isValidPalette(remote.customColors) &&
+    (isValidPalette(remote.customColors) ||
+      (remote.customColors === null && remote.colorScheme !== 'custom')) &&
     JSON.stringify(remote.customColors) !== JSON.stringify(current.customColors)
   ) {
     patched.customColors = remote.customColors;
@@ -179,21 +181,25 @@ function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesS
 }
 
 /**
- * The account's layout with this device's unsent edits, for a device that edited before it
- * ever read the account. `before` is the layout from before the first edit.
+ * The account's layout with this device's unsent edits. `before` is the layout from before the
+ * first edit, or the account's layout at the last read since then.
  */
-function mergeUnreadLayout(
+function mergePendingLayout(
   remote: LayoutPersistedState,
   before: LayoutPersistedState,
-  now: LayoutPersistedState
+  now: LayoutPersistedState,
+  accountRead: boolean
 ): LayoutPersistedState {
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const { profiles, decoupled } = normalizeRemoteSidebarLayout(remote);
   const dock = (context: 'dm' | 'server', side: 'left' | 'right'): SidebarDockPreference => {
     const local = now.sidebarProfiles?.[context][side];
-    return local && !same(local, before.sidebarProfiles?.[context][side])
-      ? local
-      : profiles[context][side];
+    const old = before.sidebarProfiles?.[context][side];
+    const account = profiles[context][side];
+    return {
+      width: local && local.width !== old?.width ? local.width : account.width,
+      pinned: local && local.pinned !== old?.pinned ? local.pinned : account.pinned,
+    };
   };
   const merged = {
     ...remote,
@@ -211,9 +217,13 @@ function mergeUnreadLayout(
   // A folder edit is safe to keep only if it started from the account's own folders.
   // Otherwise it would replace folders that this device never showed.
   const { serverFolders, serverOrder } = readServerLayout(remote);
+  const edited =
+    !same(now.serverFolders, before.serverFolders) || !same(now.serverOrder, before.serverOrder);
   if (
-    same(serverFolders ?? before.serverFolders, before.serverFolders) &&
-    same(serverOrder ?? before.serverOrder, before.serverOrder)
+    edited &&
+    (accountRead ||
+      (same(serverFolders ?? before.serverFolders, before.serverFolders) &&
+        same(serverOrder ?? before.serverOrder, before.serverOrder)))
   ) {
     merged.serverFolders = now.serverFolders;
     merged.serverOrder = now.serverOrder;
@@ -239,8 +249,7 @@ class PreferencesSyncService {
   /**
    * Saved changes that no upload has confirmed yet, so the server copy is older. A remote
    * read keeps them, also when another device changed the same setting: the server copy has
-   * no time per setting. The layout is kept as a whole, except before the account was read:
-   * see mergeUnreadLayout.
+   * no time per setting. In the layout only the edited parts are kept: see mergePendingLayout.
    */
   private pendingAppearance: Partial<AppearanceSettings> = {};
   private pendingLayout = false;
@@ -335,7 +344,10 @@ class PreferencesSyncService {
       console.warn('[PrefsSync] Failed to fetch/apply preferences:', errorMessage(err));
       return READ_FAILED;
     } finally {
-      if (isCurrent()) this.scheduleSourceRecovery(sourceOnly);
+      // A token rotation ends the hydration guard, but the account is the same and still unread.
+      if (sequence === this.readSequence && this.isOperationCurrent(generation)) {
+        this.scheduleSourceRecovery(sourceOnly);
+      }
     }
   }
 
@@ -442,16 +454,15 @@ class PreferencesSyncService {
       );
       if (!this.pendingLayout) {
         applyRemoteLayout(blob.layout, deps);
-      } else if (
-        !this.accountRead &&
-        this.layoutBeforeEdit &&
-        blob.layout &&
-        typeof blob.layout === 'object'
-      ) {
+      } else if (this.layoutBeforeEdit && blob.layout && typeof blob.layout === 'object') {
+        const now = deps.getLayout();
+        applyRemoteLayout(blob.layout, deps); // the account's layout, as this device stores it
+        const account = deps.getLayout();
         applyRemoteLayout(
-          mergeUnreadLayout(blob.layout, this.layoutBeforeEdit, deps.getLayout()),
+          mergePendingLayout(account, this.layoutBeforeEdit, now, this.accountRead),
           deps
         );
+        this.layoutBeforeEdit = account;
       }
     } finally {
       setTimeout(() => {

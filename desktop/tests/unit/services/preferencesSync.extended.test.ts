@@ -721,6 +721,83 @@ describe('preferencesSyncService — extended', () => {
         });
       });
 
+      it('keeps folders another device saved while an upload waited for its retry', async () => {
+        await signIn();
+        server.use(
+          http.put(PREFS_URL, () => new HttpResponse(null, { status: 503 }), { once: true })
+        );
+        useLayoutStore.getState().setServerBarHeight(52);
+        await vi.advanceTimersByTimeAsync(3500);
+        const newer = [...accountFolders, { ...accountFolders[0], id: 'f2', serverIds: ['c'] }];
+        serve({ ...accountLayout(), serverFolders: newer, serverOrder: ['d'] });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(puts).toBe(1);
+        expect(uploaded()).toMatchObject({
+          layout: { serverBarHeight: 52, serverFolders: newer, serverOrder: ['d'] },
+        });
+      });
+
+      it('does not show a sidebar that the account hides after a resize here', async () => {
+        const hidden = { width: 300, pinned: false };
+        serve({
+          ...accountLayout(),
+          sidebarProfiles: { dm: { ...profile, left: hidden }, server: profile },
+        });
+        await signIn();
+        useLayoutStore.getState().setSidebarWidth('dm', 'left', 280);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({
+          layout: { sidebarProfiles: { dm: { left: { width: 280, pinned: false } } } },
+        });
+      });
+
+      it('reads again when a token rotation ends the hydration of the first read', async () => {
+        const controller = new AbortController();
+        const guard = { isCurrent: () => !controller.signal.aborted, signal: controller.signal };
+        failReads = 0;
+        server.use(
+          http.get(
+            PREFS_URL,
+            () => {
+              controller.abort();
+              return new HttpResponse(null, { status: 401 });
+            },
+            { once: true }
+          )
+        );
+        preferencesSyncService.startWatching(true);
+        await vi.dynamicImportSettled();
+        await preferencesSyncService.fetchAndApply(guard);
+        useLayoutStore.getState().setServerBarHeight(52);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(uploaded()).toMatchObject({
+          layout: { serverBarHeight: 52, serverFolders: [{ name: 'Work' }] },
+        });
+      });
+
+      it('does not upload a palette that another account left on this device', async () => {
+        const { appearance } = useSettingsStore.getState();
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...appearance, colorScheme: 'concord', customColors: null },
+          layout: accountLayout(),
+        });
+        useSettingsStore.setState({
+          appearance: {
+            ...appearance,
+            customColors: {
+              background: '#000000',
+              accentPrimary: '#ff0000',
+              accentSecondary: '#00ff00',
+            },
+          },
+        });
+        await signIn();
+        useSettingsStore.getState().setFontSize('large');
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(uploaded()).toMatchObject({ settings: { fontSize: 'large', customColors: null } });
+      });
+
       it('does not replace account folders with a folder made before they loaded', async () => {
         await signIn();
         useLayoutStore.getState().createFolder('New', ['c']);
