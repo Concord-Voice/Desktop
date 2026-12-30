@@ -18,6 +18,7 @@ import {
   deriveLegacySidebarProfiles,
   migrateLegacySidebarState,
   normalizeSidebarProfiles,
+  readServerLayout,
   SIDEBAR_COMPACT_BREAKPOINT,
   type ServerFolder,
   type SidebarDockPreference,
@@ -147,29 +148,29 @@ function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSync
 }
 
 function applyRemoteLayout(remote: PreferencesBlob['layout'], deps: PreferencesSyncDeps): void {
+  // Without this, a damaged document would fail the whole read or reset the sidebars.
+  if (typeof remote !== 'object' || remote === null) return;
   const current = deps.getLayout();
-  const patch: Record<string, unknown> = {};
+  const patch: Partial<LayoutPersistedState> = {};
   const sidebar = normalizeRemoteSidebarLayout(remote);
 
   deps.applySidebarPreferences(sidebar.profiles, sidebar.decoupled);
 
-  // Scalar fields with min/max clamping
-  const clampedFields: { key: keyof typeof remote; min: number; max: number }[] = [
-    { key: 'serverBarHeight', min: 36, max: 64 },
-    { key: 'folderBarHeight', min: 24, max: 48 },
-  ];
-  for (const { key, min, max } of clampedFields) {
-    if (remote[key] !== current[key]) {
-      patch[key] = Math.max(min, Math.min(max, remote[key] as number));
-    }
+  const { serverBarHeight, folderBarHeight, serverFolders, serverOrder } = readServerLayout(remote);
+
+  if (serverBarHeight !== undefined && serverBarHeight !== current.serverBarHeight) {
+    patch.serverBarHeight = serverBarHeight;
+  }
+  if (folderBarHeight !== undefined && folderBarHeight !== current.folderBarHeight) {
+    patch.folderBarHeight = folderBarHeight;
   }
 
   // Deep-compared fields
-  if (JSON.stringify(remote.serverFolders) !== JSON.stringify(current.serverFolders)) {
-    patch.serverFolders = remote.serverFolders;
+  if (serverFolders && JSON.stringify(serverFolders) !== JSON.stringify(current.serverFolders)) {
+    patch.serverFolders = serverFolders;
   }
-  if (JSON.stringify(remote.serverOrder) !== JSON.stringify(current.serverOrder)) {
-    patch.serverOrder = remote.serverOrder;
+  if (serverOrder && JSON.stringify(serverOrder) !== JSON.stringify(current.serverOrder)) {
+    patch.serverOrder = serverOrder;
   }
 
   if (Object.keys(patch).length > 0) {
