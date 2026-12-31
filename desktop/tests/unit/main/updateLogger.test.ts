@@ -276,6 +276,37 @@ describe('updateLogger', () => {
   });
 
   describe('log rotation', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(2026, 0, 13, 12), toFake: ['Date'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('deletes files at 45 days, at start and on each new day', async () => {
+      const { resolveLogDir, createUpdateLogger } = await loadModule();
+      const logDir = resolveLogDir();
+      fs.mkdirSync(logDir, { recursive: true });
+      for (const day of ['2025-11-28', '2025-11-29', '2025-11-30', '2025-12-01']) {
+        fs.writeFileSync(path.join(logDir, `update-${day}.log`), 'data');
+      }
+
+      const logger = createUpdateLogger();
+      expect(fs.readdirSync(logDir).sort()).toEqual([
+        'update-2025-11-30.log',
+        'update-2025-12-01.log',
+      ]);
+
+      logger.info('first day');
+      vi.setSystemTime(new Date(2026, 0, 14, 12));
+      logger.info('second day');
+      expect(fs.readdirSync(logDir).sort()).toEqual([
+        'update-2025-12-01.log',
+        'update-2026-01-13.log',
+        'update-2026-01-14.log',
+      ]);
+    });
+
     it('keeps 10 files when exactly 10 exist', async () => {
       const { resolveLogDir, createUpdateLogger } = await loadModule();
       const logDir = resolveLogDir();

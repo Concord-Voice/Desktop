@@ -48,6 +48,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Fixed
 
+- **Updates:** The app now deletes its update log files after 45 days. Before, it kept the last 10 files however old they were.
 - **Screen share:** Sharing one of Concord Voice's own windows with sound now says that the app can't share its own sound, instead of a general capture error.
 - **Servers:** A server icon no longer keeps its unread dot after you open the server and have read every channel, including channels you read on another device. A server whose only unread channels are muted no longer shows a dot. A voice channel you are not in now shows how many unread messages its text chat has ([#13](https://github.com/Concord-Voice/Desktop/issues/13)).
 - **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
