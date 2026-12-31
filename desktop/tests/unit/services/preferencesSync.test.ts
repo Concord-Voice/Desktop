@@ -7,6 +7,7 @@ import {
   LEGACY_COLLAPSED_WIDTH,
   SIDEBAR_COMPACT_BREAKPOINT,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_MAX_WIDTH,
   useLayoutStore,
   type SidebarProfile,
   type SidebarProfiles,
@@ -255,7 +256,7 @@ describe('preferencesSyncService', () => {
       const profiles: SidebarProfiles = {
         dm: {
           left: { width: SIDEBAR_MIN_WIDTH, pinned: true },
-          right: { width: SIDEBAR_COMPACT_BREAKPOINT - 1, pinned: false },
+          right: { width: SIDEBAR_RAIL_MAX_WIDTH, pinned: false },
         },
         server: {
           left: { width: SIDEBAR_COMPACT_BREAKPOINT, pinned: false },
@@ -467,6 +468,7 @@ describe('preferencesSyncService', () => {
       );
 
       preferencesSyncService.startWatching(true);
+      await vi.dynamicImportSettled(); // the watchers are attached
       await expect(preferencesSyncService.fetchAndApply()).resolves.toMatchObject({
         readFailed: true,
       });
@@ -547,6 +549,144 @@ describe('preferencesSyncService', () => {
       });
       expect(useLayoutStore.getState().serverOrder).toEqual(['server-1']);
     });
+
+    it.each([
+      [{ serverFolders: null }],
+      [{ serverFolders: 'x' }],
+      [{ serverOrder: null }],
+      [{ serverBarHeight: 'tall' }],
+      [{ folderBarHeight: null }],
+      // An older client leaves a field out.
+      [{ serverFolders: undefined }],
+      [{ serverBarHeight: undefined }],
+      // Nothing in the list is readable.
+      [{ serverFolders: [null, { id: 'b', name: 'No servers' }] }],
+      [{ serverOrder: [3] }],
+    ])('ignores a damaged synced layout field and keeps the rest: %j', async (damaged) => {
+      const local = {
+        serverBarHeight: 50,
+        folderBarHeight: 30,
+        serverFolders: [{ id: 'local', name: 'Local', serverIds: ['s1'] }],
+        serverOrder: ['s2'],
+      };
+      const remote = {
+        serverBarHeight: 60,
+        folderBarHeight: 40,
+        serverFolders: [{ id: 'remote', name: 'Remote', serverIds: ['s3'] }],
+        serverOrder: ['s4'],
+      };
+      useLayoutStore.setState(local);
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: { ...remote, ...damaged },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      const key = Object.keys(damaged)[0] as keyof typeof local;
+      expect(useLayoutStore.getState()).toMatchObject({ ...remote, [key]: local[key] });
+    });
+
+    it('drops only the damaged entries of a synced folder list and server order', async () => {
+      const folder = { id: 'a', name: 'Work', serverIds: ['s1'] };
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: {
+          serverBarHeight: 48,
+          folderBarHeight: 32,
+          serverFolders: [
+            null,
+            { id: 'b', name: 'No servers' },
+            { id: 3, name: 'Bad id', serverIds: [] },
+            { id: 'c', serverIds: [] },
+            { ...folder, serverIds: ['s1', null, 3] },
+          ],
+          serverOrder: ['s2', 3],
+        },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useLayoutStore.getState()).toMatchObject({
+        serverFolders: [folder],
+        serverOrder: ['s2'],
+      });
+    });
+
+    it('keeps a synced folder that holds servers when its name cannot be read', async () => {
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: { serverFolders: [{ id: 'a', name: null, serverIds: ['s1', 's2'] }] },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useLayoutStore.getState().serverFolders).toEqual([
+        { id: 'a', name: 'Folder', serverIds: ['s1', 's2'] },
+      ]);
+    });
+
+    it('applies an empty synced folder list and server order', async () => {
+      useLayoutStore.setState({
+        serverFolders: [{ id: 'a', name: 'Work', serverIds: ['s1'] }],
+        serverOrder: ['s2'],
+      });
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: { serverFolders: [], serverOrder: [] },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 1 } })
+        )
+      );
+
+      await preferencesSyncService.fetchAndApply();
+
+      expect(useLayoutStore.getState()).toMatchObject({ serverFolders: [], serverOrder: [] });
+    });
+
+    it.each([null, undefined, 'x'])(
+      'keeps the local layout when the synced one is %j',
+      async (layout) => {
+        const before = useLayoutStore.getState();
+        vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+          v: 1,
+          settings: { ...useSettingsStore.getState().appearance, compactMode: true },
+          layout,
+        });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+            HttpResponse.json({ preferences: { encrypted_data: 'encrypted', version: 7 } })
+          )
+        );
+
+        const result = await preferencesSyncService.fetchAndApply();
+
+        expect(result).toMatchObject({ expectedPreferencesVersion: 7 });
+        expect(useSettingsStore.getState().appearance.compactMode).toBe(true);
+        expect(useLayoutStore.getState()).toEqual(before);
+      }
+    );
 
     it('does not apply synced font settings on pull, valid or not (#2366)', async () => {
       const before = { ...useSettingsStore.getState().appearance };
@@ -797,6 +937,55 @@ describe('preferencesSyncService', () => {
           right: { width: 205, pinned: true },
         },
       });
+    });
+
+    it('turns a remote width between the rail and the text panel into a rail without a push', async () => {
+      const dock = { width: 90, pinned: true };
+      vi.mocked(e2eeService.decryptPreferences).mockResolvedValue({
+        v: 1,
+        settings: useSettingsStore.getState().appearance,
+        layout: {
+          channelPanelPinned: true,
+          channelPanelWidth: 240,
+          memberPanelMode: 'collapsed',
+          memberPanelWidth: 260,
+          friendsPanelMode: 'collapsed',
+          serverBarHeight: 48,
+          folderBarHeight: 32,
+          serverFolders: [],
+          serverOrder: [],
+          sidebarProfiles: {
+            dm: { left: dock, right: dock },
+            server: { left: dock, right: dock },
+          },
+          sidebarLayoutsDecoupled: true,
+        },
+      });
+      server.use(
+        http.get(`${API_BASE}/api/v1/users/me/preferences`, () =>
+          HttpResponse.json({
+            preferences: { encrypted_data: 'encrypted', version: 1 },
+          })
+        )
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        vi.mocked(e2eeService.encryptPreferences).mockClear();
+        preferencesSyncService.startWatching();
+        await vi.advanceTimersByTimeAsync(0);
+        await preferencesSyncService.fetchAndApply();
+        await vi.advanceTimersByTimeAsync(3500);
+      } finally {
+        preferencesSyncService.stopWatching();
+        vi.useRealTimers();
+      }
+
+      const rail = { width: SIDEBAR_RAIL_MAX_WIDTH, pinned: true };
+      expect(useLayoutStore.getState().sidebarProfiles).toEqual({
+        dm: { left: rail, right: rail },
+        server: { left: rail, right: rail },
+      });
+      expect(e2eeService.encryptPreferences).not.toHaveBeenCalled();
     });
 
     it('routes remote profiles through the Interface Lock guarded store action', async () => {

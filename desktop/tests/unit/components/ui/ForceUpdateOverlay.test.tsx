@@ -563,4 +563,92 @@ describe('ForceUpdateOverlay', () => {
     expect(screen.getByText(/Download manually/)).toBeInTheDocument();
     expect(screen.getByText('Update Required')).toBeInTheDocument();
   });
+
+  it('scopes refusal to self-hosted connection, skips auto-download, and offers immediate CVNet switch', async () => {
+    const activateMock = vi.fn().mockResolvedValue(true);
+    const downloadMock = vi.fn().mockResolvedValue(undefined);
+    let availableCb: (() => void) | undefined;
+    (globalThis.electron as Record<string, unknown>).connection = {
+      whoAmI: () => ({
+        connectionId: 'AAAAAAAAAAAAAAAAAAAAAA',
+        generation: 1,
+        serviceId: 'selfhost-0123456789abcdef',
+        kind: 'selfhost',
+        apiOrigin: 'https://self.example.com',
+      }),
+      activate: activateMock,
+    };
+    (globalThis.electron as Record<string, unknown>).downloadUpdate = downloadMock;
+    (globalThis.electron as Record<string, unknown>).onUpdateAvailable = vi.fn((cb: () => void) => {
+      availableCb = cb;
+      return () => {};
+    });
+
+    const { _resetBootConnectionForTesting } =
+      await import('../../../../src/renderer/services/system/bootConnection');
+    _resetBootConnectionForTesting();
+    try {
+      useClientConfigStore.setState({
+        minVersion: '',
+        minIpcContract: 999,
+        protocolIncompatible: true,
+        lastFetchedAt: Date.now(),
+      });
+      render(<ForceUpdateOverlay />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(screen.getByText('This Service Requires a Newer Concord Voice')).toBeInTheDocument();
+      const switchBtn = screen.getByText('Switch to Concord Voice');
+      fireEvent.click(switchBtn);
+      expect(activateMock).toHaveBeenCalledWith('saas');
+      act(() => {
+        availableCb?.();
+      });
+      expect(downloadMock).not.toHaveBeenCalled();
+      expect(screen.getByText('Download Update')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Download Update'));
+      expect(downloadMock).toHaveBeenCalledOnce();
+    } finally {
+      _resetBootConnectionForTesting();
+    }
+  });
+
+  it('triggers overlay from descriptorFetchedAt when lastFetchedAt is null and re-arms dismissal on non-minVersion floor rises', async () => {
+    delete (globalThis.electron as Record<string, unknown>).connection;
+    (globalThis.electron as Record<string, unknown>).getIpcContract = vi.fn().mockResolvedValue(43);
+    useClientConfigStore.setState({
+      minVersion: '',
+      minIpcContract: 999,
+      lastFetchedAt: null,
+      descriptorFetchedAt: Date.now(),
+    });
+    (globalThis.electron as Record<string, unknown>).checkForUpdates = vi
+      .fn()
+      .mockRejectedValue(new Error('fail'));
+
+    const { container } = render(<ForceUpdateOverlay />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(container.querySelector('.force-update-overlay')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByText('Update Now'));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText('Retry'));
+    });
+    fireEvent.click(screen.getByText('Continue Anyway'));
+    expect(container.querySelector('.force-update-overlay')).toBeNull();
+
+    // Raising minIpcContract re-arms the dismissed gate.
+    act(() => {
+      useClientConfigStore.getState().setCompatibilityFloors({
+        minIpcContract: 1000,
+        minSpaVersion: '',
+        protocolIncompatible: false,
+      });
+    });
+    expect(container.querySelector('.force-update-overlay')).toBeInTheDocument();
+  });
 });

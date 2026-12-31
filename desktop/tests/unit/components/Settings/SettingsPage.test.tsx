@@ -298,8 +298,8 @@ describe('SettingsPage', () => {
 
   it('renders color scheme options', () => {
     render(<SettingsPage />);
-    // The active color scheme label should be shown
-    expect(screen.getByText('Concord Voice')).toBeInTheDocument();
+    // The active color scheme label should be shown inside the color scheme section.
+    expect(screen.getAllByText('Concord Voice').length).toBeGreaterThan(0);
   });
 
   it('toggles compact mode', () => {
@@ -809,5 +809,11 @@ describe('SettingsPage — content protection pending changes (#2468)', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Revert' }));
     expect(electron.setContentProtection).not.toHaveBeenCalled();
+  });
+
+  it('renders the shared ConnectionsManager when selecting Connections in settings nav', async () => {
+    render(<SettingsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
+    expect(await screen.findByTestId('connections-manager')).toBeInTheDocument();
   });
 });

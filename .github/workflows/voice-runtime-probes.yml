@@ -4,7 +4,13 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
+      - "native/concord-media/**"
+      - "native/concord-media-wasm/**"
+      - "native/Cargo.*"
+      - "native/rust-toolchain.toml"
       - "desktop/package*.json"
+      - "desktop/scripts/build-native.mjs"
+      - "desktop/scripts/vite-shared.ts"
       - "desktop/src/renderer/services/voice/**"
       - "desktop/src/renderer/services/e2ee/**"
       - "desktop/src/renderer/workers/e2eeWorker.ts"
@@ -57,6 +63,9 @@ jobs:
       - name: Supply-chain post-install tripwire
         shell: bash
         run: scripts/security/scan-supply-chain-iocs.sh --include-node-modules --working-tree-only
+      - name: Build concord-media WASM
+        working-directory: desktop
+        run: npm run build:wasm
       - name: Configure the test Electron sandbox helper
         if: runner.os == 'Linux'
         working-directory: desktop

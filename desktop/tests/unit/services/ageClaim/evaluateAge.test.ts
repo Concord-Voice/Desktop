@@ -31,4 +31,19 @@ describe('evaluateAge', () => {
     const now = new Date(Date.UTC(2026, 2, 1)); // 2026-03-01
     expect(evaluateAge(bd(2010, 2, 29), now)).toEqual({ validAge: true, nsfwAuth: false });
   });
+
+  it.each<[boolean, boolean, boolean, boolean]>([
+    [true, true, true, true],
+    [true, false, true, false],
+    [false, false, false, false],
+    // Invariant: underage signals can never carry NSFW authorization.
+    [false, true, false, false],
+  ])(
+    'derived signal { validAge: %s, nsfwAuth: %s } -> { validAge: %s, nsfwAuth: %s }',
+    (inValidAge, inNsfwAuth, outValidAge, outNsfwAuth) => {
+      expect(
+        evaluateAge({ kind: 'derived', validAge: inValidAge, nsfwAuth: inNsfwAuth }, NOW)
+      ).toEqual({ validAge: outValidAge, nsfwAuth: outNsfwAuth });
+    }
+  );
 });

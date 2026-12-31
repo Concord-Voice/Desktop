@@ -29,7 +29,7 @@ import VoiceControls from './VoiceControls';
 import VoiceTextChat from './VoiceTextChat';
 import VoiceViewSwitch from './VoiceViewSwitch';
 import { CaptureLeaseHint } from './CaptureLeaseAnnouncer';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from './VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from './VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import { resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import { isAcquirePending, subscribeAcquirePending } from '../../services/voice/captureLeaseClient';
@@ -115,7 +115,7 @@ const PreJoinParticipantCard: React.FC<PreJoinParticipantCardProps> = ({ member,
   return (
     <button
       type="button"
-      className={`voice-view__join-card${isDisconnected ? ' voice-view__join-card--disconnected' : ''}`}
+      className="voice-view__join-card"
       title={isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : displayName}
       onClick={(e) => onSelect(e, member)}
     >
@@ -129,7 +129,7 @@ const PreJoinParticipantCard: React.FC<PreJoinParticipantCardProps> = ({ member,
         />
       </span>
       <span className="voice-view__join-card-name">
-        <VoiceDisconnectNameChip displayName={displayName} disconnected={isDisconnected} compact />
+        <VoiceDisconnectName displayName={displayName} disconnected={isDisconnected} />
       </span>
     </button>
   );

@@ -52,7 +52,7 @@ interface MemberListPanelProps {
   ownerUserId: string;
   /**
    * Server Settings' discard guard: "Set up verification" leaves the page, and
-   * the General edits that outlive a switch to Members go with it.
+   * the server edits that outlive a switch to Members go with it.
    */
   confirmDiscard?: () => boolean | Promise<boolean>;
   onOpenDirectMessage?: (userId: string) => boolean | Promise<boolean>;

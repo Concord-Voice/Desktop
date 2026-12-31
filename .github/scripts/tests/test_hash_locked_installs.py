@@ -1,4 +1,4 @@
-"""Hash-locked pip installs read their lock from protected source when the scan is protected."""
+"""Hash-locked installs in CI: pip locks come from protected source, and the locked Docker Engine starts."""
 
 from pathlib import Path
 import os
@@ -391,6 +391,45 @@ class IocPyyamlLockTests(unittest.TestCase):
                         self.assertEqual((root / "scanner/scripts/security/scanner.sh").read_text(), "protected scanner")
                     else:
                         self.assertFalse((root / "scanner").exists())
+
+
+class DockerRestartTests(unittest.TestCase):
+    """The locked Docker install must survive systemd's start limit and explain a failed start."""
+
+    def restart(self, failing):
+        script = (ROOT / "scripts/ci/install-docker-engine.sh").read_text()
+        setup = script[:script.index("[[ $# -eq 0")]  # the script's own strict mode and refuse()
+        tail = script[script.index("sudo apt-get install -y -q --allow-downgrades"):]  # to the last line
+        # Functions win over PATH, so the real sudo cannot run. journalctl always fails: that must not hide the error.
+        stubs = """stub() { echo "$*"; [[ $* != journalctl* && $* != *"$FAILING"* ]]; }
+            sudo() { stub "$@"; }; bash() { stub "$@"; }"""
+        return subprocess.run(["bash", "-c", f"{setup}\n{stubs}\nroot=/root packages=(locked)\n{tail}\necho continued"],
+                              env={"PATH": "/usr/bin:/bin", "FAILING": failing}, capture_output=True, text=True)
+
+    def test_start_count_is_cleared_before_the_restart(self):
+        result = self.restart("nothing fails")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["apt-get install -y -q --allow-downgrades --no-install-recommends --no-remove locked",
+                          "systemctl reset-failed docker.service docker.socket", "systemctl restart docker",
+                          "systemctl is-active --quiet docker", "/root/scripts/ci/require-docker-engine.sh",
+                          "continued"])
+
+    def test_failed_install_or_engine_check_stops(self):
+        for failing in ("apt-get install", "require-docker-engine"):
+            with self.subTest(failing):
+                result = self.restart(failing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("continued", result.stdout)
+
+    def test_failed_start_prints_the_journal_and_stops(self):
+        for failing in ("systemctl reset-failed", "systemctl restart", "systemctl is-active"):
+            with self.subTest(failing):
+                result = self.restart(failing)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("journalctl -b -u docker.service", result.stderr)
+                self.assertIn("error: locked Docker Engine did not start", result.stderr)
+                self.assertNotIn("continued", result.stdout)
 
 
 if __name__ == "__main__":

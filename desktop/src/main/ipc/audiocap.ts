@@ -16,13 +16,15 @@
  *   2. payload shape  -- one known field; extras are dropped, never honoured
  *   3. prefix + shape -- re-parsed HERE, never trusted from the renderer (D4a)
  *   4. liveness       -- the id must still be in desktopCapturer's enumeration
+ * After them, one of Concord's own windows is answered `own-window`. That only names a
+ * refusal the addon makes anyway, so it is not a fence.
  *
  * NO PID APPEARS IN THIS FILE (I-PID, A7). Main resolves a HANDLE and sends that;
  * the capture child is the only process that ever learns a PID, and it never
  * sends one back.
  */
 import crypto from 'node:crypto';
-import { desktopCapturer, type IpcMainInvokeEvent } from 'electron';
+import { BaseWindow, desktopCapturer, type IpcMainInvokeEvent } from 'electron';
 
 import {
   audiocapRendererLossEpoch,
@@ -280,6 +282,24 @@ function nextShareGeneration(): number {
   return shareGeneration;
 }
 
+/**
+ * True when the shared window is one of Concord's own. The addon refuses those anyway
+ * (its host-subtree exclusion stops the call echoing), so this only names the reason.
+ * It reveals nothing about another app.
+ *
+ * Handles are compared, not whole ids: the last id part differs between
+ * `getMediaSourceId` and `desktopCapturer`. `BaseWindow`, because the shell is one and
+ * `BrowserWindow.getAllWindows()` leaves it out; this list holds both kinds. Detached
+ * developer tools are in neither list; on Windows a non-zero last part still marks them as this app's
+ * (measured on Electron 45.8.2). On macOS they keep the generic message.
+ */
+function isOwnWindow(sourceId: string, handle: number): boolean {
+  if (process.platform === 'win32' && !sourceId.endsWith(':0')) return true;
+  return BaseWindow.getAllWindows().some(
+    (w) => parseWindowSourceId(w.getMediaSourceId()) === handle
+  );
+}
+
 async function handleLinuxAudiocapStart(
   owner: OwnerBinding,
   event: IpcMainInvokeEvent,
@@ -451,6 +471,8 @@ export async function handleAudiocapStart(
   if (!live.some((s) => s.id === sourceId)) {
     return { ok: false, reason: 'target-unresolved' };
   }
+
+  if (isOwnWindow(sourceId, handle)) return { ok: false, reason: 'own-window' };
 
   const generation = nextShareGeneration();
   return startAudiocapHost(generation, handle, owner);

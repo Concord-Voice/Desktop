@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 45 and still demands only 19', () => {
+  it('ships contract 50 and still demands only 19', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -44,7 +44,15 @@ describe('IPC contract numbers', () => {
     // v47 adds `auth:stageRegistrationE2EEKeys` (feature-detected by
     // `stageRegistrationE2EESessionKeys`) and optional `registrationNonce` on
     // `storeRefreshToken`, plus optional `apiBase` on `restoreSession`.
-    expect(IPC_CONTRACT_VERSION).toBe(47);
+    // v48 adds `sso:consumePendingAgeAssurance` (Desktop #50, feature-detected
+    // by the renderer so pre-48 shells degrade cleanly to DOB attestation).
+    // v49 (Self-Hosted#112) adds `connection:serviceDescriptor`, `SelfHostedProbeInput`,
+    // and `status: 'incompatible'` on `selfHosted:probeServer`; feature-detected.
+    // v50 (Desktop#88) adds six foreground-only `app-global-mutate` catalog channels:
+    // `connection:list`, `connection:open`, `connection:checkReachability`,
+    // `connection:setLabel`, `connection:clearSignIn`, and `connection:forget`;
+    // all feature-detected in `useConnectionsCatalog`.
+    expect(IPC_CONTRACT_VERSION).toBe(50);
     expect(SPA_MIN_CONTRACT).toBe(19);
   });
 });

@@ -75,4 +75,25 @@ describe('join path seeds the local server moderation in one write (#247)', () =
       expect(entry, 'no store write may show the local user unmoderated').toEqual(expected);
     }
   });
+
+  it.each([
+    ['ends when someone joined during the reconnect', [LOCAL, PEER], false],
+    ['stays on when nobody else is there', [LOCAL], true],
+  ])('solo mode from before a reconnect %s', async (_name, userIds, solo) => {
+    vi.mocked(svc.joinPermitsSpeak).mockReturnValue(true);
+    vi.mocked(svc.joinMediaRoom).mockResolvedValue({
+      rtpCapabilities: {},
+      participants: userIds.map((userId) => ({ userId, username: userId })),
+      existingProducers: [],
+    });
+    let soloAtPublish: boolean | undefined;
+    vi.spyOn(svc, 'produceAudio').mockImplementation(async () => {
+      soloAtPublish = useVoiceStore.getState().isSoloBandwidthSaving;
+    });
+    useVoiceStore.getState().setSoloBandwidthSaving(true);
+
+    await svc.establishMediaSession(useVoiceStore.getState(), 'ch-1', {}, undefined, 0);
+
+    expect(soloAtPublish).toBe(solo);
+  });
 });

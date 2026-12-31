@@ -25,7 +25,10 @@ vi.mock('@/renderer/stores/auth/userStore', () => ({
   useUserStore: { getState: () => mockUser },
 }));
 
-import { submitSignedAgeClaim } from '@/renderer/services/system/ageClaim/ageClaimService';
+import {
+  submitAgeResync,
+  submitSignedAgeClaim,
+} from '@/renderer/services/system/ageClaim/ageClaimService';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const BIRTH_YEAR = 2008;
@@ -107,12 +110,20 @@ describe('submitSignedAgeClaim', () => {
     expect(result).toEqual({ ok: true, validAge: true, nsfwAuth: true });
 
     const body = putCallBody();
-    // 8 signed-core fields (minus user_id) + signature.
+    // v2 signed-core fields (minus user_id) + signature.
     expect(body).toMatchObject({
-      canonical_version: 1,
+      canonical_version: 2,
       valid_age: true,
       nsfw_auth: true,
       jurisdiction_obligation: 0,
+      claim_kind: 'attestation',
+      assurance_provider: '',
+      assured_date: '',
+      assurance_sub_hash: '',
+      attestation_date: '2026-01-15T12:00:00Z',
+      obligation_sources: ['client'],
+      confidence: 'medium',
+      conflict_flag: false,
       key_version: 1,
       client_version: '0.1.65',
     });
@@ -231,5 +242,154 @@ describe('submitSignedAgeClaim', () => {
     expect(body).not.toHaveProperty('year');
     expect(body).not.toHaveProperty('birthdate');
     expect(body).not.toHaveProperty('signal');
+  });
+
+  it('omits assurance completely when not supplied', async () => {
+    await submitSignedAgeClaim({ signal: adultSignal });
+    const body = putCallBody();
+    expect(body).not.toHaveProperty('assurance');
+    expect(Object.hasOwn(body, 'assurance')).toBe(false);
+  });
+
+  it('signs v2 assurance provenance fields in canonical bytes and normalizes assuredDate', async () => {
+    const derivedSignal = { kind: 'derived' as const, validAge: true, nsfwAuth: false };
+    const subHash = 'c'.repeat(64);
+    const result = await submitSignedAgeClaim({
+      signal: derivedSignal,
+      jurisdictionObligation: 1,
+      obligationSources: ['user_declared', 'sso'],
+      confidence: 'high',
+      conflictFlag: true,
+      assurance: {
+        provider: 'apple',
+        assuredDate: '2026-01-15',
+        subHash,
+      },
+    });
+    expect(result).toEqual({
+      ok: true,
+      validAge: true,
+      nsfwAuth: false,
+      assuredDate: '2026-01-15T00:00:00Z',
+    });
+
+    const signedBytes = new Uint8Array(mockE2EE.signAgeClaim.mock.calls[0][0] as Uint8Array);
+    const decodedCanonical = new TextDecoder().decode(signedBytes);
+    expect(decodedCanonical).toContain('age-claim/v2\n');
+    expect(decodedCanonical).toContain('claim_kind=assurance\n');
+    expect(decodedCanonical).toContain('assurance_provider=apple\n');
+    expect(decodedCanonical).toContain('assured_date=2026-01-15T00:00:00Z\n');
+    expect(decodedCanonical).toContain(`assurance_sub_hash=${subHash}\n`);
+    expect(decodedCanonical).toContain('obligation_sources=sso,user_declared\n');
+    expect(decodedCanonical).toContain('conflict_flag=true\n');
+
+    const body = putCallBody();
+    expect(body).toMatchObject({
+      canonical_version: 2,
+      claim_kind: 'assurance',
+      assurance_provider: 'apple',
+      assured_date: '2026-01-15T00:00:00Z',
+      assurance_sub_hash: subHash,
+      attestation_date: '',
+      obligation_sources: ['sso', 'user_declared'],
+      confidence: 'high',
+      conflict_flag: true,
+    });
+  });
+
+  it('falls back once to canonical v1 when server returns 400 malformed', async () => {
+    let putCount = 0;
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes('/public-key')) return Promise.resolve(jsonResponse({ key_version: 1 }));
+      putCount += 1;
+      if (putCount === 1) {
+        return Promise.resolve(jsonResponse({ error_code: 'malformed' }, 400));
+      }
+      return Promise.resolve(new Response(null, { status: 200 }));
+    });
+
+    const result = await submitSignedAgeClaim({ signal: adultSignal });
+    expect(result).toEqual({ ok: true, validAge: true, nsfwAuth: true });
+    expect(putCount).toBe(2);
+
+    const calls = mockApiFetch.mock.calls.filter(([path]) => path === '/api/v1/age/claim');
+    const firstBody = JSON.parse((calls[0][1] as RequestInit).body as string) as Record<
+      string,
+      unknown
+    >;
+    const secondBody = JSON.parse((calls[1][1] as RequestInit).body as string) as Record<
+      string,
+      unknown
+    >;
+    expect(firstBody.canonical_version).toBe(2);
+    expect(secondBody.canonical_version).toBe(1);
+  });
+
+  it('submitAgeResync posts v2 assurance claim, parses changed=false, and handles 429 Retry-After', async () => {
+    const subHash = 'd'.repeat(64);
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes('/public-key')) return Promise.resolve(jsonResponse({ key_version: 1 }));
+      if (path === '/api/v1/age/resync') {
+        return Promise.resolve(
+          jsonResponse({
+            valid_age: true,
+            nsfw_auth: true,
+            jurisdiction_obligation: 1,
+            claim_source: 'assurance',
+            assurance_provider: 'google',
+            conflict_flag: false,
+            changed: false,
+            last_change: '2026-01-15T12:00:00Z',
+          })
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    });
+
+    const noopRes = await submitAgeResync({
+      signal: { kind: 'derived', validAge: true, nsfwAuth: false },
+      assurance: { provider: 'google', assuredDate: '2026-01-15T10:00:00Z', subHash },
+    });
+    expect(noopRes).toEqual({
+      ok: true,
+      validAge: true,
+      nsfwAuth: true,
+      jurisdictionObligation: 1,
+      claimSource: 'assurance',
+      assuranceProvider: 'google',
+      assuredDate: '2026-01-15T10:00:00Z',
+      conflictFlag: false,
+      changed: false,
+      lastChange: '2026-01-15T12:00:00Z',
+    });
+
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes('/public-key')) return Promise.resolve(jsonResponse({ key_version: 1 }));
+      return Promise.resolve(
+        new Response(JSON.stringify({ error_code: 'rate_limited' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '7200' },
+        })
+      );
+    });
+    const rlNumeric = await submitAgeResync({
+      signal: { kind: 'derived', validAge: true, nsfwAuth: true },
+      assurance: { provider: 'google', assuredDate: '2026-01-15T10:00:00Z', subHash },
+    });
+    expect(rlNumeric).toEqual({ ok: false, code: 'rate_limited', retryAfterSeconds: 7200 });
+  });
+
+  it('surfaces server error codes on POST /api/v1/age/resync without v1 fallback', async () => {
+    const subHash = 'e'.repeat(64);
+    mockApiFetch.mockImplementation((path: string) => {
+      if (path.includes('/public-key')) return Promise.resolve(jsonResponse({ key_version: 1 }));
+      return Promise.resolve(jsonResponse({ error_code: 'provider_mismatch' }, 409));
+    });
+
+    const result = await submitAgeResync({
+      signal: { kind: 'derived', validAge: true, nsfwAuth: true },
+      assurance: { provider: 'apple', assuredDate: '2026-01-15T10:00:00Z', subHash },
+    });
+    expect(result).toEqual({ ok: false, code: 'provider_mismatch' });
   });
 });

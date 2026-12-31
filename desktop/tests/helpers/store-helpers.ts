@@ -45,8 +45,10 @@ import { useTTSSettingsStore } from '../../src/renderer/stores/audio/ttsSettings
 import { useVideoSettingsStore } from '../../src/renderer/stores/voice/videoSettingsStore';
 import { useTotpAcceptedStore } from '../../src/renderer/stores/auth/totpAcceptedStore';
 import { useAgeStatusStore } from '../../src/renderer/stores/auth/ageStatusStore';
+import { useJurisdictionGateStore } from '../../src/renderer/stores/auth/jurisdictionGateStore';
 import { useAirspaceStore } from '../../src/renderer/stores/directory/airspaceStore';
 import { clearAuthenticatedMediaCache } from '../../src/renderer/hooks/ui/useAuthenticatedMediaUrl';
+import { clearImageContrastBackdropCache } from '../../src/renderer/hooks/ui/useImageContrastBackdrop';
 
 interface InitialStateStore<State> {
   getInitialState(): State;
@@ -76,6 +78,7 @@ export function resetAllStores(): void {
   useAuthStore.getState().setRememberMe(true); // Reset to default
   useAuthStore.getState().setLoginNotice(null); // Not covered by clearAccessToken (by design)
   useAgeStatusStore.getState().reset();
+  useJurisdictionGateStore.getState().reset();
   useAirspaceStore.getState().reset();
   useUserStore.getState().clearUser();
   useServerStore.getState().clearServers();
@@ -150,6 +153,7 @@ export function resetAllStores(): void {
   resetToInitialState(useVideoSettingsStore);
   useTotpAcceptedStore.getState().reset();
   clearAuthenticatedMediaCache();
+  clearImageContrastBackdropCache();
 
   // Clear persisted state from localStorage AND sessionStorage
   // (pendingRegistrationStore persists to sessionStorage)

@@ -37,13 +37,41 @@ function legalDocumentPlugin(): Plugin {
   };
 }
 
+export const CONCORD_MEDIA_WASM_VIRTUAL_ID = 'virtual:concord-media-wasm';
+const concordMediaWasmPath = path.join(
+  repoRoot,
+  'native',
+  'target',
+  'wasm32-unknown-unknown',
+  'release',
+  'concord_media_wasm.wasm'
+);
+
+export function concordMediaWasmPlugin(): Plugin {
+  return {
+    name: 'concord-media-wasm',
+    resolveId(id) {
+      return id === CONCORD_MEDIA_WASM_VIRTUAL_ID ? id : null;
+    },
+    load(id) {
+      if (id !== CONCORD_MEDIA_WASM_VIRTUAL_ID) return null;
+      if (!fs.existsSync(concordMediaWasmPath)) {
+        throw new Error(
+          `concord_media_wasm.wasm not found at ${concordMediaWasmPath} — run "npm run build:wasm" in desktop/`
+        );
+      }
+      return `export default ${JSON.stringify(fs.readFileSync(concordMediaWasmPath).toString('base64'))};`;
+    },
+  };
+}
+
 export const resolveAlias: Record<string, string> = {
   '@': path.resolve(__dirname, '../src'),
   '@shared': path.join(repoRoot, 'shared'),
 };
 
 export function sharedPlugins(): PluginOption[] {
-  return [react(), legalDocumentPlugin()];
+  return [react(), legalDocumentPlugin(), concordMediaWasmPlugin()];
 }
 
 export function manualChunks(id: string): string | undefined {

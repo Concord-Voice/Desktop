@@ -4,6 +4,11 @@ import type {
   GenerationReason,
   ServiceId,
 } from '../shared/connectionIdentity';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
+import type {
+  CompatibilityRefusalReason,
+  CompatibilityRequiredFloors,
+} from '../shared/serviceCompatibility';
 
 /**
  * IPC Contract Version — the compatibility boundary between shell and renderer.
@@ -450,8 +455,27 @@ import type {
  *        optional `registrationNonce` on `auth:storeRefreshToken`. Legacy
  *        `auth:storeE2EEKeys` stays registered and returns `false` so pre-v47
  *        SPAs degrade safely to session-only keys. `SPA_MIN_CONTRACT` stays 19.
+ * - v48: SSO age assurance custody handoff (Desktop #50): adds zero-argument
+ *        `sso:consumePendingAgeAssurance` (`connection-bound`). Main evaluates
+ *        any provider age signal immediately, discards the raw token/bounds/`sub`,
+ *        and holds only derived booleans + non-sensitive metadata until E2EE and
+ *        user identity are ready. Additive; renderer feature-detects so pre-48
+ *        shells degrade cleanly to DOB attestation. `SPA_MIN_CONTRACT` stays 19.
+ * - v49: Self-hosted service identity and compatibility negotiation
+ *        (Self-Hosted#112). Adds `connection:serviceDescriptor`
+ *        (`connection-bound`), accepts `SelfHostedProbeInput` (`string |
+ *        { url, port?, replaceIdentity? }`) on `selfHosted:probeServer`, adds
+ *        `status: 'incompatible'` and optional `descriptor` on
+ *        `SelfHostedProbeResult`, and adds `'incompatible' |
+ *        'service-identity-mismatch'` to `ConnectionCreateResult` refusals.
+ *        `SPA_MIN_CONTRACT` stays 19.
+ * - v50: Shared Connections manager (Desktop#88). Adds six foreground-only
+ *        (`app-global-mutate`) channels: `connection:list`, `connection:open`,
+ *        `connection:checkReachability`, `connection:setLabel`,
+ *        `connection:clearSignIn`, and `connection:forget`. Renderer
+ *        feature-detects each method so `SPA_MIN_CONTRACT` stays 19.
  */
-export const IPC_CONTRACT_VERSION = 47;
+export const IPC_CONTRACT_VERSION = 50;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
@@ -494,7 +518,9 @@ export type ConnectionCreateResult =
         | 'declined'
         | 'busy'
         | 'limit'
-        | 'service-id-collision';
+        | 'service-id-collision'
+        | 'incompatible'
+        | 'service-identity-mismatch';
     };
 
 /** `connection:generation` push payload, sent only to the record's own webContents. */
@@ -566,12 +592,47 @@ export interface RefreshResult {
   mfaDefaultMethod?: string;
 }
 
+/**
+ * Result shape returned by `auth:restoreSession` in the main process and
+ * relayed to the renderer via preload. Single source of truth.
+ */
+export interface RestoreSessionResult {
+  status: string;
+  accessToken?: string;
+  sessionId?: string;
+  apiBase?: string;
+  e2eeKeys?: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+  } | null;
+  rememberMe?: boolean;
+  credentialOwner?: CredentialOwner;
+  pendingE2EEUnlock?: boolean;
+}
+
+export type SelfHostedProbeInput =
+  | string
+  | {
+      url: string;
+      port?: string;
+      replaceIdentity?: boolean;
+    };
+
 export type SelfHostedProbeResult =
   | {
       status: 'ok';
       apiBase: string;
       clientConfig: unknown;
       capabilities: unknown;
+      descriptor?: ServiceDescriptorSnapshot;
+    }
+  | {
+      status: 'incompatible';
+      apiBase: string;
+      reasons: readonly CompatibilityRefusalReason[];
+      required: CompatibilityRequiredFloors;
+      descriptor?: ServiceDescriptorSnapshot;
     }
   | {
       status: 'error';
@@ -582,6 +643,17 @@ export type SelfHostedProbeResult =
   // approved origin opens that origin in its own connection and activates it. The
   // probing view is never re-homed, so it receives no apiBase to navigate to.
   | { status: 'opened-in-connection'; serviceId: ServiceId };
+
+export type {
+  ConnectionCatalogEntry,
+  ConnectionListResult,
+  ConnectionMutationResult,
+  ConnectionPersistence,
+  ConnectionReachabilityRefusal,
+  ConnectionReachabilityResult,
+  ConnectionReachabilitySnapshot,
+  ConnectionStatus,
+} from '../shared/connectionCatalog';
 
 /** Result of main's exact API/media-pair admission for an authorized voice join (v39). */
 export type SelfHostedMediaEndpointResult = 'allowed' | 'denied' | 'reloading';

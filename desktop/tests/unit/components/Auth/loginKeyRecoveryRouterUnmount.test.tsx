@@ -32,6 +32,10 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import { resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
 import { isE2EEUnlockPending } from '@/renderer/utils/auth/authAdmissionGate';
 
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
+  requireSupportedVersion: async () => {},
+}));
+
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 

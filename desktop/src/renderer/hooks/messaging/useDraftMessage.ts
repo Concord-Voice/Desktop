@@ -1,5 +1,9 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
-import { useDraftMessageStore, type DraftContent } from '../../stores/chat/draftMessageStore';
+import {
+  getDraftResetGeneration,
+  useDraftMessageStore,
+  type DraftContent,
+} from '../../stores/chat/draftMessageStore';
 import type { MessageWithStatus } from '../../types/chat';
 
 interface PendingDebounce {
@@ -7,6 +11,7 @@ interface PendingDebounce {
   targetId: string;
   text: string;
   replyTo: MessageWithStatus | null | undefined;
+  resetGeneration: number;
 }
 
 function buildDraftContent(text: string, replyTo?: MessageWithStatus | null): DraftContent {
@@ -22,6 +27,8 @@ function buildDraftContent(text: string, replyTo?: MessageWithStatus | null): Dr
 function flushPending(pending: PendingDebounce | null): void {
   if (!pending) return;
   clearTimeout(pending.timer);
+  // Never save one account's text into the next account's session.
+  if (pending.resetGeneration !== getDraftResetGeneration()) return;
   const store = useDraftMessageStore.getState();
   if (!pending.text && !pending.replyTo) {
     store.clearDraft(pending.targetId);
@@ -81,19 +88,18 @@ export function useDraftMessage(targetId: string | undefined) {
         clearTimeout(pendingRef.current.timer);
       }
 
-      const currentTargetId = targetId;
-
       const timer = setTimeout(() => {
-        const store = useDraftMessageStore.getState();
-        if (!text && !replyTo) {
-          store.clearDraft(currentTargetId);
-        } else {
-          store.setDraft(currentTargetId, buildDraftContent(text, replyTo));
-        }
+        flushPending(pendingRef.current);
         pendingRef.current = null;
       }, 500);
 
-      pendingRef.current = { timer, targetId: currentTargetId, text, replyTo };
+      pendingRef.current = {
+        timer,
+        targetId,
+        text,
+        replyTo,
+        resetGeneration: getDraftResetGeneration(),
+      };
     },
     [targetId]
   );

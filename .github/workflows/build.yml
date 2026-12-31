@@ -124,6 +124,7 @@ jobs:
           filters: |
             desktop:
               - 'desktop/**'
+              - 'native/**'
               - '.github/workflows/build.yml'
               # Files outside desktop/ that its build, tests or CI steps read. Keep in
               # step with `desktop` in .github/ci/scan-relevance.yml, which PRs use.

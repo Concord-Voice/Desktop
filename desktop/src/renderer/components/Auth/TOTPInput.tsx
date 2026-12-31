@@ -11,6 +11,8 @@ interface TOTPInputProps {
   onCodeChange?: (code: string) => void;
   onBackupCode?: () => void;
   disabled?: boolean;
+  /** Blocks edits but keeps focus, which a disabled field would drop. */
+  readOnly?: boolean;
   error?: string;
   autoFocus?: boolean;
 }
@@ -22,6 +24,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
   onCodeChange,
   onBackupCode,
   disabled = false,
+  readOnly = false,
   error,
   autoFocus = true,
 }) => {
@@ -31,7 +34,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
 
   const handleChange = useCallback(
     (index: number, value: string) => {
-      if (disabled) return;
+      if (disabled || readOnly) return;
       const digit = value.replaceAll(/\D/g, '').slice(-1);
       const newDigits = [...digits];
       newDigits[index] = digit;
@@ -49,7 +52,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
         onSubmit(code);
       }
     },
-    [digits, disabled, onSubmit, onCodeChange]
+    [digits, disabled, readOnly, onSubmit, onCodeChange]
   );
 
   const handleKeyDown = useCallback(
@@ -64,6 +67,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
       e.preventDefault();
+      if (readOnly) return;
       const pasted = e.clipboardData.getData('text').replaceAll(/\D/g, '').slice(0, 6);
       if (!pasted) return;
 
@@ -80,7 +84,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
         inputsRef.current[pasted.length]?.focus();
       }
     },
-    [onSubmit, onCodeChange]
+    [readOnly, onSubmit, onCodeChange]
   );
 
   return (
@@ -99,6 +103,7 @@ const TOTPInput: React.FC<TOTPInputProps> = ({
             onChange={(e) => handleChange(i, e.target.value)}
             onKeyDown={(e) => handleKeyDown(i, e)}
             disabled={disabled}
+            readOnly={readOnly}
             autoFocus={autoFocus && i === 0}
             className={`totp-digit ${error ? 'totp-digit-error' : ''}`}
             aria-label={`Digit ${i + 1}`}

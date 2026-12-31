@@ -2,6 +2,7 @@ import {
   LEGACY_COLLAPSED_WIDTH,
   SIDEBAR_COMPACT_BREAKPOINT,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_MAX_WIDTH,
   migrateLegacySidebarState,
   normalizeSidebarProfiles,
   selectSidebarDock,
@@ -18,7 +19,7 @@ const dm: SidebarProfile = {
 
 const server: SidebarProfile = {
   left: { width: 180, pinned: false },
-  right: { width: 120, pinned: false },
+  right: { width: 130, pinned: false },
 };
 
 const defaultProfiles = (): SidebarProfiles => ({
@@ -60,7 +61,7 @@ describe('layoutStore', () => {
 
       expect(useLayoutStore.getState().sidebarProfiles.dm.right.width).toBe(300);
       expect(useLayoutStore.getState().sidebarProfiles.dm.left.pinned).toBe(false);
-      expect(useLayoutStore.getState().sidebarProfiles.server.right.width).toBe(120);
+      expect(useLayoutStore.getState().sidebarProfiles.server.right.width).toBe(130);
       expect(useLayoutStore.getState().sidebarProfiles.server.left.pinned).toBe(false);
       expect(selectSidebarDock(useLayoutStore.getState(), 'server', 'right').width).toBe(300);
     });
@@ -223,26 +224,58 @@ describe('layoutStore', () => {
       expect(useLayoutStore.getState().sidebarProfiles.dm.left.width).toBe(SIDEBAR_MIN_WIDTH);
     });
 
-    // Value pins for the three exported width constants, kept together as one set.
+    // Value pins for the exported width constants. Every other suite reads them
+    // symbolically, which locks each boundary's direction but not its number.
     //
-    // Every other suite reads them symbolically (`SIDEBAR_COMPACT_BREAKPOINT - 1`,
-    // `.toBe(SIDEBAR_MIN_WIDTH)`, the migration `it.each`), which locks each
-    // boundary's DIRECTION but not its number — without these assertions a
-    // find-replace of any of the three literals passes the entire suite.
-    //
-    // The numbers are not arbitrary. SIDEBAR_COMPACT_BREAKPOINT (135) is derived
-    // from the measured text floors (112px at `--sp 1`, 122px at 1.25) against a
-    // 93/104px header-chrome floor, and it has a cross-version consequence: widths
-    // between the old and new breakpoints now project `expanded` rather than
-    // `collapsed` into the synced encrypted-preferences blob. LEGACY_COLLAPSED_WIDTH
-    // (56) is the pre-migration rail width, deliberately ABOVE the new resize floor
-    // SIDEBAR_MIN_WIDTH (44) so a legacy collapsed panel migrates to the old rail
-    // rather than to the floor. Changing any of these is a deliberate act; update
-    // this pin in the same commit.
-    it('pins the sidebar width constants: floor 44 < legacy rail 56 < compact breakpoint 135', () => {
+    // Rail icons scale with the rail, so SIDEBAR_RAIL_MAX_WIDTH (72) caps how large they
+    // get. SIDEBAR_COMPACT_BREAKPOINT (124) is the narrowest text panel: its header
+    // controls fit and long titles are cut with an ellipsis. It also decides whether a width projects `expanded` or `collapsed` into the
+    // synced preferences blob. LEGACY_COLLAPSED_WIDTH (56) is the pre-migration rail width,
+    // deliberately above the resize floor SIDEBAR_MIN_WIDTH (44). Changing any of these is
+    // a deliberate act; update this pin in the same commit.
+    it('pins the sidebar width constants', () => {
       expect(SIDEBAR_MIN_WIDTH).toBe(44);
       expect(LEGACY_COLLAPSED_WIDTH).toBe(56);
-      expect(SIDEBAR_COMPACT_BREAKPOINT).toBe(135);
+      expect(SIDEBAR_RAIL_MAX_WIDTH).toBe(72);
+      expect(SIDEBAR_COMPACT_BREAKPOINT).toBe(124);
+    });
+
+    it.each([
+      [72, 72],
+      [73, 72],
+      [123, 72],
+      [124, 124],
+    ])('keeps a width of %i as %i', (width, expected) => {
+      useLayoutStore.getState().setSidebarWidth('dm', 'left', width);
+      expect(useLayoutStore.getState().sidebarProfiles.dm.left.width).toBe(expected);
+    });
+
+    // Earlier versions could store any width from 44 up. selectSidebarDock returns a new
+    // object for a width it has to normalize, so a raw one would re-render forever.
+    it('moves a stored width out of the rail/text gap on rehydration', async () => {
+      const dock = (width: number) => ({ width, pinned: true });
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({
+          version: 2,
+          state: {
+            sidebarProfiles: {
+              dm: { left: dock(90), right: dock(114) },
+              server: { left: dock(130), right: dock(56) },
+            },
+            sidebarLayoutsDecoupled: true,
+          },
+        })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      const state = useLayoutStore.getState();
+      expect(state.sidebarProfiles).toEqual({
+        dm: { left: dock(72), right: dock(72) },
+        server: { left: dock(130), right: dock(56) },
+      });
+      expect(selectSidebarDock(state, 'dm', 'left')).toBe(state.sidebarProfiles.dm.left);
     });
   });
 
@@ -526,6 +559,56 @@ describe('layoutStore', () => {
         expect(runtime).not.toHaveProperty(key);
         expect(stored.state).not.toHaveProperty(key);
       }
+    });
+
+    it('repairs damaged server folders, order and bar heights on rehydration', async () => {
+      const defaults = useLayoutStore.getInitialState();
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({
+          version: 2,
+          state: {
+            serverBarHeight: null,
+            folderBarHeight: 'tall',
+            serverFolders: null,
+            serverOrder: null,
+            interfaceLocked: true,
+          },
+        })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({
+        serverBarHeight: defaults.serverBarHeight,
+        folderBarHeight: defaults.folderBarHeight,
+        serverFolders: [],
+        serverOrder: [],
+        interfaceLocked: true,
+      });
+    });
+
+    it('clamps saved bar heights on rehydration', async () => {
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({ version: 2, state: { serverBarHeight: 5000, folderBarHeight: 1 } })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({ serverBarHeight: 64, folderBarHeight: 24 });
+    });
+
+    it('ignores saved keys that are not settings', async () => {
+      const { clearUserContent } = useLayoutStore.getInitialState();
+      localStorage.setItem(
+        'concord-layout',
+        JSON.stringify({ version: 2, state: { interfaceLocked: true, clearUserContent: 1 } })
+      );
+
+      await useLayoutStore.persist.rehydrate();
+
+      expect(useLayoutStore.getState()).toMatchObject({ interfaceLocked: true, clearUserContent });
     });
 
     it('persists interfaceLocked to localStorage (#188)', () => {

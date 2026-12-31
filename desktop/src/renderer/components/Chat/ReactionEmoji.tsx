@@ -14,6 +14,7 @@ export function ReactionEmoji({ reaction }: Readonly<{ reaction: ReactionSummary
         className="reaction-custom-emoji"
         source={custom.url}
         alt=""
+        adaptiveBackdrop={false}
         fallback={<span>{reactionDisplayName(reaction)}</span>}
       />
     );

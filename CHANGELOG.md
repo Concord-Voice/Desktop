@@ -32,13 +32,70 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Server admins and moderators can find members, manage roles and open profiles from the Member List. Compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
+Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Server Settings keeps all Mach perks under Server Boost, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
 
 ### Added
 
-- **Chat** — View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
+- **Onboarding:** After you first register on Concord Voice, you can create a server, join one with an invite, or choose **Not now** to go to your direct messages. Errors in the create and join forms are now announced by screen readers ([#61](https://github.com/Concord-Voice/Desktop/issues/61)).
+
+### Changed
+
+- **Security:** **Settings › Security › Multi-Factor Authentication** now shows three cards: **Passkeys & Security Keys**, **Authenticator App** and **Email / Phone**. You choose a passkey or a security key when you add one. You can reveal, rotate, rename or revoke your authenticator app, and if you have no passkey or security key, **Rotate** also accepts a backup code in place of a lost app. Once multi-factor authentication is on, you must keep at least one passkey, security key or authenticator app.
+- **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
+- **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
+- **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
+- **Voice:** Someone who drops out of a call now shows one disconnect icon, on their avatar, everywhere they are listed. The extra icons, dashed outlines, tile border and caption are gone.
+- **Dependencies:** Updated mediasoup-client to 3.29.0, lucide-react to 1.96.0, minisearch to 7.3.0 and zustand to 5.1.1.
+- **Legal:** The Privacy Policy, version 1.3 dated December 30, 2026, says that security alerts are kept for about 180 days instead of 30.
+
+### Fixed
+
+- **Screen share:** Sharing one of Concord Voice's own windows with sound now says that the app can't share its own sound, instead of a general capture error.
+- **Servers:** A server icon no longer keeps its unread dot after you open the server and have read every channel, including channels you read on another device. A server whose only unread channels are muted no longer shows a dot. A voice channel you are not in now shows how many unread messages its text chat has ([#13](https://github.com/Concord-Voice/Desktop/issues/13)).
+- **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
+- **Voice:** A screen share sent as VP9 now shows its picture. Before, viewers heard its sound but saw a black screen.
+- **Voice:** Your own camera and screen share previews no longer go black when everyone else leaves the call. If you change the camera quality while you are alone, the next person to join now gets your video.
+- **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device. A folder you made there before your account's folders loaded is not kept.
+- **Account:** Confirming a new primary email keeps you signed in on servers that return new session tokens. On older servers, the app now goes to the sign-in screen and tells you that the email was changed.
+- **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.
+- **Chat:** Kept your saved message drafts when you type, send or clear a message right after unlocking with your passphrase. Before, that could erase the other saved drafts.
+- **Chat:** Text you were typing when the app signed you out no longer carries over to the next account that signs in on the same computer.
+- **Auth:** Unlocking your messages after a Google or Apple sign-in now rejects a wrong passphrase. Before, the app opened with keys that could not read anything. If that happened to you, the app asks you to sign in and unlock again at its next start.
+- **Account:** Changing your password in Settings works again. It stopped with an error before anything was sent to the server. An account with a second factor is now asked for it, and unsent message drafts stay readable afterwards.
+- **Server Settings:** Save Changes no longer stays off after your first save.
+- **Appearance:** Server icons, avatars and banners with transparent areas now sit on a light or dark neutral background when that keeps the artwork visible, so a dark logo no longer disappears on a dark theme. Upload previews are unchanged.
+- **Layout:** Side panels now collapse to icons at a narrower width, and the icons grow and shrink with the panel so the space beside them stays small and even.
+- **Profiles:** Server icons on Airspace cards and profile photos in the direct message profile now show in full instead of being cut off by the banner.
+- **Profiles:** The close button on the direct message profile now always stays reachable.
+- **Voice:** On Linux Wayland desktops, which don't let apps keep a window on top, the call pop-out's Keep on top button now says so instead of showing as on.
+- **Voice:** A long text chat name under your voice channel no longer runs out of its box. It scrolls to the left inside the box and pauses while you point at it. With **Reduce Animations** on, it ends in “…” and hovering shows the full name.
+- **Voice:** The slowly turning glow behind an empty voice channel no longer shows its straight edges in a very tall or very wide window.
+- **Updates:** The prompt that asks before restarting for an update during a voice call now opens in the center of the window. It opened in the top left corner, over the window buttons on a Mac.
+
+### Security
+
+- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
+
+## [0.6.4] - 2026-12-30
+
+This recommended security update brings Electron up to date with the latest Chromium security fixes. Server admins and moderators can find members, manage roles and open profiles from the Member List, and compatible servers also support previews before removing inactive members. The update prompt shows local release times, and What’s New limits the details to releases included in your update.
+
+### Added
+
+- **Self-hosting:** Honored server-advertised `emailPolicy` (`required`/`optional`/`disabled`), `agePolicy` (`enabled`/`disabled`), `serviceInviteRequired`, and `localRecoveryModes` across registration, login, session gating, account recovery (`POST /api/v1/auth/recovery/verify-local`), and Settings age controls, including direct no-email registration and username-only sign-in ([Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116)).
+- **Auth:** Upgraded client-side age-claim signing to canonical `age-claim/v2` (with automatic `v1` fallback for older servers), wired `POST /api/v1/age/resync` with `429 Retry-After` handling and Model A precedence truth, enriched `ageStatusStore` provenance metadata, and added the **Age Verification Status** card with manual resync in Account Settings (#598).
+- **Auth:** Added client-side jurisdiction obligation estimation (`Intl` timezone + BCP-47 locale heuristics, zero raw-location persistence or network transmission), negative-certification UI for VPN/ambiguous/unknown jurisdictions, and fail-closed Level 0/1/2 registration and onboarding gates with a lazy-loaded Level 1 age-verification step (#585).
+- **Connections:** Added a shared Connections manager for **Settings › Connections** and pre-login self-hosted setup with locally saved profiles (`profile-meta.json`, mode `0o600`), bounded once-per-service credential-free reachability checks with backoff and jitter, honest 7-state status pills separated from persistence badges, **Join Concord Voice** preserving self-hosted sessions, **Clear sign-in** vs native-confirmed **Forget** (revoking approvals), and IPC contract v50 (`SPA_MIN_CONTRACT` stays `19`) ([#88](https://github.com/Concord-Voice/Desktop/issues/88)).
+- **Auth:** Added the SSO age-assurance provider abstraction, main-process band evaluator and raw-token discard pipeline, single-use `sso:consumePendingAgeAssurance` IPC handoff (contract v48; `SPA_MIN_CONTRACT` unchanged at 19), and post-E2EE-unlock submission with clean fallback to DOB attestation. (#50)
+- **Self-hosting:** Added pre-auth `GET /api/v1/service/descriptor` discovery (falling back to `/api/v1/client/config` and `/api/v1/server/capabilities` only on HTTP `404`/`405`/`501`), optional port entry on the server connection screen, `self-hosted-approvals.json` v2 service-identity pinning with explicit replacement approval, per-service compatibility floor checks without auto-downloading updates, explicit `autoUpdater.allowDowngrade = false`, and IPC contract v49 (`SPA_MIN_CONTRACT` stays `19`) ([Self-Hosted#112](https://github.com/Concord-Voice/Self-Hosted/issues/112)).
+- **Chat:** View reactions by emoji without changing your own reaction. On compatible servers, long channel, group, permission and conversation lists load in pages.
 - **Member List:** Search by name, handle or User ID, filter by role or status, sort by date and open quick profiles. Column headings stay visible as you scroll, and User IDs stay hidden until you reveal them.
 - **Member List:** Review up to 25 inactive members at a time before removing anyone. Choose a period and use either Last visibly online or Last Server Activity.
+
+### Changed
+
+- **Voice:** Switched the `RTCRtpScriptTransform` E2EE Worker (`e2eeWorker.ts`) to the shared pure-Rust `concord-media-wasm` v6 engine built from source (zero new npm/Cargo dependencies, unchanged worker protocol, legacy fallback preserved) with reciprocal TS/WASM golden-vector parity and a 1080p60/4K benchmark ([#149](https://github.com/Concord-Voice/Desktop/issues/149)).
+- **Settings:** Moved the inline Third-Party Services section out of About & Updates › Client Info into the Third-Party Attribution and Disclosure document (`NOTICE.md`) with structured Markdown formatting and tables, and updated cross-references to match.
 
 ### Fixed
 
@@ -49,6 +106,10 @@ Server admins and moderators can find members, manage roles and open profiles fr
 
 ### Security
 
+- **Build tools:** Updated the archive and file-matching tools used to build Desktop to address new vulnerabilities in tar and minimatch.
+- **Electron:** Updated Electron to 45.8.2, which includes the security fixes in Chromium 156.0.8078.159.
+- **Step-up Verification:** Added `dm.expiration`, `dm.group_delete`, `messages.edit`, and `dm.message_edit` to the step-up purpose catalog (both `STEP_UP_PURPOSES` and `PASSWORD_STEP_UP_PURPOSES`, matching the control-plane mirror), extended `DangerousActionStepUpDialog` with optional own-rule password-token minting, and wired step-up confirmation flows for DM expiration transitions, permanent group DM deletion, and post-grace message edits.
+- **Self-hosting:** Bound cold session restore to its validated, approved service origin across main, preload, and renderer before E2EE restore and hydration, failing closed on missing, invalid, unapproved, or mismatched origins, holding authenticated content effects until E2EE unlock completes, and fencing superseded restores against concurrent sign-in, logout, or server switches.
 - **Main & IPC:** Switched session permissions to an explicit allowlist, restricted HID access to active FIDO2 WebAuthn ceremonies, enforced loopback-only cleartext HTTP and provisional probe address pinning, required OAuth `state` and request caps on SSO loopback listeners, gated billing external opens on recent user input and rate limits, capped SPA loader response bodies, strengthened deep-link and token-refresh sender checks, and added a packaged `app.asar` CSP loopback check.
 - **Updater:** Sanitized and bounded update log lines and daily log files, throttled download-progress log writes, mapped updater UI and IPC errors to fixed first-party copy, added a pre-install `sha512` check on macOS, and restricted post-update backup and log cleanup to realpath-contained app-owned paths.
 - **Renderer:** Coalesced and server-gated WebSocket role refetches, bounded log sanitization and voice ack errors, validated pending registration IDs and friend codes, enforced `apiPath` on dynamic DM, friend, pin, channel, invite, and registration routes, fenced async DM and friend store writers across account switches, cleared recent emoji history on logout reset, validated DM voice invite caller avatar URLs, and removed an unused legacy recovery component.

@@ -66,6 +66,7 @@ SPDX URLs:
 - **CC0-1.0** — [https://creativecommons.org/publicdomain/zero/1.0/](https://creativecommons.org/publicdomain/zero/1.0/)
 - **CC-BY-3.0** — [https://creativecommons.org/licenses/by/3.0/](https://creativecommons.org/licenses/by/3.0/)
 - **CC-BY-4.0** — [https://creativecommons.org/licenses/by/4.0/](https://creativecommons.org/licenses/by/4.0/)
+- **Unicode-3.0** — [https://spdx.org/licenses/Unicode-3.0.html](https://spdx.org/licenses/Unicode-3.0.html)
 
 Each npm package's own copyright notice and license file ships with the
 application, inside the package's directory in the application archive
@@ -129,8 +130,6 @@ support his work: [https://www.fontspace.com/droidiga-font-f29933](https://www.f
 
 ## Third-Party Services
 
-Shown in the app under Settings › About & Updates › Client Info › Third-Party Services.
-
 Concord Voice uses the third-party services and names listed in this
 section. Each service, name and logo belongs to its owner, and that
 owner's terms and privacy policy govern the service itself. Concord Voice
@@ -138,37 +137,51 @@ is independently developed and is not affiliated with, sponsored by or
 endorsed by any of these companies or organizations. Naming them here does
 not grant any right to use their names, logos or trademarks.
 
-### KLIPY
+### Powered by KLIPY
 
 GIF search and delivery in Concord Voice is powered by KLIPY. KLIPY and
-its logo are trademarks of their owner.
+its logo are trademarks of their owner. Concord Voice is independently
+developed and is not affiliated with or endorsed by KLIPY.
 
-GIFs shown through KLIPY are supplied by KLIPY and remain the property of
-their respective copyright holders. Concord Voice does not claim ownership
-of them and grants no rights in them. To report a GIF you believe
-infringes your copyright, contact KLIPY or Concord Voice's designated
-copyright agent at
-[copyright-claims@concordvoice.com](mailto:copyright-claims@concordvoice.com).
-
-KLIPY's handling of search queries is described in the
-[KLIPY Privacy Policy](https://klipy.com/support/privacy-policy).
+- **GIF copyright:** GIFs shown through KLIPY are supplied by KLIPY and
+  remain the property of their respective copyright holders. Concord Voice
+  does not claim ownership of them and grants no rights in them. To report
+  a GIF you believe infringes your copyright, contact KLIPY or Concord
+  Voice's designated copyright agent at
+  [copyright-claims@concordvoice.com](mailto:copyright-claims@concordvoice.com).
+- **Privacy:** KLIPY's handling of search queries is described in the
+  [KLIPY Privacy Policy](https://klipy.com/support/privacy-policy).
 
 ### Trademarks and Video Codecs
 
-Apple is a trademark of Apple Inc. Intel is a trademark of Intel
-Corporation or its subsidiaries. NVIDIA is a trademark of NVIDIA
-Corporation. AMD is a trademark of Advanced Micro Devices, Inc. Qualcomm
-is a trademark of Qualcomm Incorporated. Arm is a trademark of Arm
-Limited or its subsidiaries. AV1 is a trademark of the Alliance for Open
-Media. VP8 is a trademark of Google LLC.
-
-Concord Voice uses these names only to identify graphics hardware and
+Concord Voice uses the names below only to identify graphics hardware and
 video formats, and is not affiliated with or endorsed by these companies
 or organizations.
 
-Software video codecs come from OpenH264 (H.264 encoding), FFmpeg (H.264
-decoding), libvpx (VP8 and VP9), libaom (AV1 encoding) and dav1d (AV1
-decoding), included with Electron.
+#### Trademarks
+
+| Name | Owner |
+|---|---|
+| Apple | Apple Inc. |
+| Intel | Intel Corporation or its subsidiaries |
+| NVIDIA | NVIDIA Corporation |
+| AMD | Advanced Micro Devices, Inc. |
+| Qualcomm | Qualcomm Incorporated |
+| Arm | Arm Limited or its subsidiaries |
+| AV1 | Alliance for Open Media |
+| VP8 | Google LLC |
+
+#### Software Video Codecs
+
+The following software video codecs are included with Electron:
+
+| Codec / Library | Role |
+|---|---|
+| OpenH264 | H.264 encoding |
+| FFmpeg | H.264 decoding |
+| libvpx | VP8 and VP9 |
+| libaom | AV1 encoding |
+| dav1d | AV1 decoding |
 
 ---
 
@@ -182,7 +195,7 @@ bundle (desktop):
 | @lukeed/csprng | 1.1.0 | MIT | https://github.com/lukeed/csprng |
 | @lukeed/uuid | 2.0.1 | MIT | https://github.com/lukeed/uuid |
 | @msgpack/msgpack | 3.1.3 | ISC | https://github.com/msgpack/msgpack-javascript |
-| @noble/hashes | 2.5.0 | MIT | https://github.com/paulmillr/noble-hashes |
+| @noble/hashes | 2.5.1 | MIT | https://github.com/paulmillr/noble-hashes |
 | @remix-run/route-pattern | 0.22.1 | MIT | https://github.com/remix-run/remix |
 | @socket.io/component-emitter | 3.1.2 | MIT | https://github.com/socketio/emitter |
 | @types/debug | 4.1.13 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
@@ -260,7 +273,7 @@ bundle (desktop):
 | lodash.isequal | 4.5.0 | MIT | https://github.com/lodash/lodash |
 | longest-streak | 3.1.0 | MIT | https://github.com/wooorm/longest-streak |
 | lowlight | 3.3.0 | MIT | https://github.com/wooorm/lowlight |
-| lucide-react | 1.92.0 | ISC | https://github.com/lucide-icons/lucide |
+| lucide-react | 1.96.0 | ISC | https://github.com/lucide-icons/lucide |
 | markdown-table | 3.1.0 | MIT | https://github.com/wooorm/markdown-table |
 | mdast-util-find-and-replace | 3.0.5 | MIT | https://github.com/syntax-tree/mdast-util-find-and-replace |
 | mdast-util-from-markdown | 2.1.0 | MIT | https://github.com/syntax-tree/mdast-util-from-markdown |
@@ -277,7 +290,7 @@ bundle (desktop):
 | mdast-util-to-hast | 13.2.2 | MIT | https://github.com/syntax-tree/mdast-util-to-hast |
 | mdast-util-to-markdown | 2.2.6 | MIT | https://github.com/syntax-tree/mdast-util-to-markdown |
 | mdast-util-to-string | 4.0.0 | MIT | https://github.com/syntax-tree/mdast-util-to-string |
-| mediasoup-client | 3.27.1 | ISC | https://github.com/versatica/mediasoup-client |
+| mediasoup-client | 3.29.0 | ISC | https://github.com/versatica/mediasoup-client |
 | micromark-core-commonmark | 2.0.4 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark |
 | micromark-extension-gfm-autolink-literal | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-autolink-literal |
 | micromark-extension-gfm-footnote | 2.1.0 | MIT | https://github.com/micromark/micromark-extension-gfm-footnote |
@@ -307,7 +320,7 @@ bundle (desktop):
 | micromark-util-symbol | 2.0.1 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-util-symbol |
 | micromark-util-types | 2.0.3 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark-util-types |
 | micromark | 4.0.3 | MIT | https://github.com/micromark/micromark/tree/main/packages/micromark |
-| minisearch | 7.2.0 | MIT | https://github.com/lucaong/minisearch |
+| minisearch | 7.3.0 | MIT | https://github.com/lucaong/minisearch |
 | ms | 2.0.0 | MIT | https://github.com/zeit/ms |
 | ms | 2.1.3 | MIT | https://github.com/vercel/ms |
 | p-limit | 2.3.0 | MIT | https://github.com/sindresorhus/p-limit |
@@ -364,7 +377,7 @@ bundle (desktop):
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |
 | yargs | 15.4.1 | MIT | https://github.com/yargs/yargs |
 | zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| zustand | 5.1.0 | MIT | https://github.com/pmndrs/zustand |
+| zustand | 5.1.1 | MIT | https://github.com/pmndrs/zustand |
 | zwitch | 2.0.4 | MIT | https://github.com/wooorm/zwitch |
 
 ---
@@ -376,7 +389,7 @@ bundle (desktop):
 | Package | Version | License | Repository |
 |---|---|---|---|
 | @hono/node-server | 2.1.8 | MIT | https://github.com/honojs/node-server |
-| @modelcontextprotocol/sdk | 1.32.2 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/sdk | 1.32.3 | MIT | https://github.com/modelcontextprotocol/typescript-sdk |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts |
 | ajv-formats | 3.0.1 | MIT | https://github.com/ajv-validator/ajv-formats |
 | ajv | 8.20.0 | MIT | https://github.com/ajv-validator/ajv |
@@ -467,6 +480,46 @@ bundle (desktop):
 | wrappy | 1.0.2 | ISC | https://github.com/npm/wrappy |
 | zod-to-json-schema | 3.25.2 | ISC | https://github.com/StefanTerdell/zod-to-json-schema |
 | zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
+
+---
+
+## Native Media Encryption Library (concord-media)
+
+Standalone pure-Rust Media E2EE v6 library (`native/concord-media`) and C11 staticlib (`native/concord-media-ffi`), built separately from the npm production bundle (not included in the npm Summary count above):
+
+| Crate | Version | License | Source |
+|---|---|---|---|
+| aes-gcm | 0.11.1 | Apache-2.0 OR MIT | https://github.com/RustCrypto/AEADs |
+| aes | 0.9.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-ciphers |
+| aead | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| block-buffer | 0.12.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
+| cipher | 0.5.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| cmov | 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| cpubits | 0.1.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| cpufeatures | 0.3.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| ctr | 0.10.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-modes |
+| ctutils | 0.4.9 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| digest | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
+| ghash | 0.6.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
+| hkdf | 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/KDFs |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
+| hybrid-array | 0.4.16 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
+| inout | 0.2.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| libc | 0.2.192 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
+| polyval | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/universal-hashes |
+| proc-macro2 | 1.0.113 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
+| quote | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 | https://github.com/r-efi/r-efi |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| syn | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
+| universal-hash | 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/universal-hashes |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 
 ---
 

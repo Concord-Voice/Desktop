@@ -16,6 +16,13 @@ describe('DMPrivacyControls', () => {
     expect(getByText(/who can dm you/i)).toBeInTheDocument();
   });
 
+  it('keeps Allow Friends-of-Friends in the same settings group as Who Can DM You', () => {
+    render(<DMPrivacyControls localDmLevel={2} setDmPrivacyLevel={vi.fn()} isLoaded />);
+    const group = screen.getByText('Who Can DM You').closest('.settings-group');
+    expect(group).not.toBeNull();
+    expect(screen.getByText('Allow Friends-of-Friends').closest('.settings-group')).toBe(group);
+  });
+
   it('renders the rich-presence cross-reference note next to friends-of-friends (#1233)', () => {
     const { getByText } = render(
       <DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded />
@@ -63,7 +70,6 @@ describe('DMPrivacyControls — before the privacy settings load', () => {
       settings: {
         ...usePrivacyStore.getState().settings,
         dmFriendsOfFriends: true,
-        autoAcceptFriendCodes: true,
       },
     });
   });
@@ -72,37 +78,57 @@ describe('DMPrivacyControls — before the privacy settings load', () => {
     usePrivacyStore.setState({ updatePrivacy: realUpdatePrivacy });
   });
 
-  it('disables both switches and shows them unchecked despite placeholder values of true', () => {
+  it('disables the switch and shows it unchecked despite a placeholder value of true', () => {
     render(<DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded={false} />);
 
-    const [fof, autoAccept] = screen.getAllByRole('checkbox');
+    const fof = screen.getByRole('checkbox');
     expect(fof).toBeDisabled();
     expect(fof).not.toBeChecked();
-    expect(autoAccept).toBeDisabled();
-    expect(autoAccept).not.toBeChecked();
   });
 
-  it('calls no updatePrivacy when either switch is clicked', () => {
+  it('presents no DM level as selected and ignores the level controls', () => {
+    const setDmPrivacyLevel = vi.fn();
+    render(
+      <DMPrivacyControls localDmLevel={2} setDmPrivacyLevel={setDmPrivacyLevel} isLoaded={false} />
+    );
+
+    for (const button of screen.getAllByRole('button')) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+    }
+    const slider = screen.getByRole('slider', { name: 'Who Can DM You' });
+    expect(slider).toBeDisabled();
+    expect(slider).toHaveAttribute('aria-valuetext', 'Loading your setting…');
+    expect(screen.getByText(/has not loaded yet/i)).toBeInTheDocument();
+    expect(screen.queryByText(/social butterfly/i)).not.toBeInTheDocument();
+  });
+
+  it('says the setting is unavailable, not loading, after a failed load', () => {
+    usePrivacyStore.setState({ error: 'Failed to load privacy settings' });
+    render(<DMPrivacyControls localDmLevel={2} setDmPrivacyLevel={vi.fn()} isLoaded={false} />);
+
+    expect(screen.getByText('Setting unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/use retry under content safety/i)).toBeInTheDocument();
+    expect(screen.queryByText('Loading your setting…')).not.toBeInTheDocument();
+  });
+
+  it('calls no updatePrivacy when the switch is clicked', () => {
     render(<DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded={false} />);
 
-    for (const toggle of screen.getAllByRole('checkbox')) fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('checkbox'));
 
     expect(updatePrivacy).not.toHaveBeenCalled();
   });
 
-  it('shows the stored values and writes through once loaded', () => {
+  it('shows the stored value and writes through once loaded', () => {
     render(<DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded />);
 
-    const [fof, autoAccept] = screen.getAllByRole('checkbox');
+    const fof = screen.getByRole('checkbox');
     expect(fof).toBeEnabled();
     expect(fof).toBeChecked();
-    expect(autoAccept).toBeEnabled();
-    expect(autoAccept).toBeChecked();
 
     fireEvent.click(fof);
-    fireEvent.click(autoAccept);
     expect(updatePrivacy).toHaveBeenCalledWith({ dmFriendsOfFriends: false });
-    expect(updatePrivacy).toHaveBeenCalledWith({ autoAcceptFriendCodes: false });
   });
 
   it('shows the stored false value (not the placeholder true) once loaded', () => {
@@ -111,11 +137,10 @@ describe('DMPrivacyControls — before the privacy settings load', () => {
       settings: {
         ...usePrivacyStore.getState().settings,
         dmFriendsOfFriends: false,
-        autoAcceptFriendCodes: false,
       },
     });
     render(<DMPrivacyControls localDmLevel={1} setDmPrivacyLevel={vi.fn()} isLoaded />);
 
-    for (const toggle of screen.getAllByRole('checkbox')) expect(toggle).not.toBeChecked();
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
   });
 });

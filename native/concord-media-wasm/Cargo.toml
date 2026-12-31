@@ -1,0 +1,15 @@
+[package]
+name = "concord-media-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Zero-dependency wasm32-unknown-unknown binding for concord-media v6"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+concord-media = { path = "../concord-media", default-features = false }
+zeroize.workspace = true

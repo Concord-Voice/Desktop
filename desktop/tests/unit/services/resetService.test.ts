@@ -51,6 +51,10 @@ vi.mock('@/renderer/services/system/friendEligibility', () => ({
   clearFriendEligibilityCache: vi.fn(),
 }));
 
+vi.mock('@/renderer/hooks/ui/useImageContrastBackdrop', () => ({
+  clearImageContrastBackdropCache: vi.fn(),
+}));
+
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
     fencePendingOperations: vi.fn(),
@@ -90,6 +94,7 @@ import { presenceOverrideSyncService } from '@/renderer/services/system/presence
 import { linkPreviewPolicySyncService } from '@/renderer/services/system/linkPreviewPolicySync';
 import { stopExpirySweep } from '@/renderer/services/system/notificationPrefsService';
 import { clearFriendEligibilityCache } from '@/renderer/services/system/friendEligibility';
+import { clearImageContrastBackdropCache } from '@/renderer/hooks/ui/useImageContrastBackdrop';
 import { stopProactiveRefresh } from '@/renderer/services/system/apiClient';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { clearIndex, indexMessage, isIndexed } from '@/renderer/services/messaging/searchService';
@@ -116,6 +121,7 @@ beforeEach(() => {
   vi.mocked(stopExpirySweep).mockClear();
   vi.mocked(stopProactiveRefresh).mockClear();
   vi.mocked(clearFriendEligibilityCache).mockClear();
+  vi.mocked(clearImageContrastBackdropCache).mockClear();
   vi.mocked(e2eeService.fencePendingOperations).mockReset();
   vi.mocked(e2eeService.clearKeys).mockReset();
   vi.mocked(e2eeService.revokeChannelAccess).mockReset();
@@ -648,6 +654,11 @@ describe('resetService', () => {
       expect(clearFriendEligibilityCache).toHaveBeenCalledTimes(1);
     });
 
+    it('clears the image backdrop cache', () => {
+      gracefulReset();
+      expect(clearImageContrastBackdropCache).toHaveBeenCalledTimes(1);
+    });
+
     it('preserves auth tokens', () => {
       gracefulReset();
       expect(useAuthStore.getState().accessToken).toBe('test-token');
@@ -676,6 +687,19 @@ describe('resetService', () => {
   });
 
   describe('nuclearReset', () => {
+    it('clears the E2EE gate state', () => {
+      useE2EEStore.getState().setReady(true);
+      useE2EEStore.getState().setNeedsSSOUnlock(true, 41);
+
+      nuclearReset();
+
+      expect(useE2EEStore.getState()).toMatchObject({
+        ready: false,
+        needsSSOUnlock: false,
+        ssoCredentialOwner: null,
+      });
+    });
+
     it('clears freshly reseeded NSFW content intent', () => {
       useSettingsStore.getState().setAllowNsfwContent(true);
 

@@ -211,14 +211,20 @@
 }
 
 /* Pre-join atmospheric backdrop (#1040): a slow-drifting radial glow themed off
-   the accent color. inset:-50% oversizes the layer so rotation leaves no corner
-   gaps; the gradient is intentionally OFF-center (at 35% 30%) because a centered
-   radial gradient is rotationally symmetric — rotating it would be invisible.
+   the accent color. The layer is a centered square, twice the pane's longer side,
+   so no edge comes into view at any angle or pane shape. The gradient is
+   intentionally OFF-center (at 35% 30%) because a centered radial gradient is
+   rotationally symmetric — rotating it would be invisible.
    The global [data-reduce-animations] rule zeroes the 60s drift. */
 .voice-view__join::before {
   content: '';
   position: absolute;
-  inset: -50%;
+  top: 50%;
+  left: 50%;
+  min-width: 200%;
+  min-height: 200%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
   z-index: 0;
   pointer-events: none;
   background: radial-gradient(
@@ -299,11 +305,6 @@
 .voice-view__join-card:focus-visible {
   outline: 2px solid var(--state-focused);
   outline-offset: 2px;
-}
-
-.voice-view__join-card--disconnected {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--text-warning-strong) 55%, transparent);
 }
 
 .voice-view__join-card-avatar {

@@ -6,6 +6,8 @@ import {
   GOOGLE_FLOW_TIMEOUT_MS,
 } from '../../../../../src/main/oauth/google/googleFlow';
 import type { GoogleFlowDeps } from '../../../../../src/main/oauth/google/googleFlow';
+import { computeSubjectHash } from '../../../../../src/main/oauth/ageAssurance/subjectHash';
+import type { AgeAssuranceProviderAdapter } from '../../../../../src/main/oauth/ageAssurance/types';
 import {
   HOSTED_API_ORIGIN,
   HOSTED_GOOGLE_CLIENT_ID,
@@ -110,8 +112,7 @@ describe('runGoogleSignIn', () => {
         async () =>
           new Response(
             JSON.stringify({
-              auth_url:
-                'https://accounts.google.com/o/oauth2/v2/auth?client_id=gid&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback&x=1',
+              auth_url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(HOSTED_GOOGLE_CLIENT_ID)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback&x=1`,
               state: '',
               nonce: 'NONCE',
             })
@@ -333,6 +334,199 @@ describe('runGoogleSignIn', () => {
 
   it('exports a 5-minute default flow timeout constant', () => {
     expect(GOOGLE_FLOW_TIMEOUT_MS).toBe(5 * 60 * 1000);
+  });
+});
+
+describe('runGoogleSignIn — age assurance (Desktop#50)', () => {
+  const FIXED_NOW = new Date(Date.UTC(2026, 4, 10)); // 2026-05-10
+
+  function verifiedAdultAdapter(): AgeAssuranceProviderAdapter {
+    return {
+      fetchAgeSignal: vi.fn(async () => ({
+        status: 'available',
+        signal: {
+          kind: 'google_play_age_signals',
+          ageLower: 18,
+          ageUpper: null,
+          ageRangeSource: 'verified',
+          rawToken: 'RAW_GOOGLE_TOKEN_SENTINEL',
+        },
+      })),
+    };
+  }
+
+  function makeSessionDeps(
+    lo: ReturnType<typeof makeLoopback>,
+    sessionStatus: number,
+    sessionBody: unknown,
+    over: Partial<GoogleFlowDeps> = {}
+  ): GoogleFlowDeps {
+    return makeDeps(lo, {
+      controlPlaneFetch: vi.fn(async (input: unknown) => {
+        const url = String(input);
+        if (url.includes('/auth/sso/google?')) {
+          return new Response(
+            JSON.stringify({
+              auth_url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(HOSTED_GOOGLE_CLIENT_ID)}&redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Foauth%2Fcallback&x=1`,
+              state: 'STATE',
+              nonce: 'NONCE',
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/auth/sso/google/session')) {
+          return new Response(JSON.stringify(sessionBody), { status: sessionStatus });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch,
+      ...over,
+    });
+  }
+
+  it('omits ageAssurance when ageAssuranceAdapter is omitted', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo);
+
+    const result = await runGoogleSignIn(deps);
+    expect(result).toEqual({
+      kind: 'tokens',
+      accessToken: 'AT',
+      refreshToken: 'RT',
+      sessionId: 'SID',
+    });
+    expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+  });
+
+  it.each<{
+    label: string;
+    sessionBody: Record<string, unknown>;
+    expectedKind: 'tokens' | 'mfa_challenge' | 'sso_token';
+    expectedBranch?: 'new_user' | 'account_link';
+  }>([
+    {
+      label: 'tokens',
+      sessionBody: { access_token: 'AT', refresh_token: 'RT', session_id: 'SID' },
+      expectedKind: 'tokens',
+    },
+    {
+      label: 'mfa_challenge',
+      sessionBody: { mfa_challenge_token: 'mfa-1', methods: ['totp'] },
+      expectedKind: 'mfa_challenge',
+    },
+    {
+      label: 'sso_token (new_user)',
+      sessionBody: {
+        sso_registration_required: true,
+        sso_token: 'sso-reg-1',
+        email: 'a@b.com',
+      },
+      expectedKind: 'sso_token',
+      expectedBranch: 'new_user',
+    },
+    {
+      label: 'sso_token (account_link)',
+      sessionBody: {
+        account_link_available: true,
+        sso_token: 'sso-link-1',
+        masked_email: 'a***@b.com',
+      },
+      expectedKind: 'sso_token',
+      expectedBranch: 'account_link',
+    },
+  ])(
+    'attaches derived ageAssurance on $label when adapter provides a signal',
+    async ({ sessionBody, expectedKind, expectedBranch }) => {
+      const lo = makeLoopback();
+      lo.resolveCb({ code: 'CODE', state: 'STATE' });
+      const deps = makeSessionDeps(lo, 200, sessionBody, {
+        ageAssuranceAdapter: verifiedAdultAdapter(),
+        now: () => FIXED_NOW,
+      });
+
+      const result = await runGoogleSignIn(deps);
+      expect(result.kind).toBe(expectedKind);
+      if (expectedBranch && result.kind === 'sso_token') {
+        expect(result.branch).toBe(expectedBranch);
+      }
+      expect(result).toMatchObject({
+        ageAssurance: {
+          provider: 'google',
+          validAge: true,
+          nsfwAuth: true,
+          assuredDate: '2026-05-10',
+          subHash: computeSubjectHash('google', 'g-sub'),
+          parentalSupervision: false,
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain('RAW_GOOGLE_TOKEN_SENTINEL');
+    }
+  );
+
+  it('NEVER attaches ageAssurance on error results', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const adapter = verifiedAdultAdapter();
+    const deps = makeSessionDeps(
+      lo,
+      401,
+      { error_code: 'invalid_state' },
+      { ageAssuranceAdapter: adapter }
+    );
+
+    const result = await runGoogleSignIn(deps);
+    expect(result).toEqual({ kind: 'error', code: 'sso_session_rejected' });
+    expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+    expect(adapter.fetchAgeSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not fail SSO sign-in when ageAssuranceAdapter throws', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const lo = makeLoopback();
+      lo.resolveCb({ code: 'CODE', state: 'STATE' });
+      const deps = makeDeps(lo, {
+        ageAssuranceAdapter: {
+          fetchAgeSignal: vi.fn(async () => {
+            throw new Error('play age signals unavailable');
+          }),
+        },
+      });
+
+      const result = await runGoogleSignIn(deps);
+      expect(result).toEqual({
+        kind: 'tokens',
+        accessToken: 'AT',
+        refreshToken: 'RT',
+        sessionId: 'SID',
+      });
+      expect(Object.hasOwn(result, 'ageAssurance')).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('returns sso_cancelled if flow is cancelled while awaiting ageAssuranceAdapter', async () => {
+    const lo = makeLoopback();
+    lo.resolveCb({ code: 'CODE', state: 'STATE' });
+    const deps = makeDeps(lo, {
+      ageAssuranceAdapter: {
+        fetchAgeSignal: vi.fn(async () => {
+          cancelActiveGoogleFlow();
+          return {
+            status: 'available' as const,
+            signal: {
+              kind: 'google_play_age_signals' as const,
+              ageLower: 18,
+              ageUpper: null,
+              ageRangeSource: 'verified' as const,
+            },
+          };
+        }),
+      },
+    });
+
+    await expect(runGoogleSignIn(deps)).resolves.toEqual({ kind: 'error', code: 'sso_cancelled' });
   });
 });
 

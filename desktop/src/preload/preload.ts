@@ -9,12 +9,19 @@ import type { AudiocapStartResult } from '../main/audiocapHost';
 import type {
   ConnectionCreateResult,
   ConnectionGenerationPush,
+  ConnectionListResult,
+  ConnectionMutationResult,
+  ConnectionReachabilityResult,
   CredentialOwner,
+  RestoreSessionResult,
   SelfHostedMediaEndpointResult,
+  SelfHostedProbeInput,
   SelfHostedProbeResult,
 } from '../main/ipcContract';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import type { AppleSignInResult } from '../shared/appleSso';
 import type {
+  PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompleteRegistrationPayload,
@@ -232,6 +239,28 @@ contextBridge.exposeInMainWorld('electron', {
     /** #86 Task 9 registers the handler; until then the invoke rejects. */
     preferenceScope: () =>
       ipcRenderer.invoke('connection:preferenceScope') as Promise<PreferenceScope | null>,
+    serviceDescriptor: () =>
+      ipcRenderer.invoke(
+        'connection:serviceDescriptor'
+      ) as Promise<ServiceDescriptorSnapshot | null>,
+    // Desktop #88 (contract v50): foreground-only shared Connections manager channels.
+    list: () => ipcRenderer.invoke('connection:list') as Promise<ConnectionListResult>,
+    open: (serviceId: string) =>
+      ipcRenderer.invoke('connection:open', serviceId) as Promise<ConnectionCreateResult>,
+    checkReachability: (serviceId: string) =>
+      ipcRenderer.invoke(
+        'connection:checkReachability',
+        serviceId
+      ) as Promise<ConnectionReachabilityResult>,
+    setLabel: (serviceId: string, label: string | null) =>
+      ipcRenderer.invoke('connection:setLabel', {
+        serviceId,
+        label,
+      }) as Promise<ConnectionMutationResult>,
+    clearSignIn: (serviceId: string) =>
+      ipcRenderer.invoke('connection:clearSignIn', serviceId) as Promise<ConnectionMutationResult>,
+    forget: (serviceId: string) =>
+      ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
   },
 
   // SPA self-heal (#753, ADR-0001): renderer signals chunk-load failure or
@@ -308,20 +337,7 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('auth:storeRefreshToken', data) as Promise<
       CredentialOwner | { status: 'rejected' }
     >,
-  restoreSession: () =>
-    ipcRenderer.invoke('auth:restoreSession') as Promise<{
-      status: string;
-      accessToken?: string;
-      sessionId?: string;
-      e2eeKeys?: {
-        wrappingKeyBase64: string;
-        preferencesKeyBase64: string;
-        wrappedPrivateKeyBase64: string;
-      } | null;
-      rememberMe?: boolean;
-      credentialOwner?: CredentialOwner;
-      pendingE2EEUnlock?: boolean;
-    }>,
+  restoreSession: () => ipcRenderer.invoke('auth:restoreSession') as Promise<RestoreSessionResult>,
   refreshToken: () =>
     ipcRenderer.invoke('auth:refreshToken') as Promise<{
       status: string;
@@ -345,8 +361,8 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('auth:getCapabilities') as Promise<{ persistAvailable: boolean }>,
 
   selfHosted: {
-    probeServer: (url: string): Promise<SelfHostedProbeResult> =>
-      ipcRenderer.invoke('selfHosted:probeServer', url),
+    probeServer: (input: SelfHostedProbeInput): Promise<SelfHostedProbeResult> =>
+      ipcRenderer.invoke('selfHosted:probeServer', input),
     ...(connectionIdentity?.kind === 'selfhost'
       ? {
           mediaEndpoint: (
@@ -821,6 +837,10 @@ contextBridge.exposeInMainWorld('electron', {
     // #2394: zero-argument by design — main resolves the target reservation
     // from its own state, so the renderer supplies no authority here.
     abandonReservation: (): Promise<boolean> => ipcRenderer.invoke('sso:abandonReservation'),
+    // Desktop#50 (contract v48): zero-argument single-use handoff of derived
+    // SSO age assurance from main after E2EE + user identity are ready.
+    consumePendingAgeAssurance: (): Promise<PendingSSOAgeAssurance | null> =>
+      ipcRenderer.invoke('sso:consumePendingAgeAssurance'),
   },
 
   // Window chrome control surface (#806): renderer pushes Client Behavior
@@ -1061,6 +1081,13 @@ export interface ElectronAPI {
     activate: (serviceId: string) => Promise<boolean>;
     onGenerationChanged: (callback: (push: ConnectionGenerationPush) => void) => () => void;
     preferenceScope: () => Promise<PreferenceScope | null>;
+    serviceDescriptor?: () => Promise<ServiceDescriptorSnapshot | null>;
+    list?: () => Promise<ConnectionListResult>;
+    open?: (serviceId: string) => Promise<ConnectionCreateResult>;
+    checkReachability?: (serviceId: string) => Promise<ConnectionReachabilityResult>;
+    setLabel?: (serviceId: string, label: string | null) => Promise<ConnectionMutationResult>;
+    clearSignIn?: (serviceId: string) => Promise<ConnectionMutationResult>;
+    forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
   };
 
   /**
@@ -1115,20 +1142,7 @@ export interface ElectronAPI {
     /** Main-issued nonce from `stageRegistrationE2EEKeys` for signup key adoption. */
     registrationNonce?: string;
   }) => Promise<CredentialOwner | { status: 'rejected' }>;
-  restoreSession: () => Promise<{
-    status: string;
-    accessToken?: string;
-    sessionId?: string;
-    apiBase?: string;
-    e2eeKeys?: {
-      wrappingKeyBase64: string;
-      preferencesKeyBase64: string;
-      wrappedPrivateKeyBase64: string;
-    } | null;
-    rememberMe?: boolean;
-    credentialOwner?: CredentialOwner;
-    pendingE2EEUnlock?: boolean;
-  }>;
+  restoreSession: () => Promise<RestoreSessionResult>;
   refreshToken: () => Promise<{
     status: string;
     accessToken?: string;
@@ -1147,7 +1161,7 @@ export interface ElectronAPI {
   getAuthCapabilities: () => Promise<{ persistAvailable: boolean }>;
 
   selfHosted: {
-    probeServer: (url: string) => Promise<SelfHostedProbeResult>;
+    probeServer: (input: SelfHostedProbeInput) => Promise<SelfHostedProbeResult>;
     /** Optional because a renderer can run in a shell below contract v39. */
     mediaEndpoint?: (url: string, allowPrompt: boolean) => Promise<SelfHostedMediaEndpointResult>;
   };
@@ -1336,6 +1350,9 @@ export interface ElectronAPI {
     // path type-invisible, so a refactor could drop the guard without a
     // compile error.
     abandonReservation?: () => Promise<boolean>;
+    // Optional by design: a shell older than IPC contract v48 does not expose
+    // this channel; the renderer degrades cleanly to DOB attestation.
+    consumePendingAgeAssurance?: () => Promise<PendingSSOAgeAssurance | null>;
   };
 
   // Window chrome control surface (#806)

@@ -53,12 +53,21 @@ const TITLES: Record<DeleteRefusalState['view']['view'], string> = {
   failed: "Couldn't delete that message",
 };
 
-/** The two 429s read differently: the route limiter is about the delete rate,
+const EDIT_TITLES: Record<DeleteRefusalState['view']['view'], string> = {
+  confirm: "Confirm it's you",
+  password: "Confirm it's you",
+  enroll: "Confirm it's you",
+  wait: 'Editing too quickly',
+  unavailable: "Can't edit right now",
+  failed: "Couldn't edit that message",
+};
+
+/** The two 429s read differently: the route limiter is about the delete/edit rate,
  *  a spent step-up budget is about wrong codes or passwords, and blaming the
- *  delete rate for the second misleads for up to its 15-minute window. */
-function titleFor(view: DeleteRefusalView): string {
+ *  route rate for the second misleads for up to its 15-minute window. */
+function titleFor(view: DeleteRefusalView, isEdit: boolean): string {
   if (view.view === 'wait' && view.reason === 'verification') return 'Too many attempts';
-  return TITLES[view.view];
+  return isEdit ? EDIT_TITLES[view.view] : TITLES[view.view];
 }
 
 const VERIFICATION_WAIT_COPY = 'Too many verification attempts.';
@@ -89,15 +98,20 @@ function useCountdown(
 }
 
 const CHALLENGE_COPY = "You've deleted several messages quickly. Confirm it's you to keep going.";
+const EDIT_CHALLENGE_COPY =
+  "You've edited or deleted several messages quickly. Confirm it's you to keep going.";
 
 /** Body text of the three Close-only views. The ticking countdown lives here,
  *  outside any live region. */
 function closedBodyCopy(
   view: Extract<DeleteRefusalView, { view: 'wait' | 'unavailable' | 'failed' }>,
-  remaining: number | null
+  remaining: number | null,
+  isEdit: boolean
 ): string {
   if (view.view === 'unavailable') {
-    return 'Deleting messages is temporarily unavailable. Try again in a moment.';
+    return isEdit
+      ? 'Editing messages is temporarily unavailable. Try again in a moment.'
+      : 'Deleting messages is temporarily unavailable. Try again in a moment.';
   }
   if (view.view === 'wait') {
     // The budget sends no Retry-After and its window is 15 minutes, so
@@ -132,8 +146,9 @@ interface CredentialStageProps {
   describedById: string;
   onConfirm: DeleteRefusalModalProps['onConfirm'];
   onCancel: () => void;
-  /** The account and server the refused delete went out as (C82). */
+  /** The account and server the refused action went out as (C82). */
   capture: ApiRequestContext;
+  isEdit: boolean;
 }
 
 /**
@@ -147,6 +162,7 @@ const CredentialStage: React.FC<CredentialStageProps> = ({
   onConfirm,
   onCancel,
   capture,
+  isEdit,
 }) => {
   // Component-local state only: never a store, never logged
   // (internal-reference).
@@ -175,7 +191,7 @@ const CredentialStage: React.FC<CredentialStageProps> = ({
   return (
     <div className="delete-refusal-modal__stage">
       <p id={describedById} className="delete-refusal-modal__body">
-        {CHALLENGE_COPY}
+        {isEdit ? EDIT_CHALLENGE_COPY : CHALLENGE_COPY}
       </p>
       <StepUpCredentials
         factor={factor}
@@ -220,6 +236,8 @@ const DeleteRefusalModal: React.FC<DeleteRefusalModalProps> = ({
 }) => {
   const view = refusal?.view;
   const messageId = refusal?.messageId ?? null;
+  const isEdit = refusal?.action === 'edit';
+  const effectivePurpose = refusal?.purpose ?? purpose;
 
   // `seed` is read only when an instance starts, so it travels in the render
   // that flips `enabled`. The refusal that opened the dialog already carries the
@@ -229,7 +247,7 @@ const DeleteRefusalModal: React.FC<DeleteRefusalModalProps> = ({
   // delete the server would accept, and the retry is the check that counts.
   const factor = useStepUpFactor({
     enabled: view !== undefined && isCredentialView(view),
-    purpose,
+    purpose: effectivePurpose,
     passwordLeg: LEG_ONLY_WITHOUT_MFA,
     readFailure: 'passwordOnly',
     allowBackup: true,
@@ -290,7 +308,7 @@ const DeleteRefusalModal: React.FC<DeleteRefusalModalProps> = ({
     <Modal
       isOpen
       onClose={onDismiss}
-      title={titleFor(view)}
+      title={titleFor(view, isEdit)}
       width="small"
       dismissable={!submitting}
       initialFocusRef={initialFocusRef}
@@ -304,6 +322,7 @@ const DeleteRefusalModal: React.FC<DeleteRefusalModalProps> = ({
             onConfirm={onConfirm}
             onCancel={onDismiss}
             capture={refusal.context}
+            isEdit={isEdit}
           />
         ) : (
           <>
@@ -311,7 +330,7 @@ const DeleteRefusalModal: React.FC<DeleteRefusalModalProps> = ({
               <p className="delete-refusal-modal__body">{VERIFICATION_WAIT_COPY}</p>
             )}
             <p id={describedById} className="delete-refusal-modal__body">
-              {closedBodyCopy(view, remaining)}
+              {closedBodyCopy(view, remaining, isEdit)}
             </p>
             <div className="delete-refusal-modal__actions">
               <button

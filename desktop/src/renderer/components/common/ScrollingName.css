@@ -1,0 +1,58 @@
+.scrolling-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.scrolling-name__track,
+.scrolling-name__text {
+  display: block;
+}
+
+.scrolling-name__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The second copy follows the first one in, so the loop has no jump. It is out of flow, so it never
+   widens a parent sized by its content, which would make the name fit and restart the measuring. */
+.scrolling-name__copy {
+  display: none;
+}
+
+/* settingsStore sets data-reduce-animations for the app setting and the OS preference. */
+:root:not([data-reduce-animations='true']) .scrolling-name--overflowing .scrolling-name__track {
+  position: relative;
+  width: max-content;
+  animation: scrolling-name linear infinite;
+}
+
+:root:not([data-reduce-animations='true']) .scrolling-name--overflowing .scrolling-name__text {
+  overflow: visible;
+}
+
+:root:not([data-reduce-animations='true']) .scrolling-name--overflowing .scrolling-name__copy {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: calc(100% + 32px);
+}
+
+/* The control around the name pauses it, so its icon and padding count too. */
+:root:not([data-reduce-animations='true'])
+  :is(:hover, :focus-visible)
+  > .scrolling-name--overflowing
+  .scrolling-name__track {
+  animation-play-state: paused;
+}
+
+/* Rests at the start of the name, then moves one copy and its gap to the left. */
+@keyframes scrolling-name {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(calc(-100% - 32px));
+  }
+}

@@ -17,7 +17,7 @@ paths:
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
 - **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
-- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. `nuclearReset()` additionally clears account-scoped UI history such as `concord-emoji-recent` via `clearRecentEmojis()` (preserved across same-account `gracefulReset()`/`softRestart()`). Async profile, invite, DM (`openDM`, `createGroupDM`, `openPersonalThread`, `addGroupMember`, `leaveGroup`, `updateMemberRole`, `deleteGroup`), and friend (`fetchFriends`, `fetchRequests`, `acceptRequest`, `declineRequest`, `removeFriend`, `blockUser`, `fetchFriendCodes`, `generateFriendCode`, `revokeFriendCode`) actions capture lifecycle snapshots before `await` and fence before mutating state after every `await`.
+- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearImageContrastBackdropCache()`, `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. `nuclearReset()` additionally clears account-scoped UI history such as `concord-emoji-recent` via `clearRecentEmojis()` (preserved across same-account `gracefulReset()`/`softRestart()`). Async profile, invite, DM (`openDM`, `createGroupDM`, `openPersonalThread`, `addGroupMember`, `leaveGroup`, `updateMemberRole`, `deleteGroup`), and friend (`fetchFriends`, `fetchRequests`, `acceptRequest`, `declineRequest`, `removeFriend`, `blockUser`, `fetchFriendCodes`, `generateFriendCode`, `revokeFriendCode`) actions capture lifecycle snapshots before `await` and fence before mutating state after every `await`.
 - **WebSocket role-change refetches:** Route `roles_reordered`, `role_created`, `role_deleted`, and self `role_assigned`/`role_unassigned` through `permissionRefresh.rolesChanged(serverId)`, which checks `isKnownServer(serverId)`, coalesces bursts per server with `ROLES_REFRESH_JITTER_MS` jitter, and cancels pending timers on `dispose()` and `authGeneration` changes.
 - **Renderer resource limits:**
   - `logBufferService.sanitize()` truncates inputs above `MAX_SANITIZE_INPUT_CHARS` (16,384 chars) before running PII regexes, and `voiceService.emitAsync()` coerces and caps ack `error` messages at 512 chars.
@@ -78,6 +78,29 @@ read revision and the global reset identity after both awaits. A whole-server
 read invalidates older requests for that server without cancelling another
 server's response or a genuinely newer request. Keep this authority independent
 of the bulk seed window, which may complete or be replaced in either order.
+
+Every owning per-server read goes through `hooks/messaging/refreshServerUnreads.ts`
+(the server-switch fetch, repeated after a reconnect, and the DND-off refresh). It
+refuses a malformed response, then replaces that server's rows in `allUnreadCounts`,
+so a channel read on another device cannot keep the dot lit. Combine any unread
+response with later local changes through `mergeLocalUnread`: after a read
+(`channelUnreadRevisions`) the local value wins, and after arrivals alone the
+response wins unless it holds fewer messages than arrived since. Ignore a notify for
+a server missing from a loaded server list.
+`clearUnread` records a read even when no count is known yet. Number each request
+with `nextUnreadRequest` before sending it. An older response never erases rows from
+a newer one, but a channel that only the older bulk response lists is still added:
+hiding a real unread is worse than a dot that the next open of that server clears.
+
+Where complete bulk detail exists, it decides a dot instead of `server_ids`, unless a
+newer server-level decision was made during the request. So a server whose only
+unreads are muted stays dark. `unreadStore` itself subscribes to the mute maps and
+re-derives every server from the same rows, because a mute can change in any view. A mark that names no channel withdraws that server's completeness,
+because no row explains its dot. Bulk rows and `server_ids` for a server joined, or
+left and rejoined, during the request are ignored. A writer that marks a channel
+unread passes the channel's own server to `setUnreadCount`; `activeServerId` can
+already name the next server on unmount. An unmount writer must also check that the
+server and channel still exist, because sign-out and departure clear the stores first.
 
 ### Account-owned Settings saves and visit cleanup
 
@@ -372,6 +395,7 @@ does not reshuffle under the pointer.
 - Props typed with interfaces, not inline types
 - Co-locate CSS files with components (`Component.tsx` + `Component.css`)
 - Custom hooks: `use` prefix, in `src/renderer/hooks/<concern>/`
+- Settings panels: wrap related settings in one `.settings-group` (no line inside it). Leave unrelated settings as separate rows or groups, so `SettingsPage.css` draws a divider between them
 
 ### A global overlay must be reachable over the Settings dialog
 
@@ -457,7 +481,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
    that need no gate: `ui/Modal`, whose stack check already stands down under the challenge, and
    a Tab trap branch that acts only while focus is on its own first or last control, since a key
    in a dialog in front never has focus there (`ImageLightbox`, which does gate its branch for
-   focus on `<body>`). The challenge also puts focus back on
+   focus on `<body>`). `selectPickerGuard` owns no overlay: it acts only on keys typed in an
+   `<option>` and cancels none. The challenge also puts focus back on
    a code input when a proof fails.
 9. **Render the overlay on every path that can await it.** A request can raise the challenge and
    then wait on it. `App`'s session-restore branch awaits post-login hydration, so it renders
@@ -467,8 +492,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
 `useTopLayerDialog` (`hooks/ui/useTopLayerDialog.ts`) implements 1 and 3, rule 4's handling of a
 `closedby="none"` dialog, and focus return to the invoker on unmount. It returns a `titleId` and
 a `descriptionId` for the dialog's `aria-labelledby` and `aria-describedby`. `ForceUpdateOverlay`,
-`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal` and
-`VoiceJoinErrorNotice` use it.
+`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal`, `UpdateModal`,
+`VoiceRestartConfirmDialog` and `VoiceJoinErrorNotice` use it.
 `MFAChallengeModal` implements rules 1–7 in its own effect, because it alone applies rules 6 and 7:
 the hook keys on "is open" and never takes the top back.
 The hook marks its dialog with `data-global-overlay`. While such a dialog is open, or an MFA
@@ -543,6 +568,7 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **`text-box` trims only block containers and inline boxes.** Settings › Codec & Hardware trims the GPU badge label and the "In use" chip label to the cap height with `text-box: trim-both cap alphabetic`. On an `inline-flex` element the property is a silent no-op, so both pills put it on a blockified flex child, `span.settings-gpu-badge-text` (`GpuHardwareList.tsx` / `.css`). The pills keep `display: inline-flex` and `align-items: center` | `CSS.supports('text-box', 'trim-both cap alphabetic')` returns `true`, the declaration parses, and nothing warns: the box keeps its full line height. MDN's property data (CSS Inline group, `appliesto: blockContainersAndInlineBoxes`) gives "Applies to" as "Block containers and inline boxes". An `inline-flex` box is a flex container, so it is neither; a flex item is blockified, so it qualifies. jsdom does no layout, so a unit test sees only the class name | **MEASURED 2026-11-28 on Electron 45.4.1 / Chromium 156.0.8078.100** by `desktop/scripts/text-box-trim-probe` (from `desktop`: `timeout 60 npx electron scripts/text-box-trim-probe`, read `PROBE PASS`/`PROBE FAIL`), which renders the production markup with `GpuHardwareList.css`: each label span measured 7.75px against 11px for a `text-box: normal` control, with 4px above and 4px below it in its pill; an inline-flex box carrying `text-box` measured 19px, identical to one without it (reported as information). Run against the CSS before this fix, the probe failed: both labels measured 11px, the same as the control. Re-run on any Electron bump |
 | **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; replace an open pop-out instead of calling `focus()` on it; main owns the bounds, and remembers the bounds it asked for plus what changed since, never the bounds a window reports | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. In main, `getBounds()` returns a valid rectangle, but at fractional display scaling it is not the rectangle main asked for, and a window rebuilt from it grows each time. `child.focus()` returns and moves no OS focus. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. A hands-on check on macOS (2026-12-23, unpackaged dev build, synthetic cameras; spec section 6.4) passed for always on top, unchanged call audio, and 6 minutes of steady video with the main window minimized. Hand rows NOT MEASURED: all of them on Windows and Linux; on macOS the packaged origins (T0-2), drag and resize (T0-9), a screenshot with content protection on (T0-10), the menu keys and DevTools gate (T0-11), real cameras and which decoder ran (T0-12), and another app's full-screen Space (T0-13). **Bounds at fractional scaling, measured 2026-12-24** (Electron 45.7.0, Chromium 156.0.8078.129; spec section 6.5): on Windows 11 at a real 150%, a frameless window asked for at 320x240 reports 322x243, and rebuilding at the reported bounds gives widths 322, 325, 329, 333, 337, 341. Forced 125% and 175% grow too; 200% is exact. On Linux under xvfb with a window manager, 320x240 reports 320x247 at a forced 1.25 and 320x242 at 1.5; scales 1 and 2 are exact. With the product's rule on Windows, six reopens kept 320x240 at 125%, 150% and 175%. Probe header item 18 (spec row P30) cannot fail at a whole-number scale. CI runners run at scale 1, so CI does not prove it; it was run locally at a forced 1.5 (`--force-device-scale-factor=1.5` after the path). NOT MEASURED for bounds: a real mouse drag or edge resize on Windows; 125% and 175% as real OS settings; displays with different scale factors and a move between them; a real Linux desktop at fractional scaling; fractional scaling on macOS, which uses an integer backing scale and was exact in the hands-on check. Rows P28 to P31 passed in CI on Windows x64, Linux x64 and macOS arm64, 2026-12-24. Main also hides every pop-out while a modal holds the modal slot and shows it again with `showInactive()`, which relies on a hidden pinned window coming back at the same bounds, still on top and without the keyboard. Probe header item 20 (P32) reports this and does not judge it, so read the row by hand: on Linux X11, Windows x64 and macOS arm64 it held (2026-12-24); native Wayland is NOT MEASURED. Re-run on any Electron bump, with a forced fractional scale as well |
 | **A `baseURLForDataURL` page may run WebAuthn as its https origin.** `main/webauthnCeremony.ts` loads its static page as a `data:` URL with `baseURLForDataURL` set to the server's https origin, calls `contents.focus()`, then starts the ceremony (electron.md § "Security-key window") | `loadURL` accepts the option and the page loads either way. Electron's docs say only that it is the "Base URL (with trailing path separator) for files to be loaded by the data URL", and promise neither the origin nor a secure context. If either changes, every key fails in the bundled app while the mocked unit tests stay green | **MEASURED 2026-12-24 on Electron 45.7.0 / Chromium 156.0.8078.129 (Linux, virtual authenticator)** by `desktop/scripts/webauthn-window-probe` (from `desktop`: `npm run build:main`, then `timeout 60 npx electron scripts/webauthn-window-probe`, read `PROBE PASS`/`PROBE FAIL`), which runs the built production module: registration and assertion signed for `https://spa.concordvoice.chat` and for a self-hosted origin with a port, Chromium refused a foreign relying party, and the session saw no request. Windows Hello, Touch ID and a hardware key are NOT MEASURED. Re-run on any Electron bump |
+| **On Windows, a non-zero last part of a `desktopCapturer` window id marks this app's own window.** `main/ipc/audiocap.ts` reads it to answer `own-window` for detached developer tools, which are in no `getAllWindows()` list | The id is a plain string either way. Electron's docs say "YY is 1 for the current process, and 0 for all others", but Windows also gives other non-zero values, and macOS gives 0 for this app's own shell window, so the check is Windows-only. If another app's window ever got a non-zero part, its sound would be refused with the wrong message | Measured on Electron 45.8.2, Windows, 2026-12-30: of 13 listed windows, only the probe's own 2 had a non-zero part. macOS shell window: 0. Re-run on an Electron bump: list `desktopCapturer.getSources({ types: ['window'] })` with a second app open and compare the ids with `BaseWindow.getAllWindows()` |
 
 **Adding an entry.** When you find that some behavior you rely on is not guaranteed by a
 signature — a timing rule, an ordering rule, an engine-availability rule — add a row here
@@ -644,6 +670,19 @@ the latest committed settings. Explicit Stop, owner exit, or a call conflict can
 An early peer `user-joined` can arrive before the authoritative `join-room` roster; counting that
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
+
+**Pausing a video producer must not disable its track or stop its RTP.** The local camera and
+screen tiles show the same `MediaStreamTrack` that is published. mediasoup-client disables that track
+on `pause()` by default, so solo mode turned both previews black when the other person left.
+`produceEncrypted` sets `disableTrackOnPause: false` for video, and `syncSentVideoTrack` sends a
+disabled copy of the track while the producer is paused: black frames for the server, a live local
+tile. The copy keeps the camera or the capture running until it is stopped, so the method stops it on
+resume and on close. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
+share: after such a gap the server did not forward the stream again to a viewer who was still
+connected. Call `syncSentVideoTrack` after `producer.replaceTrack`, and publish video only through
+`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`), so
+`establishMediaSession` checks solo mode again against the new roster before it publishes. Audio
+keeps the default, because a muted microphone must have a disabled track.
 
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
@@ -1223,8 +1262,8 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   and **unmuting while deafened also undeafens** (`undeafenForUnmute`), so the click and the UI
   agree; a server-deafened user's unmute is refused. A deafen pauses the mic through
   `enforceDeafenedMicOff` even when `toggleMute` could not act or failed, and a server-deafen
-  pauses it even without a server-mute. A client-paused producer sends silence (mediasoup-client
-  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. A mute pressed before
+  pauses it even without a server-mute. A client-paused mic sends silence (audio keeps mediasoup-client's
+  `disableTrackOnPause` default of true), so only a `resume()` leaks audio. A mute pressed before
   the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
@@ -1873,7 +1912,13 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. A `supportSimulcast` flip reproduces screen (via
+unreachable. **With SVC on, a VP9 screen is always `L1T3` (temporal layers only), whatever the
+stored `scalabilityMode` says.** Keep this for the `motion` content type too: its encoder does start with
+several spatial layers, but a later change to screen content on the same producer stops it. libvpx refuses a screen-content VP9 stream with more than one spatial layer
+("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
+no JavaScript error appears, and viewers get a black picture with working sound. Measured in
+Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
+encodes every frame, for profiles 0 and 2. VP9 camera and AV1 screen keep their spatial layers. A `supportSimulcast` flip reproduces screen (via
 `fastReproduceScreen`, `stopTracks:false`) only while the gate is enabled. See
 the media-plane rules § "Screen layer-selection gate".
 
@@ -1940,8 +1985,8 @@ the media-plane rules § "Screen layer-selection gate".
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
   coalesce into one queued reproduce instead of overlapping fire-and-forget `fastReproduceScreen()`
   calls.
-  `scalabilityMode` stays `'auto'` (no depth
-  picker — two switches only). Helper copy (`Settings/castingCopy.ts`) is a pure function of
+  The stored `scalabilityMode` stays `'auto'` (no depth picker — two switches only); a VP9 screen
+  overrides it with `L1T3`. Helper copy (`Settings/castingCopy.ts`) is a pure function of
   `(preferredVideoCodec, supportSvc, supportSimulcast)` that makes the SVC↔simulcast codec
   exclusivity explicit (AV1/VP9 = SVC-only, H264/VP8 = simulcast-only); a codec-inert toggle stays
   **ON + interactive** with "applies if you switch" copy — never disabled.
@@ -2509,6 +2554,11 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
   on the control's own fill, so on an accent-filled selected state it needs a `--bg-*` band deeper
   than its `outline-offset` to put its inner edge on a measured surface (`--on-accent` misses 3:1
   against the accent in 7 blocks).
+- **Form controls are native elements themed once, in `styles/controls.css`** (select, checkbox,
+  radio, slider, time, number, progress). Its selectors are `:where()`, so any component class wins.
+  Component CSS sets only size and position; `accent-color` or `appearance: auto` anywhere fails
+  `tests/unit/styles/controls.test.ts`. An open select list is part of the page, and
+  `utils/ui/selectPickerGuard.ts` keeps its keys and its dismissing click from the page behind it.
 - BEM naming for complex components
 - Prettier: 100 char width, single quotes, trailing commas, 2-space indent
 
@@ -2729,28 +2779,38 @@ The four content sidebars (DM Threads / Friends, Server Channels / Members) shar
 pinnable `DockShell`. Below a width threshold each renders a **compact rail** instead of its
 standard list. Compactness is derived from width and never persisted.
 
-### Three width constants, deliberately distinct
+### Four width constants, deliberately distinct
 
-`stores/ui/layoutStore.ts:29–36` exports three numbers that must never be collapsed into one:
+`stores/ui/layoutStore.ts` exports four numbers that must never be collapsed into one:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `SIDEBAR_COMPACT_BREAKPOINT` | 135 | the standard↔compact presentation boundary |
-| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces (`:71`) |
-| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`, `:149–150`) |
+| `SIDEBAR_COMPACT_BREAKPOINT` | 124 | the standard↔compact presentation boundary, and the narrowest text panel |
+| `SIDEBAR_RAIL_MAX_WIDTH` | 72 | the widest icon rail |
+| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces |
+| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`) |
+
+**No width between 72 and 124 is valid.** Rail icons scale with the rail, so a wider rail gets
+oversized tiles, and a narrower text panel has no room for its header controls. While dragging, `snapSidebarWidth`
+moves a width in that gap to the nearer edge (the midpoint is 98). An arrow key that lands in the
+gap crosses to the far edge, because the nearer edge would trap it. `clampSidebarWidth` turns a
+persisted, migrated or synced gap width into 72: earlier versions showed all of them as a rail.
+A test that writes a gap width straight into the store loops ("Maximum update depth exceeded"):
+`selectSidebarDock` returns a new object for a width it has to normalize. Use
+`SIDEBAR_RAIL_MAX_WIDTH` as the compact fixture, not `SIDEBAR_COMPACT_BREAKPOINT - 1`.
 
 `LEGACY_COLLAPSED_WIDTH` exists because a migrating user's stored intent was "the old rail", not
 "the new floor" — pointing that migration at `SIDEBAR_MIN_WIDTH` would silently narrow every
-panel a legacy user had collapsed. A **fourth** 56 lives at `DockShell.tsx:105`
+panel a legacy user had collapsed. A second 56 lives in `DockShell.tsx`
 (`RAIL_COMPACT_MIN_WIDTH`, the badge/stroke density band boundary); it coincides numerically and
 is a different concept. Do not deduplicate any of these by value.
 
-The breakpoint is the single definition of the boundary: `DockShell` and `preferencesSync.ts:69`
-both key on the import, and the three suites that carry it (`DockShell.test.tsx`,
-`AppLayout.test.tsx`, `preferencesSync.test.ts`) import the constant rather than restating the
-number. **Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` at `:169–174` and the
-`160`/`340` at `:182–194` are legacy panel-width *import* ranges that coincidentally equalled the
-old breakpoint and the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
+The breakpoint is the single definition of the boundary: `DockShell`, `useResizablePanel` and
+`preferencesSync` key on the import. Component and sync suites import the constant;
+`layoutStore.test.ts` pins its value and `useResizablePanel.test.ts` states the literal widths.
+**Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` and `160`/`340` pairs there are
+legacy panel-width *import* ranges that coincidentally equalled the original 180 breakpoint and
+the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
 
 ### Two layers, two mechanisms
 
@@ -2759,7 +2819,7 @@ constant, and must stay that way — `preferencesSync` shares the same constant 
 `dock.width` into the legacy `collapsed`/`expanded` fields of the synced preferences blob, so a
 CSS-only boundary would leave it with nothing to read. *How big things are* once compact is
 chosen is **pure CSS** off `--dock-width`, a custom property `DockShell` publishes on the surface
-(`DockShell.tsx:252`) alongside the inline `width` it already sets.
+alongside the inline `width` it already sets.
 
 Container queries were considered and rejected for the first layer only (they would dissolve the
 shared constant) and are unnecessary for the second (the one-line property suffices). **Do not
@@ -2768,14 +2828,16 @@ decision.
 
 ### The rail geometry block
 
-`AppLayout.css:282–339` is the geometry section; the custom properties themselves —
-`--rail-gutter` / `-cell` / `-icon` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
-`-badge-font` — are declared **once**, at `:290–306`. `DirectMessages.css`, `MemberList.css`,
-`ChannelList.css` and the dock chrome only consume them. Add a new rail size by extending that
+The "Compact Rail Geometry" block in `AppLayout.css` is the geometry section; the custom properties themselves —
+`--rail-gutter` / `-cell` / `-icon` / `-icon-md` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
+`-badge-font` — are declared **once**, there. `DirectMessages.css`, `MemberList.css`, `ChannelList.css`,
+`ServerActionBar.css`, `ServerBoostBar.css`, `UserPanel.css` and the dock chrome only consume them. Add a new rail size by extending that
 block, never by writing a literal into a component stylesheet.
 
-- `--rail-cell: clamp(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px), 44px)`. The
-  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip.
+- `--rail-cell: max(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px))`. The
+  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip. There is no upper
+  clamp on the cell or the sizes derived from it: `SIDEBAR_RAIL_MAX_WIDTH` bounds them, and a
+  clamp below that leaves empty space beside the icons instead of a constant 6px gutter.
 - **Every derived size is `calc(var(--rail-cell) * <n> / 44)` — length × number ÷ number, valid
   everywhere. Never reintroduce a unitless `--rail-scale` intermediate.** `calc(var(--rail-cell)
   / 44)` divides a length by a *number*, which yields a **length**, not a ratio — so every
@@ -2783,45 +2845,41 @@ block, never by writing a literal into a component stylesheet.
   properties are unvalidated at declaration, so this fails **silently at use**: icons, emoji and
   avatars stop being sized, and the `, 36px` fallback below does **not** fire, because the
   property is declared, merely invalid.
-- The static `.dock-shell__surface { --dock-width: 240px }` fallback (`AppLayout.css:125`) is
-  **load-bearing**: if the inline style ever fails to apply, the cell resolves to the 44px upper
-  clamp rather than zero.
-- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH` (`DockShell.tsx:105`,
-  value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
+- The static `.dock-shell__surface { --dock-width: 57px }` fallback is **load-bearing**: if the
+  inline style ever fails to apply, the cell resolves to 44px rather than zero.
+- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH`
+  (value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
   constant is named for the band it **opens** because the comparison is `<`: 56 is `compact`, and
   the widest `dense` shell is **55**. Do not rename it to a `…_MAX_WIDTH` form: that asserts an
   inclusive ceiling the comparison does not implement. The band steps the two values
   that cannot scale continuously: count badges 16px/10px → the channel rail's already-proven
   14px/9px, and lucide `stroke-width: 2.25`.
 - **The dense `.lucide` stroke rule is scoped to the seven named rail containers, NOT to the
-  surface** (`AppLayout.css:313–326`). `AttributedPopover` being body-portalled is not
+  surface** (`AppLayout.css`). `AttributedPopover` being body-portalled is not
   sufficient: `FriendsList` renders `ContextMenu`, `MemberProfileCard`, `AddFriendModal` and
   `CategoryManagerPanel` **inline**, so a surface-wide `[data-rail-density='dense'] .lucide`
   thickens all four below shell 56. Do not restore the surface-wide form on the portal argument.
-- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css:97–98`) because that
-  avatar rule also applies outside the compact rail, where the property is not declared.
+- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css`, `UserPanel.css`)
+  because those avatar rules also apply outside the compact rail, where the property is not declared.
 
 **`--sp` never multiplies rail geometry** — a multiplied cell overflows the physical panel.
-`--font-scale` composes on badge *text* only, outside the geometry:
+`--font-scale` composes on badge text and avatar initials only, outside the geometry:
 `calc(var(--rail-badge-font) * var(--font-scale, 1))`.
 
 **Never scales:** focus outlines (2px), the active inset ring (2px inset box-shadow), presence
 dots (10px + 2px ring), the channel group count box (14px/9px — already at the floor in both
-bands), 1px hairline borders, the lip (8×56, `AppLayout.css:380–399`), the resize-handle hit
-area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
+bands), the other channel badges (14px), the DM draft mark (12px), 1px hairline borders, the lip
+(8×56), the resize-handle hit area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
 
-**Byte-identity contract — geometry only:** at any shell width ≥ 57 the compact rail renders with
-the original fixed-rail computed **geometry**, and a geometric difference there is a bug. Shell 56 has
-exactly one intended geometric delta — the cell computes 43px instead of a 44px box overflowing a
-43px content area. That 1px declip is expected; do not file it as a regression.
+**Constant-gutter contract:** at every rail width from 44 to 72 the cell is the panel width less
+13px, so the space on each side stays 6px. A fixed-size item in a compact rail breaks it: size the
+item from the `--rail-*` properties. Rails also hide their scrollbar, because a classic 8px one would
+take one gutter.
 
-**Badge text is the second, deliberate carve-out — it is outside the contract.** The DM and
-Members count badges use `calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare
-`font-size: 10px`, so they match the fixed rail only at `--font-scale: 1`. At any other user font
-scale they differ at **every** shell width, ≥ 57 included. That is intended — the badge renders a
-numeral, so it is text and should follow the text scale — and it is what the `--font-scale`
-composition two paragraphs up already implies. Read the contract as: geometry frozen ≥ 57, badge
-text scales.
+**Badge text follows the text scale.** The DM and Members count badges use
+`calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare `font-size: 10px`. The
+badge renders a numeral, so it is text and scales with the user's font setting, while the geometry
+does not.
 
 ### DM↔Server parity is the invariant
 
@@ -2876,7 +2934,7 @@ recorded for all 34 declaration blocks in the adaptive-dock spec §5.1. **Do not
 
 Channel emoji, friend-category emoji and member-role emoji all win over their fallback icon. For
 channels the discriminator is **CSS, not TSX**: `ChannelItem` renders both nodes unconditionally,
-so `ChannelList.css:839–846` hides `.channel-type-icon` under `:has(.channel-custom-emoji)` and
+so the `.channel-item--compact:has(.channel-custom-emoji)` rule in `ChannelList.css` hides `.channel-type-icon` and
 lets the emoji through at `--rail-icon-sm`. The accompanying `margin: 0` is required — the base
 `.channel-custom-emoji` carries a `margin-right` that would push the mark off-centre in a centred
 cell. `:has()` is supported in Electron 43's Chromium.
@@ -2906,16 +2964,16 @@ and `null` renders the row twice or never.
 Compact deliberately resolves to `null`: the spec preserves compact behaviour exactly, so the rail
 keeps its own action row and the dock header carries only the pin. `null` rather than `undefined`
 is also what keeps `DockHeader`'s `headerContent === null && !showPinButton` early-return
-reachable (`DockShell.tsx:205–217`) — with `undefined` an interface-locked compact dock renders an
+reachable — with `undefined` an interface-locked compact dock renders an
 empty padded, bordered strip. Separately, a **non-null** `header` is what drops
 `dock-shell__header--actions-only`, the absolutely-positioned overlay that would collide.
 
 The compact header carries `padding: 6px 0` — **no side padding**. The pin's focus ring draws 4px
 outside its box, and at `SIDEBAR_MIN_WIDTH` the row's content box is 43px against a 31px cell, so
 a 6px side gutter leaves exactly 0 and the surface's `overflow: hidden` clips the ring. The gutter
-is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css:194–224`), the
+is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css`), the
 only children that ever wanted it. The `h3` carries `title="Friends"` plus `min-width: 0` and
-ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
+ellipsis so the hard truncation at the breakpoint stays recoverable (SC 3.3.2).
 
 ## API
 
@@ -2923,7 +2981,7 @@ ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
 - Renderer API/WebSocket/media URL construction MUST go through `src/renderer/services/system/runtimeServerBase.ts` (`apiUrl`, `getApiBase`, `getWsBase`, `mediaUrl`, `captureRuntimeServerSelection`, `runtimeServerSelectionIsCurrent`, `setRuntimeServerBase`, `resetRuntimeServerBase`). Async auth/recovery flows MUST retain a `RuntimeServerSelection` and fence every continuation with `runtimeServerSelectionIsCurrent`; comparing only the URL is not ABA-safe. Do not import `API_BASE`/`WS_BASE` directly in auth, recovery, media, websocket, or provider code that must follow a self-hosted server selected at runtime. `API_BASE`/`WS_BASE` remain build-time defaults only.
 - MSW for test mocking — not direct fetch mocks
 - Handle loading, error, and empty states for all async operations
-- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
+- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `AuthenticatedMediaImage` also puts a contrasting neutral behind transparent artwork (`useImageContrastBackdrop`); pass `adaptiveBackdrop={false}` where a box would look wrong, as `ReactionEmoji` does. A raw `<img>` fed by `useAuthenticatedMediaUrl` must call the hook itself. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
 - Group-DM `ConversationAvatar` icons use `apiFetch` on the canonical conversation endpoint (`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`) and render a component-owned Blob URL; `iconUrl` is a presence/source marker, not a credentialed destination. Bind request/publication/display to conversation, current user, `authGeneration` and runtime-server selection epoch; abort/revoke on disposal and decode failure. Ordinary bearer/session rotation retains the same owner. The shared identity-image loader does not replace this participant-bound flow.
 
 ## WebSocket reconnection resilience
@@ -3027,6 +3085,9 @@ Do not add a separate parse: independent copies drift, and a fix to one (a new s
 leaves the others reading the old contract. It adds `unavailable` (503, the budget could not be
 evaluated) and `inlineFactorRequired` (409, D1) to the existing kinds, and carries the server's
 `message` on `failed` rather than discarding it.
+Exceptions: `TOTPRevealModal`, the authenticator rename, and `TOTPRotateModal`'s form for an account
+with no key go through `totpRequest` and show the server's `error` text. That form reads one flag:
+a 403 whose `methods` names `webauthn` means the account has a key, so the window changes form.
 
 Every Family-A surface collects its credentials through the shared `StepUpCredentials` stage
 (`components/Auth/StepUpCredentials.tsx`, state from `hooks/auth/useStepUpFactor.ts`), both
@@ -3035,6 +3096,12 @@ revocations (#7), backup-code regeneration (#8), the DM/group purge step-up (`Pu
 `dm.purge`), the purge-protection disable dialog (`PurgeFenceStepUpDialog`,
 `privacy.purge_fence_disable`), DM Clear (`DMThreadRemovalDialog`, `dm.clear`), the message-delete
 soft-lock (`DeleteRefusalModal`) and the channel/server purge soft-lock (`SoftLockStage`).
+Two authenticator-app windows differ. `TOTPRevealModal` has its own password and code fields, because
+its route takes only a code from that app. `TOTPRotateModal` uses the stage when the account has a
+passkey or security key (`mfa_settings.totp_rotate`, `allowedMethods: ['webauthn']`). When it has
+none, the window has its own method picker (app, email, phone, backup code).
+Both windows pass `TOTPInput` `readOnly` while a request runs, never `disabled`: a disabled field drops
+focus to the page, and a refused code remounts the digits with focus on the first one.
 The dangerous-action (D1) hosts and the MFA-enforcement toggle collect theirs through
 `DangerousActionStepUpDialog`, one wrapper over the same stage (see the "Dangerous-action"
 bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete server
@@ -3042,7 +3109,7 @@ bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete
 `members.ban`, `members.kick_purge`), delete role (`RoleDeleteFlow`, `roles.delete`), role
 create/update (`RoleEditorPanel`), channel and category override upserts (`OverridePanel`),
 Server Settings save (`ServerSaveStepUpDialog`, `servers.update`), server icon and banner upload
-(`ImageCropEditor`), shorten retention (`MessageExpirationEditor`,
+(`ImageCropEditor`), change password (`PasswordChangeForm`, `account.password_change`), shorten retention (`MessageExpirationEditor`,
 `channels.expiration_shorten`), and the toggle's OFF (`MfaEnforcementSetting`,
 `servers.mfa_enforcement_disable`). A channel or server purge refused by its D1 gate is the
 exception: it does not use the dialog but opens the `'mfa'` stage inside `PurgeMessagesModal`,
@@ -3166,6 +3233,9 @@ are kept.") or put attribution first.
 - **`floorMethods`** are offered whatever the read or a refusal says, and `offered = floor ∪ read`
   (C4, C26). A failed read leaves the floor, and a re-read never removes a floor member, so a
   `ready` read with `methods: []` cannot empty #8. With `purpose: null` there is no read.
+- **`allowedMethods`** limits what a surface offers: `offered = (floor ∪ read) ∩ allowed`. Only
+  `TOTPRotateModal` passes it, as `['webauthn']`, because the server accepts nothing else there while
+  the account has a key. A `ready` status with no method means the key is gone.
 - **`seed` and G2.** A refusal-triggered surface (single revoke #7, the delete and purge
   soft-locks) passes the refusal that opened it as `seed`. The hook reads `seed` ONLY when an
   instance starts, so the seed must reach the hook in the same render that sets `enabled`: an
@@ -3219,8 +3289,8 @@ are kept.") or put attribution first.
   `closeHost`; (3) `openSettings('app')` and `requestFocus('security', 'section-mfa')`; (4) record
   `returnTo` in `settingsOverlayStore.verificationReturn`. Only Server Settings hosts pass
   `confirmDiscard`, and every one of them asks about the WHOLE page, not just its own form:
-  General's name, icon and banner are page state, so they outlive a switch to Roles or Members,
-  and leaving from either section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
+  edits to the server record are page state, so they outlive a switch to another section,
+  and leaving Server Settings from any section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
   to `MemberListPanel` (and on to `ModerationDialog`), and its `pageIsDirty` predicate to
   `RoleEditorPanel`, which folds it into the panel's one question with its own form, so the person
   is asked once, never twice. It resolves false, and opens nothing, after a declined
@@ -3367,7 +3437,7 @@ are kept.") or put attribution first.
   MFA-settings budget, 5 attempts per 15 minutes per user, charged only when a request carries a
   code. A code-less first request costs nothing, and a verified success clears it. Testing the
   gates repeatedly locks you out; reset with `redis-cli DEL stepup:mfa_settings:<userID>`.
-- **The toggle** (`MfaEnforcementSetting`, mounted at the end of General in Server Settings;
+- **The toggle** (`MfaEnforcementSetting`, mounted at the end of Safety in Server Settings;
   state in `useMfaEnforcement`). **Visibility comes from `GET /servers/:id/mfa-enforcement`:**
   pending renders nothing, 200 renders the switch, 403 or 404 renders nothing (not the owner or a
   raw-bit Administrator, or a server that predates the route), and any other failure renders a
@@ -3518,7 +3588,8 @@ are kept.") or put attribution first.
 - **The code field renders only when the account holds an inline method**. The
   method comes from `GET /mfa/step-up` or an `mfa_required` refusal's `methods`, never from
   `/mfa/status` `methods` or any other `users.mfa_methods` list. It is never rendered
-  unconditionally. Email and SMS are never offered as step-up factors: every list is intersected
+  unconditionally. Email and SMS are never offered as step-up factors in this stage (`TOTPRotateModal`'s
+  own picker does offer them, to replace the account's only factor): every list is intersected
   with `{webauthn, totp}` (G1), and an empty intersection is the no-usable-method state ("Your
   account's verification method can't be used here. Add an authenticator app or security key in
   Settings.").
@@ -3863,8 +3934,9 @@ is visible; never swallow one into a `console.error`.
 
 ## Continuation-token adoption
 
-`POST /users/me/password` and `PUT /users/me/keys` advance the credential epoch, so the
-credentials that authorized the request are dead as it commits. Both may return a
+`POST /users/me/password`, `PUT /users/me/keys` and `POST /users/me/email/confirm` advance
+the credential epoch, so the credentials that authorized the request are dead as it
+commits. Each may return a
 best-effort continuation pair — `access_token`, `refresh_token`, `session_id` — minted under
 the new epoch; adopting it is the only thing that keeps the session alive. The fields are
 optional by contract and their absence is a **security outcome**, never a transport error.
@@ -3872,14 +3944,20 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
 `persistE2EESessionKeys` after `storeRefreshToken`) are in
 [`.claude/rules/domains/electron.md`](electron.md) § Token Storage.
 
-- **Absent fields route to `failClosedToReauth` with `success: false` — never a retry, never
-  a silent 401.** ChangePassword sends `pair === null` *and* a declined adoption CAS through
-  `failClosedToReauth` (`stores/auth/userStore.ts:233-244`), which returns `{ success: false }`
-  (`:243`). Returning `success: true` would flash a green "Password changed successfully!"
+- **Absent ChangePassword fields route to `failClosedToReauth` with `success: false` — never a
+  retry, never a silent 401.** ChangePassword sends `pair === null` and a failed publish through
+  `failClosedToReauth` (`stores/auth/userStore.ts`), which returns `{ success: false }`. A
+  declined adoption CAS returns the re-auth result directly instead (see below). Returning `success: true` would flash a green "Password changed successfully!"
   immediately before an involuntary bounce to Login. Do NOT retry the request: `PUT
   /users/me/keys` is rate-limited 3/min/user and `POST /users/me/password` 5/min/user
   (`internal/api/router.go`), so a retry burns a third of the key-replacement budget per
   attempt.
+- **The email change path uses `keepSessionAfterEmailChange`
+  (`utils/auth/adoptContinuation.ts`).** A null pair or a failed publish calls `nuclearReset()`
+  and then stages `loginNotice`, only while `authGeneration` is still the one this flow owns. A
+  superseded adoption tears nothing down. `AuthFlow` moves the `mfa-setup` step to
+  `hosted-login`, so the notice shows during sign-up too. This path and ChangePassword share
+  `adoptContinuationPair`.
 - **The Login / ReplaceMyKeys path uses component-local `setErrors`, NOT
   `authStore.loginNotice`.** `loginNotice` is consumed by a `useState` initializer
   (`components/Auth/Login.tsx:387-390`) plus a **mount-only** effect (`:396-400`), and Login
@@ -3891,12 +3969,11 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
   owns a focus trap, so leaving it open strands the user away from the sign-in form they now
   have to use. Do NOT *also* stage `loginNotice`; a later fresh mount would replay it stale.
 - **A store action that changes `accessToken` or `sessionId` can synchronously CANCEL an
-  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts:179-201`) installs
+  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts`) installs
   an `authStore` subscription that cancels the active change whenever the watched session id
   differs (or, before a session id exists, the access token), and Zustand notifies subscribers
   **synchronously inside `set`**. Continuation adoption legitimately changes both, so it
-  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write
-  (`:341-343`) — otherwise the watcher observes the successor session and cancels the very
+  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write — otherwise the watcher observes the successor session and cancels the very
   operation that just re-secured itself. Any new credential-mutating path reachable from
   inside a password-change lifecycle MUST re-point the watch first, or it will do the same.
 

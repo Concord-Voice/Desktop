@@ -1235,7 +1235,8 @@ describe('DMChatArea', () => {
     await waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/dm/conversations/conv-1/messages/msg-1',
-        expect.objectContaining({ method: 'PATCH' })
+        expect.objectContaining({ method: 'PATCH' }),
+        { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
       );
     });
   });
@@ -2604,7 +2605,7 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     });
   });
 
-  it('renders DMCallRosterBar directly beneath .dm-chat-header with 24px avatars, disconnect chip, and live count', () => {
+  it('renders DMCallRosterBar directly beneath .dm-chat-header with 24px avatars, one disconnect icon, and live count', () => {
     useDMStore.setState({ conversations: [makeGroupConv()] });
     useVoiceStore.getState().setHasVoiceRosterSnapshot(true);
     useVoiceStore.getState().seedActiveDMCall('grp-1', ['user-2', 'user-3'], 8, {
@@ -2649,7 +2650,8 @@ describe('DMChatArea — DMCallRosterBar and soft-presence REST hydration', () =
     expect(
       rosterBar.querySelector('.voice-disconnect-avatar[data-size="24"][data-disconnected="true"]')
     ).toBeInTheDocument();
-    expect(rosterBar.querySelector('.voice-disconnect-name-chip')).toBeInTheDocument();
+    expect(rosterBar.querySelector('.voice-disconnect-name .sr-only')).toBeInTheDocument();
+    expect(rosterBar.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
 
     const aliceChip = within(rosterBar).getByRole('button', { name: 'Alice' });
     fireEvent.click(aliceChip);

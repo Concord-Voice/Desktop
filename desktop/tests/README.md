@@ -117,11 +117,11 @@ Tests run in GitHub Actions via `.github/workflows/build.yml`, invoked via `work
 
 ### E2E (Playwright)
 
-The 15 e2e specs in `tests/e2e/` run **manually**: 13 through `npm run test:e2e`, and `connectionIsolation.spec.ts` and `captureArbitration.spec.ts` through `npm run test:e2e:electron` (see [Electron e2e](#electron-e2e) below; `playwright.config.ts` ignores those two). #1435 removed CI enforcement, because the signal was advisory-only and macOS visual baselines were flaky. See the historical playwright ADR-0011.
+The e2e specs in `tests/e2e/` run **manually**: most through `npm run test:e2e`, and `connectionIsolation.spec.ts` and `captureArbitration.spec.ts` through `npm run test:e2e:electron` (see [Electron e2e](#electron-e2e) below; `playwright.config.ts` ignores those two). #1435 removed CI enforcement, because the signal was advisory-only and macOS visual baselines were flaky. See the historical playwright ADR-0011.
 
 No Playwright CI job exists for the desktop client — that change deleted `playwright.yml`, so nothing below runs on a PR. The only Playwright in CI is the Admin Portal's own browser-test step in `build.yml` (`.github/workflows/build.yml:717-723`). The tags below still help a local run:
 
-- **Renderer-only specs** (`visual-regression`, `design-tokens`, `bundled-fallback-login`, `auth-wordmark`) — tagged with `{ tag: '@renderer-only' }`. Need only the Vite dev server.
+- **Renderer-only specs** (`visual-regression`, `design-tokens`, `bundled-fallback-login`, `auth-wordmark`, `auth-icon-masks`, `age-jurisdiction-gate`, `reduced-motion`, `voice-text-chat-name`, `voice-backdrop-coverage`) — tagged with `{ tag: '@renderer-only' }`. Need only the Vite dev server.
 - **Full-stack specs** (`auth`, `channels`, `invites`, `messaging`, `servers`, `rich-presence`, `activity-history`, `rich-presence-overrides`) — untagged (default). Need a running backend (Postgres + Redis + control-plane).
 
 The committed visual baselines are Mac-captured (`*-chromium-darwin.png` in `tests/e2e/visual-regression.spec.ts-snapshots/`). `visual-regression.spec.ts` therefore only produces meaningful diffs on macOS.

@@ -14,6 +14,8 @@ export interface PopoutEntry {
   readonly userId?: string;
   readonly win: Window;
   readonly pinned: boolean;
+  /** False once main has refused to pin it, as it does on a native Wayland desktop. */
+  readonly canPin: boolean;
 }
 
 /** Fixed, because the OS shows window titles outside the app. Never put a name here. */
@@ -143,21 +145,39 @@ function open(id: string, kind: PopoutKind, onRefused: () => void, userId?: stri
   });
   win.document.title = TITLES[kind];
   stopMirroring.set(id, mirrorStyles(win.document));
-  update([...entries, { id, kind, userId, win, pinned: true }]);
-  if (!readPinned()[kind]) void setPinned(id, false);
+  update([...entries, { id, kind, userId, win, pinned: true, canPin: true }]);
+  if (readPinned()[kind]) void confirmPinned(id, win);
+  else void setPinned(id, false);
+}
+
+/** Main's answer to a pin change, or undefined when it gave none. */
+async function askMain(id: string, flag: boolean): Promise<unknown> {
+  try {
+    return await globalThis.electron?.pip?.setAlwaysOnTop(id, flag);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The stored choice is kept: it applies again on a desktop that can pin. */
+function markUnpinnable(win: Window): void {
+  update(
+    entries.map((other) => (other.win === win ? { ...other, pinned: false, canPin: false } : other))
+  );
+}
+
+/** Main builds every window pinned, but some desktops ignore that. Only main can tell. */
+async function confirmPinned(id: string, win: Window): Promise<void> {
+  if ((await askMain(id, true)) === false) markUnpinnable(win);
 }
 
 async function setPinned(id: string, flag: boolean): Promise<boolean> {
   const entry = find(id);
   if (!entry || entry.win.closed) return false;
-  let applied = false;
-  try {
-    applied = (await globalThis.electron?.pip?.setAlwaysOnTop(id, flag)) === true;
-  } catch {
-    /* main refused: keep the old state */
-  }
-  if (!applied) {
+  const applied = await askMain(id, flag);
+  if (applied !== true) {
     console.warn('Pop-out pin change was not applied');
+    if (flag && applied === false) markUnpinnable(entry.win);
     return false;
   }
   writePinned(entry.kind, flag);

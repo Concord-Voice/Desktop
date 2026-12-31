@@ -17,6 +17,7 @@ import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import NotificationSection from './NotificationSection';
 import AboutUpdateSection from './AboutUpdateSection';
+import ConnectionsManager from '../Connections/ConnectionsManager';
 import ExpandCollapseAllButton from './ExpandCollapseAllButton';
 import './SettingsPage.css';
 
@@ -92,6 +93,35 @@ const navItems: NavItem[] = [
         />
         <circle cx="9" cy="7.5" r="1.5" stroke="currentColor" strokeWidth="1.5" />
         <path d="M9 9v3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'connections',
+    label: 'Connections',
+    enabled: true,
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <rect
+          x="2"
+          y="3"
+          width="14"
+          height="4.5"
+          rx="1.2"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <rect
+          x="2"
+          y="10.5"
+          width="14"
+          height="4.5"
+          rx="1.2"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <circle cx="5" cy="5.25" r="0.85" fill="currentColor" />
+        <circle cx="5" cy="12.75" r="0.85" fill="currentColor" />
       </svg>
     ),
   },
@@ -342,6 +372,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         );
       case 'security':
         return <SecuritySection />;
+      case 'connections':
+        return <ConnectionsManager mode="settings" />;
       case 'notifications':
         return <NotificationSection />;
       case 'voice':

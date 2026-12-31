@@ -1,7 +1,18 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { LogOut, Trash2, Edit3, Eraser, X } from 'lucide-react';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
 import { useUserStore } from '../../stores/auth/userStore';
+import DangerousActionStepUpDialog from '../Auth/DangerousActionStepUpDialog';
+import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import {
+  adaptOwnRuleActionRefusal,
+  serverErrorText,
+} from '../../services/system/stepUpRouteAdapters';
+import { openVerificationSetup } from '../../utils/ui/openVerificationSetup';
 import GroupMemberItem from './GroupMemberItem';
 import EditGroupModal from './EditGroupModal';
 import PurgeMessagesModal from '../Purge/PurgeMessagesModal';
@@ -22,6 +33,11 @@ const GroupInfoPanel: React.FC<GroupInfoPanelProps> = ({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [deleteStepUp, setDeleteStepUp] = useState<{
+    refusal: StepUpFactorRefusal;
+    context: ApiRequestContext;
+  } | null>(null);
+  const deleteBtnRef = useRef<HTMLButtonElement>(null);
   const currentUserId = useUserStore((s) => s.user?.id) || '';
 
   const currentUserParticipant = conversation.participants.find((p) => p.userId === currentUserId);
@@ -59,11 +75,21 @@ const GroupInfoPanel: React.FC<GroupInfoPanelProps> = ({
   const handleDeleteGroup = useCallback(async () => {
     if (!confirm('Are you sure you want to delete this group? This cannot be undone.')) return;
     setActionError(null);
-    try {
-      await useDMStore.getState().deleteGroup(conversation.id);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to delete group');
+    const context = captureApiRequestContext();
+    const result = await useDMStore
+      .getState()
+      .deleteGroupWithStepUp(conversation.id, undefined, context);
+    if (result.kind === 'ok' || result.kind === 'aborted') return;
+    if (result.kind === 'refused') {
+      const refusal = adaptOwnRuleActionRefusal(result.status, result.body);
+      if (refusal !== null) {
+        setDeleteStepUp({ refusal, context });
+        return;
+      }
+      setActionError(serverErrorText(result.body) ?? 'Failed to delete group');
+      return;
     }
+    setActionError('Failed to delete group');
   }, [conversation.id]);
 
   return (
@@ -165,6 +191,7 @@ const GroupInfoPanel: React.FC<GroupInfoPanelProps> = ({
 
           {(isCreator || isCurrentUserAdmin) && (
             <button
+              ref={deleteBtnRef}
               type="button"
               className="group-info-action-btn group-info-delete-btn"
               onClick={handleDeleteGroup}
@@ -194,6 +221,30 @@ const GroupInfoPanel: React.FC<GroupInfoPanelProps> = ({
         scopeId={conversation.id}
         scopeName={groupName}
         role={currentUserParticipant?.role === 'admin' ? 'admin' : 'member'}
+      />
+
+      <DangerousActionStepUpDialog
+        isOpen={deleteStepUp !== null}
+        purpose="dm.group_delete"
+        allowPasswordMint
+        seed={deleteStepUp?.refusal}
+        capture={deleteStepUp?.context}
+        intro="Confirm it's you to permanently delete this group."
+        primaryLabel="Delete Group"
+        busyLabel="Deleting…"
+        sendStepUp={(step, context) =>
+          useDMStore.getState().deleteGroupWithStepUp(conversation.id, step, context)
+        }
+        describeFailure={(_status, body) => serverErrorText(body) ?? 'Failed to delete group'}
+        onSuccess={() => setDeleteStepUp(null)}
+        onClose={() => setDeleteStepUp(null)}
+        onSetUpVerification={() => {
+          void openVerificationSetup({
+            returnTo: { kind: 'chat' },
+            closeHost: () => setDeleteStepUp(null),
+          });
+        }}
+        focusFallback={() => deleteBtnRef.current}
       />
     </div>
   );

@@ -36,11 +36,12 @@ import {
 } from '../../services/voice/voiceService/callStateMachine';
 import { voiceService } from '../../services/voice/voiceService';
 import { OPEN_AFTERBURNER_POOL_STATES } from '../../components/Servers/serverBoostCopy';
-import type {
-  DMExpirationEventPayload,
-  ExpirationEventPayload,
-  PresenceSnapshotPayload,
-  WebSocketEvent,
+import {
+  ServerRoleSchema,
+  type DMExpirationEventPayload,
+  type ExpirationEventPayload,
+  type PresenceSnapshotPayload,
+  type WebSocketEvent,
 } from '../../types/ws-events';
 import type { ExpirationPolicy } from '../../services/messaging/expirationPolicyApi';
 import { e2eeService } from '../../services/e2ee/e2eeService';
@@ -350,6 +351,10 @@ function applyBackgroundServerUnread(
   channelId: string | undefined,
   isMentioned: boolean
 ): void {
+  // A late notify for a server the user has left: nothing could clear its dot. An
+  // empty list is not loaded yet, so it proves nothing.
+  const { servers } = useServerStore.getState();
+  if (servers.length > 0 && !servers.some((server) => server.id === serverId)) return;
   // Precise only when a concrete channel gated the mark in the caller (that
   // `isChannelMuted` guard runs solely for a present `channelId`). A
   // `channel_id`-less notify has had no mute resolution, so keep it
@@ -2253,11 +2258,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // added server-side before the client is updated) falls back to
         // 'member' instead of poisoning role-based UI/permission logic.
         // (PR #1184 review.)
-        const KNOWN_ROLES = ['owner', 'admin', 'member'] as const;
-        type KnownRole = (typeof KNOWN_ROLES)[number];
-        const role: KnownRole = KNOWN_ROLES.includes(data.role as KnownRole)
-          ? (data.role as KnownRole)
-          : 'member';
+        const role = ServerRoleSchema.parse(data.role);
         useMemberStore.getState().addMember({
           user_id: data.user_id,
           username: data.username || 'Unknown',

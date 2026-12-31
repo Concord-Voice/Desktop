@@ -816,7 +816,7 @@ describe('ChannelItem', () => {
   // -- Soft-disconnected voice participants --
 
   describe('soft-disconnected voice participants', () => {
-    it('renders disconnect avatar overlay, name chip, WifiOff status, suppresses speaking, and sets tooltip', () => {
+    it('renders one WifiOff on the avatar and none elsewhere, suppresses speaking, and sets tooltip', () => {
       const voiceMembers: VoiceMemberInfo[] = [
         {
           userId: 'u1',
@@ -842,20 +842,19 @@ describe('ChannelItem', () => {
       expect(row).not.toHaveClass('speaking');
       expect(row).toHaveAttribute('title', 'Alice — Disconnected — waiting to reconnect…');
 
-      // Status slot replaces live mic icon with WifiOff
+      // The status slot stays, empty, so the avatars line up
       const statusSlot = row?.querySelector('.voice-channel-participant__status');
-      expect(statusSlot?.querySelector('.lucide-wifi-off')).toBeInTheDocument();
-      expect(statusSlot?.querySelector('.lucide-mic')).not.toBeInTheDocument();
+      expect(statusSlot).toBeEmptyDOMElement();
 
       // Avatar carries disconnect overlay
       const avatar = row?.querySelector('.voice-channel-participant__avatar');
       expect(avatar).toHaveClass('voice-disconnect-avatar--disconnected');
-      expect(avatar?.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
+      expect(avatar?.querySelector('.lucide-wifi-off')).toBeInTheDocument();
+      expect(row?.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
 
-      // Name chip carries sr-only disconnected label and WifiOff
-      const chip = row?.querySelector('.voice-disconnect-name-chip');
-      expect(chip).toBeInTheDocument();
-      expect(chip?.querySelector('.sr-only')?.textContent).toBe(' (disconnected)');
+      expect(row?.querySelector('.voice-disconnect-name')?.textContent).toBe(
+        'Alice (disconnected)'
+      );
     });
 
     it('disables drag-to-move with tooltip when participant is soft-disconnected', () => {

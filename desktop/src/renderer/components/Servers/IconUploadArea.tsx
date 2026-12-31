@@ -10,6 +10,7 @@ interface IconUploadAreaProps {
   onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   hint?: string;
+  disabled?: boolean;
 }
 
 const IconUploadArea: React.FC<IconUploadAreaProps> = ({
@@ -22,10 +23,12 @@ const IconUploadArea: React.FC<IconUploadAreaProps> = ({
   onFileChange,
   fileInputRef,
   hint,
+  disabled,
 }) => (
   <div className="server-icon-upload">
     <button
       type="button"
+      disabled={disabled}
       className="icon-upload-area"
       onClick={onClick}
       onKeyDown={onKeyDown}
@@ -52,7 +55,7 @@ const IconUploadArea: React.FC<IconUploadAreaProps> = ({
     <div className="banner-upload-actions">
       {hint && <span className="banner-upload-hint">{hint}</span>}
       {hasImage && (
-        <button type="button" className="icon-remove-btn" onClick={onRemove}>
+        <button type="button" disabled={disabled} className="icon-remove-btn" onClick={onRemove}>
           Remove
         </button>
       )}
@@ -64,7 +67,11 @@ const IconUploadArea: React.FC<IconUploadAreaProps> = ({
       onChange={onFileChange}
       hidden
     />
-    {error && <span className="form-error">{error}</span>}
+    {error && (
+      <span className="form-error" role="alert">
+        {error}
+      </span>
+    )}
   </div>
 );
 

@@ -149,23 +149,35 @@ const ChatView: React.FC = () => {
     sendTyping,
   } = useChatController(ctx);
 
+  const readVersion = useUnreadStore((s) =>
+    s.serverReadVersions.get(activeChannel?.server_id ?? '')
+  );
+
   // Called by MessageList on unmount when the user left with unseen messages
   const handleUnseenOnLeave = useCallback(
     (count: number) => {
       const channelId = activeChannelId;
       if (!channelId || count <= 0) return;
-      useUnreadStore.getState().setUnreadCount(channelId, count);
-      const serverId = useServerStore.getState().activeServerId;
+      // The channel's own server, not the live selection: on a server switch
+      // the selection has already moved on when this runs (#13).
+      const serverId = activeChannel?.server_id ?? activeServerId;
+      // Sign-out and leaving a server (or losing the channel) clear the stores
+      // before this unmount runs. Do not write the count back.
+      if (!serverId) return;
+      if (!useServerStore.getState().servers.some((server) => server.id === serverId)) return;
+      const channelIds = useChannelStore.getState().channelIdsByServer[serverId];
+      if (channelIds && !channelIds.includes(channelId)) return;
+      useUnreadStore.getState().setUnreadCount(channelId, count, serverId);
       // This is a concrete per-channel count, so it is mute-resolved: light the
       // server dot only when THIS channel is not effectively muted, and mark it
       // precise so an explicit channel-unmute under a muted server still shows
       // the dot (channel-wins). A muted channel's leftover unread must not light
       // the server (#84 acceptance criterion; epic #1029 close audit, P2 review).
-      if (serverId && !isChannelMuted(channelId, serverId)) {
+      if (!isChannelMuted(channelId, serverId)) {
         useUnreadStore.getState().markServerUnread(serverId, true);
       }
     },
-    [activeChannelId]
+    [activeChannelId, activeChannel?.server_id, activeServerId]
   );
 
   // Advance the read marker while the channel stays open (#2006), so a
@@ -452,6 +464,7 @@ const ChatView: React.FC = () => {
           onEditMessage={editMessage}
           onDeleteMessage={deleteMessage}
           onUnseenOnLeave={handleUnseenOnLeave}
+          readVersion={readVersion}
           onLatestSeen={handleLatestSeen}
           onLatestLeft={flushSeen}
           onReply={handleReply}

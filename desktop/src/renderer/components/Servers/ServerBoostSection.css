@@ -8,7 +8,6 @@
   border-radius: 10px;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
-  margin-bottom: 14px;
 }
 
 .server-boost-status-header {
