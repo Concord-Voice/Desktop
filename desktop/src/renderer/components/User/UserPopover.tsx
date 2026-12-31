@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useMemo } from 'react';
-import { SmilePlus } from 'lucide-react';
+import { Flag, SmilePlus } from 'lucide-react';
 import { resolveMediaUrl } from '../../utils/ui/resolveMediaUrl';
 import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
 import { openProfilePage } from '../../utils/ui/openProfilePage';
@@ -12,6 +12,8 @@ import { useUserThemeScope } from '../../hooks/ui/useUserThemeScope';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
 import './UserPopover.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
+
+const REPORT_ABUSE_URL = 'https://concordvoice.com/report-abuse';
 
 interface UserPopoverProps {
   user: UserProfile;
@@ -278,29 +280,37 @@ const UserPopover: React.FC<UserPopoverProps> = ({
         Quit
       </button>
 
-      {/* Feedback — own section below Log Out / Quit per #158 spec */}
+      {/* Reports and feedback — own section below Log Out / Quit per #158 spec */}
+      <div className="user-popover-separator" />
+      <button
+        className="user-popover-item"
+        onClick={() => {
+          onClose();
+          void globalThis.electron?.openExternal?.(REPORT_ABUSE_URL);
+        }}
+      >
+        <Flag size={16} aria-hidden="true" />
+        Report Abuse
+      </button>
       {onOpenFeedback && (
-        <>
-          <div className="user-popover-separator" />
-          <button
-            className="user-popover-item"
-            onClick={() => {
-              onClose();
-              onOpenFeedback();
-            }}
-          >
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              {/* Speech-bubble glyph — matches the conversational tone of feedback */}
-              <path
-                d="M2 4a2 2 0 012-2h8a2 2 0 012 2v6a2 2 0 01-2 2H6l-3 2v-2H4a2 2 0 01-2-2V4z"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinejoin="round"
-              />
-            </svg>
-            Bug Report / Feature Request
-          </button>
-        </>
+        <button
+          className="user-popover-item"
+          onClick={() => {
+            onClose();
+            onOpenFeedback();
+          }}
+        >
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+            {/* Speech-bubble glyph — matches the conversational tone of feedback */}
+            <path
+              d="M2 4a2 2 0 012-2h8a2 2 0 012 2v6a2 2 0 01-2 2H6l-3 2v-2H4a2 2 0 01-2-2V4z"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+            />
+          </svg>
+          Bug Report / Feature Request
+        </button>
       )}
     </div>
   );
