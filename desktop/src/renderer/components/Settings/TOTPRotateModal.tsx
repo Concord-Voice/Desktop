@@ -292,10 +292,16 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
 
   const sendCode = async () => {
     setSentNotice('');
-    const answer = await run('sending', '/api/v1/mfa/totp/rotate/send-code', {
-      method,
-      ...(method === 'phone' && route && { route }),
-    });
+    if (!password) {
+      showProblem(PASSWORD_MISSING_TEXT);
+      return;
+    }
+    const answer = await run(
+      'sending',
+      '/api/v1/mfa/totp/rotate/send-code',
+      { method, ...(method === 'phone' && route && { route }) },
+      password
+    );
     // An unanswered email send may have replaced the code that was sent before.
     if (method === 'email' && (!answer || answer.status >= 500)) setChallengeId('');
     if (!answer) return;

@@ -32,6 +32,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+The steps that replace an authenticator app or register a security key now work with the stricter checks of the next server release.
+
+### Changed
+
+- **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what the next server release needs, and still work with older servers.
+
 ## [0.7.0] - 2026-12-31
 
 Your password no longer leaves your device when you sign in. Update every device, because older versions cannot sign in to your account after that. Screen shares that some viewers saw as black now show their picture, and settings pages and side panels are easier to use.

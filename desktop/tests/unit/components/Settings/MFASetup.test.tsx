@@ -1695,7 +1695,9 @@ describe('MFASetup', () => {
 
         expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
         expect(screen.getByText(DOWNGRADED)).toBeInTheDocument();
-        expect(callsTo(PATHS.keyFallback)).toHaveLength(1);
+        expect(bodiesTo(mockApiFetch, PATHS.keyFallback)).toEqual([
+          { challenge: CREATION_OPTIONS.publicKey.challenge },
+        ]);
         expect(callsTo(PATHS.keyBegin)).toHaveLength(1);
         expect(bodiesTo(mockApiFetch, PATHS.keyFinish)).toEqual([
           expect.objectContaining({ credential_name: 'Security Key' }),
@@ -1716,7 +1718,9 @@ describe('MFASetup', () => {
 
       expect(await screen.findByText('Security Key Registered!')).toBeInTheDocument();
       expect(screen.queryByText(DOWNGRADED)).not.toBeInTheDocument();
-      expect(callsTo(PATHS.keyFallback)).toHaveLength(1);
+      expect(bodiesTo(mockApiFetch, PATHS.keyFallback)).toEqual([
+        { challenge: CREATION_OPTIONS.publicKey.challenge },
+      ]);
     });
 
     it('never retries a security key that the device refuses', async () => {
