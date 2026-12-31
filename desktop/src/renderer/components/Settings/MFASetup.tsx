@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
-import QRCode from 'qrcode';
 import { apiFetch, refreshAccessToken } from '../../services/system/apiClient';
 import {
   apiFetchInContext,
@@ -11,6 +10,7 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { bufferToBase64url } from '../../utils/crypto/base64url';
 import { canRunWebAuthn, createCredential } from '../../utils/webauthnCeremony';
 import { parseCreationOptions } from '../../utils/webauthnOptions';
+import { usePasskeysSupported } from '../../stores/ui/clientConfigStore';
 import TOTPInput from '../Auth/TOTPInput';
 import LoadingSpinner from '../Auth/LoadingSpinner';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
@@ -23,6 +23,7 @@ import {
 import BackupCodeDisplay from './BackupCodeDisplay';
 import RecoveryKeyDisplay from './RecoveryKeyDisplay';
 import ErrorBanner from './ErrorBanner';
+import QRCodeCanvas from './QRCodeCanvas';
 import {
   generateRecoveryKey,
   wrapWithRecoveryKey,
@@ -250,27 +251,6 @@ function classifyWebAuthnError(err: unknown): string {
   return err instanceof Error ? err.message : 'Registration failed';
 }
 
-type PlatformAuthenticatorAvailability = 'available' | 'unsupported-origin' | 'unavailable';
-
-/**
- * A page that can start no WebAuthn ceremony (a plain-http page, or a bundled one with a
- * plain-http server or a shell without the security-key window) cannot enroll. Any other page still asks the
- * browser whether a device authenticator exists.
- */
-async function platformAuthenticatorAvailability(): Promise<PlatformAuthenticatorAvailability> {
-  if (!canRunWebAuthn()) return 'unsupported-origin';
-  if (typeof PublicKeyCredential === 'undefined') return 'unavailable';
-
-  const isAvailable = PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable;
-  if (typeof isAvailable !== 'function') return 'unavailable';
-
-  try {
-    return (await isAvailable.call(PublicKeyCredential)) ? 'available' : 'unavailable';
-  } catch {
-    return 'unavailable';
-  }
-}
-
 type CreationOptions = PublicKeyCredentialCreationOptions;
 
 /** The backup codes verify-setup answers with; none for any other body. */
@@ -301,6 +281,8 @@ function parseBeginCreationOptions(data: unknown, apiBase: string): CreationOpti
 
 /** How long registration waits for the key before it gives up. */
 const REGISTRATION_TIMEOUT_MS = 60000;
+const REGISTRATION_TIMEOUT_MESSAGE =
+  'Registration timed out. Touch your security key or follow the prompt on your screen and try again.';
 
 /**
  * Creates the credential in the browser, giving up if the key never answers.
@@ -309,8 +291,7 @@ const REGISTRATION_TIMEOUT_MS = 60000;
  */
 async function registerCredential(
   options: CreationOptions,
-  signal: AbortSignal,
-  timeoutMessage: string
+  signal: AbortSignal
 ): Promise<PublicKeyCredential> {
   // The browser's ceremony gets its own controller, so the timeout can end the
   // prompt itself rather than only giving up on it: a prompt left open behind a
@@ -321,7 +302,10 @@ async function registerCredential(
   else signal.addEventListener('abort', follow, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const givenUp = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => ceremony.abort(new Error(timeoutMessage)), REGISTRATION_TIMEOUT_MS);
+    timer = setTimeout(
+      () => ceremony.abort(new Error(REGISTRATION_TIMEOUT_MESSAGE)),
+      REGISTRATION_TIMEOUT_MS
+    );
     ceremony.signal.addEventListener('abort', () => reject(ceremony.signal.reason), {
       once: true,
     });
@@ -339,6 +323,12 @@ async function registerCredential(
   }
 }
 
+interface RegistrationFinishResponse {
+  /** Absent from a server that predates the passkey fallback. */
+  is_passkey?: boolean;
+  downgraded_from_passkey?: boolean;
+}
+
 /**
  * Sends the attestation to the server, bound to the capture the begin request
  * ran under: the registration session it finishes belongs to that account.
@@ -347,7 +337,7 @@ async function sendRegistrationFinish(
   credential: PublicKeyCredential,
   credentialName: string,
   context: ApiRequestContext
-): Promise<void> {
+): Promise<RegistrationFinishResponse> {
   const attestation = credential.response as AuthenticatorAttestationResponse;
   const finishRes = await apiFetchInContext(
     '/api/v1/mfa/webauthn/register/finish',
@@ -368,6 +358,24 @@ async function sendRegistrationFinish(
     context
   );
   if (!finishRes.ok) throw new Error(await refusalText(finishRes, 'Registration failed'));
+  return (await finishRes.json().catch(() => ({}))) as RegistrationFinishResponse;
+}
+
+async function requestSecurityKeyFallback(context: ApiRequestContext): Promise<CreationOptions> {
+  const fallbackRes = await apiFetchInContext(
+    '/api/v1/mfa/webauthn/register/fallback',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+    context
+  );
+  if (!fallbackRes.ok) {
+    throw new Error(
+      await refusalText(fallbackRes, 'Could not switch to Security Key registration')
+    );
+  }
+  const data = await fallbackRes.json().catch(() => null);
+  const options = parseBeginCreationOptions(data, context.serverSelection.apiBase);
+  if (!options) throw new Error('Server returned invalid Security Key registration options.');
+  return options;
 }
 
 /**
@@ -388,6 +396,9 @@ function toSeamSubmit(
   };
 }
 
+/** The longest authenticator name the server stores. */
+const AUTHENTICATOR_NAME_MAX = 64;
+
 type SetupMethod = 'totp' | 'webauthn';
 type TOTPStep =
   | 'password'
@@ -401,9 +412,13 @@ type TOTPStep =
   | 'done';
 type WebAuthnStep = 'password' | 'registering' | 'done';
 
+/** Who moved a passkey attempt to a security key: the browser's refusal, or the person. */
+type KeyFallback = 'automatic' | 'chosen';
+
 interface MFASetupProps {
   method: SetupMethod;
-  credentialType?: 'hardware' | 'platform' | 'passkey';
+  /** Which use the key setup starts on. The person can change it there. */
+  credentialType?: 'hardware' | 'passkey';
   /**
    * True if the user already has MFA enabled. Wording only: which code the
    * step asks for comes from `GET /mfa/step-up`, never from this.
@@ -470,6 +485,21 @@ const MFASetup: React.FC<MFASetupProps> = ({
   // WebAuthn state
   const [webauthnStep, setWebauthnStep] = useState<WebAuthnStep>('password');
   const [credentialName, setCredentialName] = useState('');
+  const [authenticatorName, setAuthenticatorName] = useState('');
+  const [allowPasskeyLogin, setAllowPasskeyLogin] = useState(credentialType === 'passkey');
+  const [downgradedFromPasskey, setDowngradedFromPasskey] = useState(false);
+  const [canManualFallback, setCanManualFallback] = useState(false);
+  const [registeredAsPasskey, setRegisteredAsPasskey] = useState(credentialType === 'passkey');
+  const lastCaptureRef = useRef<ApiRequestContext | null>(null);
+  const passkeysSupported = usePasskeysSupported();
+
+  // These steps replace the control that had focus and focus nothing themselves.
+  useEffect(() => {
+    if (['backup', 'recovery', 'done'].includes(totpStep)) headingRef.current?.focus();
+  }, [totpStep]);
+  useEffect(() => {
+    if (webauthnStep !== 'password') headingRef.current?.focus();
+  }, [webauthnStep]);
   // ── TOTP Flow ──────────────────────────────────────────────────────
 
   /**
@@ -492,7 +522,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
     const result = await submitMfaStepUp(
       '/api/v1/mfa/totp/setup',
       'POST',
-      {},
+      { authenticator_name: authenticatorName.trim() || 'Authenticator App' },
       { password, mfaCode },
       { context }
     );
@@ -687,40 +717,87 @@ const MFASetup: React.FC<MFASetupProps> = ({
 
   // ── WebAuthn Flow ──────────────────────────────────────────────────
 
-  const keyName = credentialName || (credentialType === 'passkey' ? 'Passkey' : 'Security Key');
+  const keyNameFor = (passkey: boolean) =>
+    credentialName.trim() || (passkey ? 'Passkey' : 'Security Key');
+
+  /** Takes over as the ceremony in flight, ending any before it. */
+  const claimCeremony = (): AbortController => {
+    ceremonyRef.current?.abort();
+    const ceremony = new AbortController();
+    ceremonyRef.current = ceremony;
+    return ceremony;
+  };
+
+  const ownsCeremony = (ceremony: AbortController, context: ApiRequestContext) =>
+    ceremonyRef.current === ceremony && apiRequestContextIsCurrent(context);
+
+  /** Every failure returns to the credentials step: begin spent what gated it. */
+  const failKeyRegistration = (err: unknown) => {
+    setError(classifyWebAuthnError(err));
+    setWebauthnStep('password');
+  };
 
   /**
    * The browser ceremony and the finish request, once begin accepted. Never
    * rejects. Both belong to the account that began, so a change of account or
-   * server since `context` ends it without touching this wizard.
+   * server since `context` ends it without touching this wizard. So does Cancel,
+   * until the finish request is sent.
    *
-   * Cancel aborts the ceremony and drops it, so a key touched afterwards sends
-   * no finish. A finish already under way is not recalled: the key was touched
-   * before Cancel and the account now holds it, so its success still lands on
-   * 'done', while its failure changes nothing Cancel has not already reset.
+   * A device that cannot make a passkey is moved to a security key once. A
+   * prompt the person closed only offers that move.
    */
-  const completeKeyRegistration = async (options: CreationOptions, context: ApiRequestContext) => {
-    const ceremony = new AbortController();
-    ceremonyRef.current = ceremony;
+  const completeKeyRegistration = async (
+    options: CreationOptions,
+    context: ApiRequestContext,
+    ceremony: AbortController,
+    fallback: KeyFallback | null,
+    asPasskey: boolean
+  ): Promise<void> => {
     try {
-      const timeoutMessage =
-        credentialType === 'platform'
-          ? 'Registration timed out. Follow your device prompt and try again.'
-          : 'Registration timed out. Touch your security key or follow the prompt on your screen and try again.';
-      const credential = await registerCredential(options, ceremony.signal, timeoutMessage);
+      const credential = await registerCredential(options, ceremony.signal);
       if (ceremonyRef.current !== ceremony) return;
-      await sendRegistrationFinish(credential, keyName, context);
+      const finished = await sendRegistrationFinish(credential, keyNameFor(asPasskey), context);
       if (!apiRequestContextIsCurrent(context)) return;
+      setDowngradedFromPasskey(
+        fallback !== 'chosen' &&
+          (fallback === 'automatic' || finished.downgraded_from_passkey === true)
+      );
+      setRegisteredAsPasskey(finished.is_passkey ?? asPasskey);
       // Uses the enrollment exemption, as after TOTP confirm.
       void refreshAccessToken().catch(() => console.warn('[mfa] Refresh after enrollment failed'));
       setWebauthnStep('done');
     } catch (err) {
-      if (ceremonyRef.current !== ceremony || !apiRequestContextIsCurrent(context)) return;
-      // Every failure returns to the credentials step with its banner: begin
-      // spent the code or token that gated it, so a retry has to start there.
-      setError(classifyWebAuthnError(err));
-      setWebauthnStep('password');
+      if (!ownsCeremony(ceremony, context)) return;
+      const errName = asPasskey && err instanceof DOMException ? err.name : '';
+      if (errName === 'ConstraintError' || errName === 'NotSupportedError') {
+        await registerAsSecurityKey(context, 'automatic');
+        return;
+      }
+      setCanManualFallback(errName === 'NotAllowedError');
+      failKeyRegistration(err);
     }
+  };
+
+  /** Swaps the passkey's registration for a security key's, and runs that one. */
+  const registerAsSecurityKey = async (context: ApiRequestContext, fallback: KeyFallback) => {
+    const ceremony = claimCeremony();
+    setAllowPasskeyLogin(false);
+    try {
+      const options = await requestSecurityKeyFallback(context);
+      if (!ownsCeremony(ceremony, context)) return;
+      await completeKeyRegistration(options, context, ceremony, fallback, false);
+    } catch (err) {
+      if (ownsCeremony(ceremony, context)) failKeyRegistration(err);
+    }
+  };
+
+  const handleManualSecurityKeyFallback = () => {
+    const context = lastCaptureRef.current;
+    setCanManualFallback(false);
+    if (context === null || !apiRequestContextIsCurrent(context)) return;
+    setError('');
+    setWebauthnStep('registering');
+    void registerAsSecurityKey(context, 'chosen');
   };
 
   /**
@@ -730,10 +807,16 @@ const MFASetup: React.FC<MFASetupProps> = ({
    */
   const beginKeyRegistration: MfaSeamHandler = async (password, mfaCode, context) => {
     setError('');
+    setDowngradedFromPasskey(false);
+    setCanManualFallback(false);
     const result = await submitMfaStepUp(
       '/api/v1/mfa/webauthn/register/begin',
       'POST',
-      { credential_name: keyName, credential_type: credentialType },
+      {
+        credential_name: keyNameFor(allowPasskeyLogin),
+        credential_type: allowPasskeyLogin ? 'passkey' : 'hardware',
+        allow_passkey_login: allowPasskeyLogin,
+      },
       { password, mfaCode },
       { context }
     );
@@ -745,7 +828,8 @@ const MFASetup: React.FC<MFASetupProps> = ({
     if (options === null) return refuseBegin(result);
     // Show the "waiting for key" step before triggering the browser dialog
     setWebauthnStep('registering');
-    void completeKeyRegistration(options, context);
+    lastCaptureRef.current = context;
+    void completeKeyRegistration(options, context, claimCeremony(), null, allowPasskeyLogin);
     return result;
   };
 
@@ -763,6 +847,13 @@ const MFASetup: React.FC<MFASetupProps> = ({
       mfaActive={mfaActive}
       error={error}
       headingRef={headingRef}
+      nameField={{
+        label: 'Authenticator name',
+        maxLength: AUTHENTICATOR_NAME_MAX,
+        value: authenticatorName,
+        onChange: setAuthenticatorName,
+        placeholder: 'Authenticator name (e.g. 1Password, Authy)',
+      }}
       onBegin={beginTotpSetup}
       onCancel={onCancel}
     />
@@ -779,12 +870,17 @@ const MFASetup: React.FC<MFASetupProps> = ({
       error={error}
       headingRef={headingRef}
       nameField={{
+        label: 'Key name',
         value: credentialName,
         onChange: setCredentialName,
-        placeholder:
-          credentialType === 'platform'
-            ? 'Key name (e.g. MacBook Touch ID, Windows Hello)'
-            : 'Key name (e.g. YubiKey 5, Google Titan)',
+        placeholder: allowPasskeyLogin
+          ? 'Key name (e.g. MacBook Touch ID, Windows Hello)'
+          : 'Key name (e.g. YubiKey 5, Google Titan)',
+      }}
+      keyUse={{
+        asPasskey: allowPasskeyLogin,
+        onChange: setAllowPasskeyLogin,
+        passkeysSupported,
       }}
       onBegin={beginKeyRegistration}
       onCancel={onCancel}
@@ -801,7 +897,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
   const renderWebAuthnRegisteringStep = () => (
     <div className="mfa-setup-step" style={{ alignItems: 'center' }}>
       <div style={{ textAlign: 'center', padding: '20px 0' }}>
-        <WebAuthnWaitingPrompt credentialType={credentialType} />
+        <WebAuthnWaitingPrompt asPasskey={allowPasskeyLogin} />
       </div>
       <div className="mfa-setup-actions" style={{ justifyContent: 'center' }}>
         <button className="btn btn-secondary" onClick={handleResetToPassword}>
@@ -825,7 +921,9 @@ const MFASetup: React.FC<MFASetupProps> = ({
         {totpStep === 'qr' && (
           <div className="mfa-setup-step">
             <p>Scan this QR code with your authenticator app, then enter the 6-digit code below.</p>
-            <QRCodeCanvas data={otpauthUrl} />
+            <div className="mfa-qr-container">
+              <QRCodeCanvas value={otpauthUrl} />
+            </div>
             <details className="mfa-manual-entry">
               <summary>Can&apos;t scan? Enter manually</summary>
               <code className="mfa-secret-display">{totpSecret}</code>
@@ -941,31 +1039,60 @@ const MFASetup: React.FC<MFASetupProps> = ({
   }
 
   // WebAuthn flow
+  if (!canRunWebAuthn()) {
+    return (
+      <div className="mfa-setup-wizard">
+        <h3>Add Security Key</h3>
+        <div className="mfa-setup-step">
+          <ErrorBanner error="This page cannot register security keys or built-in authenticators. You can set up an authenticator app here." />
+          <div className="mfa-setup-actions">
+            <button type="button" className="btn btn-secondary" autoFocus onClick={onCancel}>
+              Back to authentication methods
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mfa-setup-wizard">
       <h3 tabIndex={-1} ref={headingRef}>
-        {webAuthnSetupHeading(credentialType)}
+        {allowPasskeyLogin ? 'Add Passkey' : 'Add Security Key'}
       </h3>
 
-      {webauthnStep === 'password' &&
-        (credentialType === 'platform' ? (
-          <PlatformAuthenticatorPreflight onBack={onCancel}>
-            {renderWebAuthnPasswordStep()}
-          </PlatformAuthenticatorPreflight>
-        ) : (
-          renderWebAuthnPasswordStep()
-        ))}
+      {webauthnStep === 'password' && (
+        <>
+          {canManualFallback && (
+            <div className="mfa-info-banner">
+              <span>Passkey setup was cancelled or timed out.</span>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary"
+                onClick={handleManualSecurityKeyFallback}
+              >
+                Register as Security Key instead
+              </button>
+            </div>
+          )}
+          {renderWebAuthnPasswordStep()}
+        </>
+      )}
 
       {webauthnStep === 'registering' && renderWebAuthnRegisteringStep()}
 
       {webauthnStep === 'done' && (
         <div className="mfa-setup-step mfa-setup-success">
-          <h4>
-            {credentialType === 'passkey' ? 'Passkey Registered!' : 'Security Key Registered!'}
-          </h4>
+          <h4>{registeredAsPasskey ? 'Passkey Registered!' : 'Security Key Registered!'}</h4>
+          {downgradedFromPasskey && (
+            <div className="mfa-info-banner">
+              Your device could not complete passkey verification (PIN or biometric), so this
+              credential was registered as a Security Key for second-step verification.
+            </div>
+          )}
           <p>
-            {credentialType === 'passkey'
-              ? 'Your passkey is now active and can be used to sign in and verify your account.'
+            {registeredAsPasskey
+              ? 'Your passkey is now active to identify your account and verify in one step. Your account password still unlocks encrypted messages.'
               : 'Your security key is now active and protecting your account.'}
           </p>
           <button className="btn btn-primary" onClick={onComplete}>
@@ -1139,6 +1266,64 @@ const StepUpStageFrame: React.FC<StepUpStageFrameProps> = ({
   );
 };
 
+interface KeyUsePickerProps {
+  asPasskey: boolean;
+  onChange: (asPasskey: boolean) => void;
+  passkeysSupported: boolean;
+  disabled: boolean;
+}
+
+/** Chooses what the new key is for: signing in as a passkey, or a second step only. */
+const KeyUsePicker: React.FC<KeyUsePickerProps> = ({
+  asPasskey,
+  onChange,
+  passkeysSupported,
+  disabled,
+}) => {
+  const id = useId();
+  return (
+    <fieldset className="mfa-fido2-fieldset" disabled={disabled}>
+      <legend>How do you want to use this device?</legend>
+      <label className={`mfa-fido2-card ${asPasskey ? 'selected' : ''}`}>
+        <input
+          type="radio"
+          name="fido2-mode"
+          aria-labelledby={`${id}-passkey`}
+          aria-describedby={`${id}-passkey-hint`}
+          checked={asPasskey}
+          disabled={!passkeysSupported}
+          onChange={() => onChange(true)}
+        />
+        <div>
+          <strong id={`${id}-passkey`}>Allow for login (Passkey)</strong>
+          <p id={`${id}-passkey-hint`}>
+            {passkeysSupported
+              ? 'Identifies your account and verifies in one step. Your account password still unlocks encrypted messages. Requires PIN, biometric, or device touch — otherwise it registers as a Security Key.'
+              : 'This server does not support passkeys.'}
+          </p>
+        </div>
+      </label>
+      <label className={`mfa-fido2-card ${asPasskey ? '' : 'selected'}`}>
+        <input
+          type="radio"
+          name="fido2-mode"
+          aria-labelledby={`${id}-key`}
+          aria-describedby={`${id}-key-hint`}
+          checked={!asPasskey}
+          onChange={() => onChange(false)}
+        />
+        <div>
+          <strong id={`${id}-key`}>Second-step verification only (Security Key)</strong>
+          <p id={`${id}-key-hint`}>
+            Works as a second-factor check after your email and password. Compatible with any FIDO2
+            hardware key or device authenticator.
+          </p>
+        </div>
+      </label>
+    </fieldset>
+  );
+};
+
 interface SetupCredentialsStageProps {
   /** The route the code is sent with: TOTP setup or WebAuthn register begin. */
   purpose: StepUpPurpose;
@@ -1151,8 +1336,16 @@ interface SetupCredentialsStageProps {
   /** Left by an earlier step of the wizard, e.g. a ceremony that failed. */
   error: string;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
-  /** The security-key flow names its key beside the credentials. */
-  nameField?: { value: string; placeholder: string; onChange: (value: string) => void };
+  /** What the new factor is called, asked beside the credentials. */
+  nameField: {
+    label: string;
+    value: string;
+    placeholder: string;
+    maxLength?: number;
+    onChange: (value: string) => void;
+  };
+  /** The security-key flow's choice of what the key is for. */
+  keyUse?: Omit<KeyUsePickerProps, 'disabled'>;
   /** The gated begin request. Nothing else is sent from this stage. */
   onBegin: MfaSeamHandler;
   onCancel: () => void;
@@ -1173,6 +1366,7 @@ const SetupCredentialsStage: React.FC<SetupCredentialsStageProps> = ({
   error,
   headingRef,
   nameField,
+  keyUse,
   onBegin,
   onCancel,
 }) => {
@@ -1196,7 +1390,13 @@ const SetupCredentialsStage: React.FC<SetupCredentialsStageProps> = ({
       password={password}
       onPasswordChange={setPassword}
       headingRef={headingRef}
-      intro={<p>{mfaActive || factor.methods.length > 0 ? activeIntro : intro}</p>}
+      intro={
+        <>
+          {/* The activation captured the choice, as it did the name below. */}
+          {keyUse && <KeyUsePicker {...keyUse} disabled={factor.phase !== 'idle'} />}
+          <p>{mfaActive || factor.methods.length > 0 ? activeIntro : intro}</p>
+        </>
+      }
       banner={error}
       primary={{
         className: 'btn btn-primary',
@@ -1208,24 +1408,23 @@ const SetupCredentialsStage: React.FC<SetupCredentialsStageProps> = ({
       secondaryLabel="Cancel"
       onSecondary={onCancel}
     >
-      {nameField && (
-        <div className="mfa-setup-field">
-          <label htmlFor={nameFieldId}>Key name</label>
-          <input
-            id={nameFieldId}
-            type="text"
-            className="form-input"
-            value={nameField.value}
-            onChange={(e) => nameField.onChange(e.target.value)}
-            placeholder={nameField.placeholder}
-            // The activation captured the name, as it did the password, so an
-            // edit while the security-key prompt is open would not be the one
-            // registered (§4.2's ceremony row).
-            readOnly={factor.phase === 'ceremony'}
-            disabled={factor.phase === 'submitting'}
-          />
-        </div>
-      )}
+      <div className="mfa-setup-field">
+        <label htmlFor={nameFieldId}>{nameField.label}</label>
+        <input
+          id={nameFieldId}
+          type="text"
+          className="form-input"
+          maxLength={nameField.maxLength}
+          value={nameField.value}
+          onChange={(e) => nameField.onChange(e.target.value)}
+          placeholder={nameField.placeholder}
+          // The activation captured the name, as it did the password, so an
+          // edit while the security-key prompt is open would not be the one
+          // registered (§4.2's ceremony row).
+          readOnly={factor.phase === 'ceremony'}
+          disabled={factor.phase === 'submitting'}
+        />
+      </div>
     </StepUpStageFrame>
   );
 };
@@ -1301,58 +1500,8 @@ const RecoveryReplaceStage: React.FC<RecoveryReplaceStageProps> = ({
   );
 };
 
-/**
- * Checks the current renderer before the step-up form asks for account proof.
- * It mounts only for platform enrollment, so a later hardware enrollment never
- * inherits a prior availability decision.
- */
-const PlatformAuthenticatorPreflight: React.FC<{
-  children: React.ReactNode;
-  onBack: () => void;
-}> = ({ children, onBack }) => {
-  const [availability, setAvailability] = useState<PlatformAuthenticatorAvailability | 'checking'>(
-    'checking'
-  );
-
-  useEffect(() => {
-    let current = true;
-    void platformAuthenticatorAvailability().then((result) => {
-      if (current) setAvailability(result);
-    });
-    return () => {
-      current = false;
-    };
-  }, []);
-
-  if (availability === 'available') return <>{children}</>;
-
-  const messages = {
-    'unsupported-origin':
-      'This page cannot register security keys or built-in authenticators. You can set up an authenticator app here.',
-    unavailable:
-      'This app could not access a built-in authenticator. Choose a security key or an authenticator app.',
-  };
-
-  return (
-    <div className="mfa-setup-step" aria-live="polite">
-      {availability === 'checking' ? (
-        <p>Checking whether your device can create a platform authenticator…</p>
-      ) : (
-        <ErrorBanner error={messages[availability]} />
-      )}
-      <div className="mfa-setup-actions">
-        <button className="btn btn-secondary" onClick={onBack}>
-          Back to authentication methods
-        </button>
-      </div>
-    </div>
-  );
-};
-
 /** Waiting prompt shown during WebAuthn key registration. */
-const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' | 'passkey' }> = ({
-  credentialType,
-}) => (
+const WebAuthnWaitingPrompt: React.FC<{ asPasskey: boolean }> = ({ asPasskey }) => (
   <>
     <svg
       aria-hidden="true"
@@ -1367,67 +1516,16 @@ const WebAuthnWaitingPrompt: React.FC<{ credentialType: 'hardware' | 'platform' 
       <path d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
     </svg>
     <p>
-      <strong>{webAuthnWaitingPrompt(credentialType)}</strong>
+      <strong>
+        {asPasskey ? 'Waiting for your passkey...' : 'Waiting for your security key...'}
+      </strong>
     </p>
     <p className="mfa-modal-desc">
-      {credentialType === 'passkey' || credentialType === 'platform'
+      {asPasskey
         ? 'Follow your device prompt to create and approve this credential.'
         : 'Touch your security key or follow the prompt on your screen.'}
     </p>
   </>
 );
-
-function webAuthnSetupHeading(
-  credentialType: 'passkey' | 'platform' | 'hardware' | string
-): string {
-  if (credentialType === 'passkey') return 'Set Up Passkey';
-  if (credentialType === 'platform') return 'Set Up Platform Authenticator';
-  return 'Set Up Security Key';
-}
-
-function webAuthnWaitingPrompt(
-  credentialType: 'passkey' | 'platform' | 'hardware' | string
-): string {
-  if (credentialType === 'passkey') return 'Waiting for your passkey...';
-  if (credentialType === 'platform') return 'Waiting for your platform authenticator...';
-  return 'Waiting for your security key...';
-}
-
-// ── QR Code component (renders locally via canvas → data URL) ──────────
-
-const QRCodeCanvas: React.FC<{ data: string }> = ({ data }) => {
-  const [dataUrl, setDataUrl] = useState('');
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    QRCode.toDataURL(data, { width: 200, margin: 2 }).then((url) => {
-      if (mountedRef.current) setDataUrl(url);
-    });
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [data]);
-
-  return (
-    <div className="mfa-qr-container">
-      {dataUrl ? (
-        <img src={dataUrl} alt="TOTP QR Code" width={200} height={200} className="mfa-qr-image" />
-      ) : (
-        <div
-          style={{
-            width: 200,
-            height: 200,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          Generating...
-        </div>
-      )}
-    </div>
-  );
-};
 
 export default MFASetup;
