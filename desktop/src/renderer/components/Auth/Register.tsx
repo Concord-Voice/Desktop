@@ -508,6 +508,10 @@ const Register: React.FC<RegisterProps> = ({
       if (field in errors && errors[field as keyof FormErrors]) {
         setErrors((prev) => ({ ...prev, [field]: undefined }));
       }
+      // The mismatch depends on both fields. Left until blur, its line would vanish under the pointer.
+      if (field === 'password' && errors.confirmPassword) {
+        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+      }
     };
 
   // Derived while typing, never on blur: pressing "Create Account" blurs the field, and a line

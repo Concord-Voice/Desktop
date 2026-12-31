@@ -20,3 +20,16 @@ export function isHostedService(): boolean {
     !selectEffectiveRegistrationPolicy(useClientConfigStore.getState()).isSelfHosted
   );
 }
+
+/**
+ * Whether it is too early to apply the email gate to an account without an email address.
+ * Only the service descriptor says that a server is self-hosted, and until it loads every
+ * policy reads as 'required', which would send the account to a verification step it can
+ * never finish. The hosted service always requires an address, so it never waits.
+ */
+export function isEmailGateUndecided(user: { has_email?: boolean }): boolean {
+  if (user.has_email !== false) return false;
+  if (useClientConfigStore.getState().serviceDescriptor !== null) return false;
+  const boot = bootConnection();
+  return !(boot.mode === 'connection' && boot.identity.serviceId === SAAS_SERVICE_ID);
+}

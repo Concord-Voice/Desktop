@@ -413,10 +413,13 @@ describe('startSelfHostedConnectBroker', () => {
       const { request } = await relayBroker({ maxTunnels: 1 });
       const relay = await request('turn.test', 3478);
       expect(relay.reply).toEqual(ACCEPTED);
+      const second = await request('turn.test', 3478);
+      expect(second.reply).toEqual(ACCEPTED);
       expect((await request('turn.test', 5349)).reply).toEqual(REFUSED);
       const api = await request('api.test', 443);
       expect(api.reply).toEqual(ACCEPTED);
       relay.client.destroy();
+      second.client.destroy();
       api.client.destroy();
     });
 

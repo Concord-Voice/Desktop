@@ -421,9 +421,10 @@ export async function startSelfHostedConnectBroker(
   const clients = new Set<net.Socket>();
   const upstreams = new Set<net.Socket>();
   let retired = false;
-  // Relay tunnels have their own limit: a call opens one per transport and network
-  // interface, and must not take the slots that API and signaling requests need.
+  // Relay tunnels have their own, higher limit: a call opens one per transport, relay URL
+  // and network interface, and must not take the slots that API and signaling requests need.
   const activeTunnels = { origin: 0, relay: 0 };
+  const tunnelLimits = { origin: maxTunnels, relay: maxTunnels * 2 };
   const maxClients = maxTunnels * 4;
 
   const server = net.createServer((client) => {
@@ -669,7 +670,7 @@ export async function startSelfHostedConnectBroker(
       }
       const authority = authorities.get(`${request.hostname}:${request.port}`);
       const slot = authority?.relay ? 'relay' : 'origin';
-      if (!authority || activeTunnels[slot] >= maxTunnels || !current(authority)) {
+      if (!authority || activeTunnels[slot] >= tunnelLimits[slot] || !current(authority)) {
         fail(SOCKS_CONNECTION_NOT_ALLOWED);
         return;
       }

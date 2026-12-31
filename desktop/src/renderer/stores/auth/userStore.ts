@@ -14,6 +14,7 @@ import {
   selectEffectiveRegistrationPolicy,
   useClientConfigStore,
 } from '../ui/clientConfigStore';
+import { isEmailGateUndecided } from '../../services/system/hostedService';
 import {
   LINK_PREVIEW_POLICY_ENDPOINT,
   LINK_PREVIEW_POLICY_RESPONSE_KEY,
@@ -1023,19 +1024,10 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
-// Capabilities load on their own and can arrive first, but only the descriptor says that a
-// server is self-hosted. Without it, every policy reads as 'required'.
-function isEmailPolicyKnown(state: ReturnType<typeof useClientConfigStore.getState>): boolean {
-  return state.serviceDescriptor !== null;
-}
-
 function syncEmailVerified(user: UserProfile): void {
-  const config = useClientConfigStore.getState();
-  // The profile can load before the server's email policy. Until the policy is known it
-  // reads as 'required', which would send an account without an email address to a
-  // verification step it can never finish. The subscription below decides instead.
-  if (user.has_email === false && !isEmailPolicyKnown(config)) return;
-  const { emailPolicy } = selectEffectiveRegistrationPolicy(config);
+  // The subscription below applies the gate once the server's policy is known.
+  if (isEmailGateUndecided(user)) return;
+  const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
   if (
     typeof user.email_verified === 'boolean' ||
     user.has_email === false ||
@@ -1466,8 +1458,8 @@ export const useUserStore = wrapStore(
 // Apply the email gate again when the server's policy arrives or changes after the profile.
 useClientConfigStore.subscribe((state, previous) => {
   if (
-    !isEmailPolicyKnown(state) ||
-    (isEmailPolicyKnown(previous) &&
+    state.serviceDescriptor === null ||
+    (previous.serviceDescriptor !== null &&
       selectEffectiveRegistrationPolicy(state).emailPolicy ===
         selectEffectiveRegistrationPolicy(previous).emailPolicy)
   ) {

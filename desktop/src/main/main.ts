@@ -1727,7 +1727,8 @@ function installSelectedSelfHostedRoute(
   const apiOrigin = service.origin;
   return prepareSelfHostedSessionRoute(service.session, apiOrigin, {
     selectedMediaOrigin: mediaOrigin,
-    relayHost,
+    // The relay carries calls, so it needs the same consent as the media endpoint.
+    relayHost: mediaOrigin === null ? null : relayHost,
     isStillCurrent,
     isAuthorityCurrent: (origin, decision) => {
       const apiTier = approvalTierForApiBase(apiOrigin);
