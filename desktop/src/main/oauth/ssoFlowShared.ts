@@ -187,13 +187,27 @@ const aborted = (signal: AbortSignal): Promise<void> =>
 /** Settles once every cancelled sign-up has given its invite back or run out of time. Never rejects. */
 let cancelledSignUps: Promise<void> = Promise.resolve();
 
+interface InviteTracker {
+  /** Wait for this before the initiate request. It also settles when this flow is cancelled. */
+  earlierSignUps: Promise<void>;
+  /**
+   * For the initiate request: a cancel must not abort it, because only its answer
+   * holds the state that a release needs. The request timeout still applies.
+   */
+  initiateSignal: AbortSignal;
+  reserved(ceremony: Ceremony, state: string): void;
+  release(): Promise<void>;
+  /** Call when the sign-up has ended, after any release. */
+  settle(): void;
+}
+
 /**
  * Follows the invite that one sign-up reserves on the server, so a failed sign-up can
  * give it back. The server refuses a code that an earlier attempt still holds. Release
  * is best effort: the server also frees it when the reservation expires. It counts
  * starts, though, and refuses a code for good after five of them.
  */
-export function trackInvite(flowSignal: AbortSignal) {
+export function trackInvite(flowSignal: AbortSignal): InviteTracker {
   let settle!: () => void;
   const settled = new Promise<void>((resolve) => {
     settle = resolve;
@@ -212,12 +226,7 @@ export function trackInvite(flowSignal: AbortSignal) {
     { once: true }
   );
   return {
-    /** Wait for this before the initiate request. It also settles when this flow is cancelled. */
     earlierSignUps,
-    /**
-     * For the initiate request: a cancel must not abort it, because only its answer
-     * holds the state that a release needs. The request timeout still applies.
-     */
     initiateSignal: new AbortController().signal,
     reserved(ceremony: Ceremony, state: string): void {
       reservation = { ceremony, state };
@@ -232,7 +241,6 @@ export function trackInvite(flowSignal: AbortSignal) {
         AbortSignal.timeout(INVITE_RELEASE_TIMEOUT_MS)
       ).catch(() => undefined);
     },
-    /** Call when the sign-up has ended, after any release. */
     settle,
   };
 }
