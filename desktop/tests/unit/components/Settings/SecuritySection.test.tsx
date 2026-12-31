@@ -1,4 +1,4 @@
-import { render, userEvent, within, waitFor } from '../../../test-utils';
+import { act, render, screen, userEvent, within, waitFor } from '../../../test-utils';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -243,5 +243,95 @@ describe('security settings server-confirmed status', () => {
       within(sso).queryByRole('switch', { name: 'Trust SSO provider verification' })
     ).not.toBeInTheDocument();
     expect(within(sso).queryByText(/Password login remains available/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('authenticator app row', () => {
+  const enrolled = {
+    methods: ['totp'],
+    recovery_only_methods: [],
+    recovery_hardened: false,
+    backup_codes_remaining: 5,
+    backup_email: '',
+    authenticator_name: 'Work app',
+  };
+  const serveStatus = (respond: () => Response) =>
+    server.use(http.get(`${API_BASE}/mfa/status`, respond));
+  const button = (name: string) => screen.findByRole('button', { name });
+
+  async function rename(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await button('Rename'));
+    const field = screen.getByRole('textbox', { name: 'Authenticator name' });
+    await user.clear(field);
+    await user.type(field, 'Phone');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+  }
+
+  it('renames the app on the server and shows the saved name', async () => {
+    serveStatus(() => HttpResponse.json(enrolled));
+    const bodies: unknown[] = [];
+    server.use(
+      http.patch(`${API_BASE}/mfa/totp`, async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ authenticator_name: 'Phone (saved)' });
+      })
+    );
+    render(<SecuritySection />);
+    await rename(userEvent.setup());
+    expect(await screen.findByText('Phone (saved)')).toBeInTheDocument();
+    expect(bodies).toEqual([{ authenticator_name: 'Phone' }]);
+  });
+
+  it.each([
+    [() => HttpResponse.json({ error: 'Name refused.' }, { status: 400 }), 'Name refused.'],
+    [() => new HttpResponse(null, { status: 500 }), 'Failed to rename authenticator.'],
+    [() => HttpResponse.error(), "Couldn't reach the server. Check your connection and try again."],
+  ])('keeps the editor open when the rename fails', async (respond, message) => {
+    serveStatus(() => HttpResponse.json(enrolled));
+    server.use(http.patch(`${API_BASE}/mfa/totp`, respond));
+    render(<SecuritySection />);
+    await rename(userEvent.setup());
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Authenticator name' })).toHaveValue('Phone');
+  });
+
+  it('keeps a revealed key on screen when the next status read fails', async () => {
+    let failed = 0;
+    serveStatus(() => HttpResponse.json(enrolled));
+    server.use(
+      http.post(`${API_BASE}/mfa/totp/reveal`, () => {
+        serveStatus(() => {
+          failed += 1;
+          return new HttpResponse(null, { status: 500 });
+        });
+        return HttpResponse.json({
+          secret: 'AAAABBBBCCCCDDDD', // pragma: allowlist secret
+          otpauth_url: 'otpauth://totp/Concord:alice',
+          authenticator_name: 'Work app',
+        });
+      })
+    );
+    const user = userEvent.setup();
+    render(<SecuritySection />);
+    await user.click(await button('Reveal'));
+    await user.type(await screen.findByLabelText('Account password'), 'fixture-pw');
+    await user.click(screen.getByLabelText('Digit 1'));
+    await user.keyboard('123456');
+    await user.click(screen.getByRole('button', { name: 'Reveal Token' }));
+    expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    // Let the failed read reach the component before the check.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
+
+    // The access token is replaced every few minutes, and that reads again too.
+    failed = 0;
+    act(() => {
+      const { authGeneration, rotateAuthCredentials } = useAuthStore.getState();
+      rotateAuthCredentials(authGeneration, 'next-token', 'session-a');
+    });
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
   });
 });

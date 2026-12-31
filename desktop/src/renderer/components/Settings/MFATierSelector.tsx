@@ -5,6 +5,10 @@ import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import RecoveryApprovalModal from '../Auth/RecoveryApprovalModal';
 import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
+import TOTPCredentialRow, {
+  type RefreshMFAStatus,
+  type RenameTOTPHandler,
+} from './TOTPCredentialRow';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { usePasskeysSupported } from '../../stores/ui/clientConfigStore';
@@ -44,14 +48,19 @@ import {
 export interface WebAuthnCredential {
   id: string;
   credential_name: string;
-  credential_type: string; // 'hardware' | 'platform'
+  credential_type: string; // 'hardware' | 'platform' | 'passkey'
+  is_passkey?: boolean;
+  backup_eligible?: boolean;
+  backup_state?: boolean;
   created_at: string;
   last_used_at?: string | null;
 }
 
 interface MFATier {
-  level: string;
+  level: 'strong' | 'standard' | 'last-resort';
   name: string;
+  badgeLabel: string;
+  recommended?: boolean;
   methodKey?: string;
   methods: string[];
   description: string;
@@ -64,24 +73,28 @@ interface MFATier {
 
 const tiers: MFATier[] = [
   {
-    level: 'maximum',
-    name: 'Maximum — Hardware Keys',
-    methodKey: 'webauthn',
-    methods: ['YubiKey', 'Google Titan', 'SoloKeys', 'Nitrokey', 'Any FIDO2 security key'],
-    description:
-      'Fort Knox mode. A dedicated physical device you carry separately. Hackers need to literally steal it from you.',
-  },
-  {
     level: 'strong',
-    name: 'Strong — Platform Authenticator',
+    name: 'Passkeys & Security Keys',
+    badgeLabel: 'Strong · Recommended',
+    recommended: true,
     methodKey: 'webauthn',
-    methods: ['Windows Hello', 'Apple Touch ID / Face ID', 'Android biometrics', 'Chrome OS'],
+    methods: [
+      'YubiKey',
+      'Google Titan',
+      'SoloKeys',
+      'Nitrokey',
+      'Windows Hello',
+      'Touch ID / Face ID',
+      'Android biometrics',
+      'Password managers',
+    ],
     description:
-      'Your device IS the key. Built-in biometrics + secure hardware. Very solid, and nothing extra to carry.',
+      'Phishing-resistant FIDO2 protection on a hardware key, built-in biometric, or password manager. Passkeys identify your account and verify in one step; your account password still unlocks encrypted messages. Security keys act as a second-step check only.',
   },
   {
     level: 'standard',
-    name: 'Standard — Authenticator App',
+    name: 'Authenticator App',
+    badgeLabel: 'Standard',
     methodKey: 'totp',
     methods: [
       'Google Authenticator',
@@ -93,18 +106,19 @@ const tiers: MFATier[] = [
       'Any TOTP app',
     ],
     description:
-      'The classic. 6 digits, 30 seconds. Works with any app that supports TOTP. A tried-and-true workhorse.',
+      '6-digit codes every 30 seconds. Works with any app that supports TOTP, with optional backup codes for account recovery.',
   },
   {
     level: 'last-resort',
-    name: 'Last Resort — Email / SMS',
+    name: 'Email / Phone',
+    badgeLabel: 'Last Resort',
     methodKey: 'email',
     methods: ['Email code', 'SMS code'],
     // The server refuses SMS enrolment outside development and test until a
     // provider is integrated (mfa validateEmailSmsMethods).
     comingSoon: ['SMS code'],
     description:
-      'Use email or phone codes as additional sign-in options. Set up an authenticator app or security key first.',
+      'Use email or phone codes as additional sign-in or recovery options. Set up a passkey, security key, or authenticator app first.',
     locked: true,
     lockReason: 'Enable a Standard or higher MFA method first',
     recoveryOnlyEligible: true,
@@ -142,7 +156,7 @@ function getActionTitle(modal: ActionModalState | null): string {
   if (!modal) return '';
   switch (modal.type) {
     case 'reset-totp':
-      return 'Reset TOTP';
+      return 'Revoke Authenticator App';
     case 'revoke-webauthn':
       return `Revoke "${modal.credentialName || 'Key'}"`;
     case 'toggle-recovery-only':
@@ -172,11 +186,17 @@ function getActionTitle(modal: ActionModalState | null): string {
  * {@link renderActionBody} instead — this case exists only to keep the switch
  * exhaustive over `ActionType`.
  */
-function getActionDesc(modal: ActionModalState | null): string {
+function getActionDesc(modal: ActionModalState | null, backupCodesRemaining?: number): string {
   if (!modal) return '';
   switch (modal.type) {
-    case 'reset-totp':
-      return 'This will remove your authenticator app enrollment. You will need to set it up again.';
+    case 'reset-totp': {
+      const codeWord = backupCodesRemaining === 1 ? 'code' : 'codes';
+      const codesText =
+        backupCodesRemaining !== undefined
+          ? `all ${backupCodesRemaining} remaining backup ${codeWord}`
+          : 'all remaining backup codes';
+      return `This will permanently remove your authenticator app and delete ${codesText}. You will need to set up a new authenticator app to use TOTP or backup codes again.`;
+    }
     case 'revoke-webauthn':
       return 'This will permanently remove this security key. It will no longer work for authentication.';
     case 'toggle-recovery-only':
@@ -249,7 +269,8 @@ function getActionConfirmClass(modal: ActionModalState | null): string {
  */
 function renderActionBody(
   modal: ActionModalState | null,
-  backupEmail: string | undefined
+  backupEmail: string | undefined,
+  backupCodesRemaining?: number
 ): React.ReactNode {
   if (!modal) return null;
   if (modal.type === 'set-backup-email') {
@@ -267,7 +288,7 @@ function renderActionBody(
       </p>
     );
   }
-  return <p className="mfa-modal-desc">{getActionDesc(modal)}</p>;
+  return <p className="mfa-modal-desc">{getActionDesc(modal, backupCodesRemaining)}</p>;
 }
 
 /**
@@ -394,6 +415,7 @@ function primaryLabel(modal: ActionModalState, phase: StepUpPhase, busy: boolean
 interface ActionModalProps {
   modal: ActionModalState;
   backupEmail: string | undefined;
+  backupCodesRemaining?: number;
   handlers: ActionHandlers;
   onClose: () => void;
   /** The action was accepted; the host closes the modal. */
@@ -405,13 +427,12 @@ interface ActionModalProps {
  * action is open, so every open starts from a fresh password, factor and
  * result. The title is fixed at open and never mutated (WCAG 4.1.2 / 3.2.2).
  *
- * Five actions take the password and a code through `StepUpCredentials`.
- * Revoking a key takes the password alone, so its factor hook is disabled and
- * the password is collected and sent here (D10).
+ * Every action takes the password and a code through `StepUpCredentials`.
  */
 const ActionModal: React.FC<ActionModalProps> = ({
   modal,
   backupEmail,
+  backupCodesRemaining,
   handlers,
   onClose,
   onAccepted,
@@ -471,7 +492,7 @@ const ActionModal: React.FC<ActionModalProps> = ({
       initialFocusRef={passwordRef}
     >
       <div className="mfa-action-body">
-        {renderActionBody(modal, backupEmail)}
+        {renderActionBody(modal, backupEmail, backupCodesRemaining)}
 
         <StepUpCredentials
           factor={factor}
@@ -534,17 +555,13 @@ function isTierActive(
   tier: MFATier,
   hasTotp: boolean,
   hasWebauthn: boolean,
-  hasEmailOrSms: boolean,
-  hasHardwareKeys: boolean,
-  hasPlatformKeys: boolean
+  hasEmailOrSms: boolean
 ): boolean {
   switch (tier.level) {
     case 'standard':
       return hasTotp;
-    case 'maximum':
-      return hasWebauthn && hasHardwareKeys;
     case 'strong':
-      return hasWebauthn && hasPlatformKeys;
+      return hasWebauthn;
     case 'last-resort':
       return hasEmailOrSms;
     default:
@@ -559,11 +576,11 @@ function getTierCredentials(
   webauthnCredentials: WebAuthnCredential[]
 ): WebAuthnCredential[] {
   if (tier.methodKey !== 'webauthn' || !isActive) return [];
-  return webauthnCredentials.filter((c) =>
-    tier.level === 'maximum'
-      ? c.credential_type === 'hardware'
-      : c.credential_type === 'platform' || c.credential_type === 'passkey'
-  );
+  return webauthnCredentials;
+}
+
+function isPasskeyCredential(cred: WebAuthnCredential): boolean {
+  return cred.is_passkey ?? cred.credential_type === 'passkey';
 }
 
 function disableTargetFor(
@@ -601,9 +618,16 @@ interface MFATierSelectorProps extends ActionHandlers {
   backupCodesRemaining?: number;
   webauthnCredentials?: WebAuthnCredential[];
   backupEmail?: string;
+  /** `undefined` on a server without the authenticator rename, reveal and rotate routes. */
+  authenticatorName?: string;
+  totpCreatedAt?: string | null;
+  totpConfirmedAt?: string | null;
+  totpLastUsedAt?: string | null;
   onSetupTOTP: () => void;
-  onSetupWebAuthn: (credentialType: 'hardware' | 'platform' | 'passkey') => void;
+  onSetupWebAuthn: (credentialType: 'hardware' | 'passkey') => void;
   onSetupEmailSms?: () => void;
+  onRenameTOTP?: RenameTOTPHandler;
+  onRefreshMFAStatus?: RefreshMFAStatus;
   /** Capability-gated phone controls owned by SecuritySection. */
   phoneMfaSetup?: React.ReactNode;
   /** An SMS method can be a legacy marker even on a phone-capable server. */
@@ -615,12 +639,18 @@ interface MFATierSelectorProps extends ActionHandlers {
 const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   activeMethods,
   recoveryOnlyMethods = [],
-  backupCodesRemaining: _backupCodesRemaining,
+  backupCodesRemaining,
   webauthnCredentials = [],
   backupEmail,
+  authenticatorName,
+  totpCreatedAt,
+  totpConfirmedAt,
+  totpLastUsedAt,
   onSetupTOTP,
   onSetupWebAuthn,
   onSetupEmailSms,
+  onRenameTOTP,
+  onRefreshMFAStatus,
   phoneMfaSetup,
   phoneEnrolled,
   emailPhoneHardened,
@@ -634,11 +664,16 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 }) => {
   const passkeysSupported = usePasskeysSupported();
   const hasTotp = activeMethods.includes('totp');
-  const hasWebauthn = activeMethods.includes('webauthn');
+  const hasWebauthn = activeMethods.includes('webauthn') || webauthnCredentials.length > 0;
   const hasEmail = activeMethods.includes('email');
   const hasSms = activeMethods.includes('sms');
   const hasEmailOrSms = hasEmail || hasSms;
   const hasRealMFA = hasTotp || hasWebauthn;
+  // The server refuses to remove the last one; a listed method counts even
+  // when its credentials did not come back.
+  const realFactorCount =
+    (hasTotp ? 1 : 0) + (hasWebauthn ? Math.max(1, webauthnCredentials.length) : 0);
+  const isSoleRealFactor = realFactorCount === 1;
   const independent = emailPhoneHardened !== undefined;
   const pairReady =
     independent &&
@@ -660,26 +695,9 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     if (phoneEnrolled !== true) return 'Set up phone verification first.';
     return 'Turn off recovery only for email and phone to use them together at sign-in.';
   }
-  // Count distinct "real" MFA types (not email/sms)
-  const realMFATypeCount = (hasTotp ? 1 : 0) + (hasWebauthn ? 1 : 0);
-  // Sole-MFA protection: if only one real MFA type and Email/SMS is also on,
-  // disabling that sole MFA type would leave only Email/SMS (which isn't real MFA).
-  const soleRealMFAWithEmailSms = realMFATypeCount === 1 && hasEmailOrSms;
-
   function tierOptions(tier: MFATier) {
     const isLocked = tier.locked && !hasRealMFA;
-    const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
-    const hasPlatformKeys = webauthnCredentials.some(
-      (c) => c.credential_type === 'platform' || c.credential_type === 'passkey'
-    );
-    const isActive = isTierActive(
-      tier,
-      hasTotp,
-      hasWebauthn,
-      hasEmailOrSms,
-      hasHardwareKeys,
-      hasPlatformKeys
-    );
+    const isActive = isTierActive(tier, hasTotp, hasWebauthn, hasEmailOrSms);
     const cardClass = `mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`;
     // A phone alone can make the combined tier active. Email remains independently available.
     const isPhoneTier = tier.level === 'last-resort' && (independent || Boolean(phoneMfaSetup));
@@ -939,129 +957,118 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         return (
           <div key={tier.level} className={cardClass}>
             <div className="mfa-tier-header">
-              <h4 className="mfa-tier-name">
-                {isPhoneTier ? 'Last Resort — Email / Phone' : tier.name}
-              </h4>
+              <div className="mfa-tier-title-group">
+                <h4 className="mfa-tier-name">{isPhoneTier ? 'Email / Phone' : tier.name}</h4>
+                <span
+                  className={`mfa-tier-level-pill ${tier.recommended ? 'mfa-tier-level-recommended' : ''}`}
+                >
+                  {tier.badgeLabel}
+                </span>
+              </div>
               {isActive && !isRecoveryOnly && <span className="mfa-tier-badge">Configured</span>}
               {isActive && isRecoveryOnly && (
                 <span className="mfa-tier-badge mfa-tier-badge-recovery">Recovery Only</span>
               )}
             </div>
             <p className="mfa-tier-desc">{tier.description}</p>
-            <div className="mfa-tier-methods-row">
-              <div className="mfa-tier-methods">
-                {methods.map((m) => (
-                  <span key={m} className="mfa-tier-method">
-                    {m}
-                    {tier.comingSoon?.includes(m) && (
-                      <>
-                        {' '}
-                        <span className="mfa-coming-soon">Coming soon</span>
-                      </>
-                    )}
-                  </span>
-                ))}
-              </div>
-
-              {/* TOTP Reset button — inline with methods */}
-              {tier.level === 'standard' && isActive && onResetTOTP && (
-                <div className="mfa-tier-actions-inline">
-                  {soleRealMFAWithEmailSms && hasTotp && !hasWebauthn && (
-                    <span className="mfa-action-hint">
-                      Disable Email/SMS before resetting your only MFA method
+            {!(tier.methodKey === 'webauthn' && isActive) && (
+              <div className="mfa-tier-methods-row">
+                <div className="mfa-tier-methods">
+                  {methods.map((m) => (
+                    <span key={m} className="mfa-tier-method">
+                      {m}
+                      {tier.comingSoon?.includes(m) && (
+                        <>
+                          {' '}
+                          <span className="mfa-coming-soon">Coming soon</span>
+                        </>
+                      )}
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-uniform btn-danger"
-                    disabled={soleRealMFAWithEmailSms && hasTotp && !hasWebauthn}
-                    title={
-                      soleRealMFAWithEmailSms && hasTotp && !hasWebauthn
-                        ? 'Disable Email/SMS first — this is your only real MFA method'
-                        : 'Reset TOTP enrollment'
-                    }
-                    onClick={() => setActionModal({ type: 'reset-totp' })}
-                  >
-                    Reset
-                  </button>
+                  ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
-            {/* WebAuthn credential list with per-key Revoke + Add Key */}
+            {tier.level === 'standard' && isActive && (
+              <TOTPCredentialRow
+                authenticatorName={authenticatorName}
+                addedAt={totpConfirmedAt ?? totpCreatedAt}
+                lastUsedAt={totpLastUsedAt}
+                backupCodesRemaining={backupCodesRemaining}
+                isSoleFactor={isSoleRealFactor}
+                hasWebauthn={hasWebauthn}
+                emailEnabled={hasEmail}
+                phoneEnabled={phoneEnrolled === true}
+                emailPhoneHardened={emailPhoneHardened === true}
+                onRename={onRenameTOTP}
+                onRevoke={onResetTOTP && (() => setActionModal({ type: 'reset-totp' }))}
+                onRefreshMFAStatus={onRefreshMFAStatus}
+              />
+            )}
+
+            {/* WebAuthn credential list with server-authoritative kind badges */}
             {tier.methodKey === 'webauthn' && isActive && tierCredentials.length > 0 && (
               <div className="mfa-credential-list">
-                {tierCredentials.map((cred) => (
-                  <div key={cred.id} className="mfa-credential-row">
-                    <div className="mfa-credential-info">
-                      <span className="mfa-credential-name">{cred.credential_name}</span>
-                      <span className="mfa-credential-meta">
-                        Added {new Date(cred.created_at).toLocaleDateString()}
-                        {cred.last_used_at &&
-                          ` · Last used ${new Date(cred.last_used_at).toLocaleDateString()}`}
-                      </span>
+                {tierCredentials.map((cred) => {
+                  const isPasskey = isPasskeyCredential(cred);
+                  return (
+                    <div key={cred.id} className="mfa-credential-row">
+                      <div className="mfa-credential-info">
+                        <div className="mfa-credential-title-row">
+                          <span className="mfa-credential-name">{cred.credential_name}</span>
+                          <span
+                            className={`mfa-kind-badge ${isPasskey ? 'mfa-badge-passkey' : 'mfa-badge-security-key'}`}
+                          >
+                            {isPasskey ? 'Passkey' : 'Security Key'}
+                          </span>
+                          {cred.backup_eligible !== undefined && (
+                            <span className="mfa-kind-badge mfa-badge-sync">
+                              {cred.backup_state ? 'Synced' : 'Device-bound'}
+                            </span>
+                          )}
+                        </div>
+                        <span className="mfa-credential-meta">
+                          Added {new Date(cred.created_at).toLocaleDateString()}
+                          {cred.last_used_at &&
+                            ` · Last used ${new Date(cred.last_used_at).toLocaleDateString()}`}
+                        </span>
+                      </div>
+                      {onRevokeWebAuthnKey && (
+                        <button
+                          type="button"
+                          className="btn btn-uniform btn-danger-outline"
+                          aria-disabled={isSoleRealFactor ? 'true' : undefined}
+                          aria-describedby={isSoleRealFactor ? 'mfa-sole-factor-hint' : undefined}
+                          onClick={() => {
+                            if (isSoleRealFactor) return;
+                            setActionModal({
+                              type: 'revoke-webauthn',
+                              credentialId: cred.id,
+                              credentialName: cred.credential_name,
+                            });
+                          }}
+                        >
+                          Remove
+                        </button>
+                      )}
                     </div>
-                    {onRevokeWebAuthnKey && (
-                      <button
-                        type="button"
-                        className="btn btn-uniform btn-danger"
-                        disabled={
-                          soleRealMFAWithEmailSms &&
-                          hasWebauthn &&
-                          !hasTotp &&
-                          webauthnCredentials.length === 1
-                        }
-                        title={
-                          soleRealMFAWithEmailSms &&
-                          hasWebauthn &&
-                          !hasTotp &&
-                          webauthnCredentials.length === 1
-                            ? 'Disable Email/SMS first — this is your only real MFA method'
-                            : 'Revoke this key'
-                        }
-                        onClick={() =>
-                          setActionModal({
-                            type: 'revoke-webauthn',
-                            credentialId: cred.id,
-                            credentialName: cred.credential_name,
-                          })
-                        }
-                      >
-                        Revoke
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {soleRealMFAWithEmailSms &&
-                  hasWebauthn &&
-                  !hasTotp &&
-                  webauthnCredentials.length === 1 && (
-                    <span className="mfa-action-hint">
-                      Disable Email/SMS before revoking your only MFA method
-                    </span>
-                  )}
+                  );
+                })}
+                {isSoleRealFactor && (
+                  <p id="mfa-sole-factor-hint" className="mfa-action-hint">
+                    A minimum of one authenticator app, passkey, or security key is required on your
+                    account for security purposes. Add another method before removing this one.
+                  </p>
+                )}
                 {webauthnCredentials.length < 10 && (
                   <button
                     type="button"
                     className="btn btn-uniform btn-secondary mfa-add-key-btn"
-                    onClick={() =>
-                      onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
-                    }
+                    onClick={() => onSetupWebAuthn(passkeysSupported ? 'passkey' : 'hardware')}
                   >
-                    + Add Another Key
+                    + Add Passkey or Security Key
                   </button>
                 )}
-                {tier.level === 'strong' &&
-                  passkeysSupported &&
-                  webauthnCredentials.length < 10 && (
-                    <button
-                      type="button"
-                      className="btn btn-uniform btn-secondary mfa-add-key-btn"
-                      onClick={() => onSetupWebAuthn('passkey')}
-                    >
-                      + Add Passkey
-                    </button>
-                  )}
               </div>
             )}
 
@@ -1247,27 +1254,14 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     Set Up
                   </button>
                 )}
-                {(tier.level === 'maximum' || tier.level === 'strong') && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-uniform btn-primary"
-                      onClick={() =>
-                        onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
-                      }
-                    >
-                      Set Up
-                    </button>
-                    {tier.level === 'strong' && passkeysSupported && (
-                      <button
-                        type="button"
-                        className="btn btn-uniform btn-secondary"
-                        onClick={() => onSetupWebAuthn('passkey')}
-                      >
-                        Set Up Passkey
-                      </button>
-                    )}
-                  </>
+                {tier.level === 'strong' && (
+                  <button
+                    type="button"
+                    className="btn btn-uniform btn-primary"
+                    onClick={() => onSetupWebAuthn(passkeysSupported ? 'passkey' : 'hardware')}
+                  >
+                    Set Up Passkey or Security Key
+                  </button>
                 )}
                 {tier.level === 'last-resort' && !independent && onSetupEmailSms && (
                   <button
@@ -1462,6 +1456,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         <ActionModal
           modal={actionModal}
           backupEmail={backupEmail}
+          backupCodesRemaining={backupCodesRemaining}
           handlers={{
             onToggleRecoveryOnly,
             onToggleRecoveryHardened,

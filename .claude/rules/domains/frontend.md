@@ -671,6 +671,19 @@ An early peer `user-joined` can arrive before the authoritative `join-room` rost
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
 
+**Pausing a video producer must not disable its track or stop its RTP.** The local camera and
+screen tiles show the same `MediaStreamTrack` that is published. mediasoup-client disables that track
+on `pause()` by default, so solo mode turned both previews black when the other person left.
+`produceEncrypted` sets `disableTrackOnPause: false` for video, and `syncSentVideoTrack` sends a
+disabled copy of the track while the producer is paused: black frames for the server, a live local
+tile. The copy keeps the camera or the capture running until it is stopped, so the method stops it on
+resume and on close. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
+share: after such a gap the server did not forward the stream again to a viewer who was still
+connected. Call `syncSentVideoTrack` after `producer.replaceTrack`, and publish video only through
+`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`), so
+`establishMediaSession` checks solo mode again against the new roster before it publishes. Audio
+keeps the default, because a muted microphone must have a disabled track.
+
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
 consume, local transport consume, E2EE setup, and resume. After async boundaries, an invalidated
@@ -1249,8 +1262,8 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   and **unmuting while deafened also undeafens** (`undeafenForUnmute`), so the click and the UI
   agree; a server-deafened user's unmute is refused. A deafen pauses the mic through
   `enforceDeafenedMicOff` even when `toggleMute` could not act or failed, and a server-deafen
-  pauses it even without a server-mute. A client-paused producer sends silence (mediasoup-client
-  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. A mute pressed before
+  pauses it even without a server-mute. A client-paused mic sends silence (audio keeps mediasoup-client's
+  `disableTrackOnPause` default of true), so only a `resume()` leaks audio. A mute pressed before
   the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
   `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
   between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
@@ -1899,8 +1912,9 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. **A VP9 screen is always `L1T3` (temporal layers only), whatever the stored
-`scalabilityMode` says.** libvpx refuses a screen-content VP9 stream with more than one spatial layer
+unreachable. **With SVC on, a VP9 screen is always `L1T3` (temporal layers only), whatever the
+stored `scalabilityMode` says.** Keep this for the `motion` content type too: its encoder does start with
+several spatial layers, but a later change to screen content on the same producer stops it. libvpx refuses a screen-content VP9 stream with more than one spatial layer
 ("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
 no JavaScript error appears, and viewers get a black picture with working sound. Measured in
 Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
@@ -3071,6 +3085,9 @@ Do not add a separate parse: independent copies drift, and a fix to one (a new s
 leaves the others reading the old contract. It adds `unavailable` (503, the budget could not be
 evaluated) and `inlineFactorRequired` (409, D1) to the existing kinds, and carries the server's
 `message` on `failed` rather than discarding it.
+Exceptions: `TOTPRevealModal`, the authenticator rename, and `TOTPRotateModal`'s form for an account
+with no key go through `totpRequest` and show the server's `error` text. That form reads one flag:
+a 403 whose `methods` names `webauthn` means the account has a key, so the window changes form.
 
 Every Family-A surface collects its credentials through the shared `StepUpCredentials` stage
 (`components/Auth/StepUpCredentials.tsx`, state from `hooks/auth/useStepUpFactor.ts`), both
@@ -3079,6 +3096,12 @@ revocations (#7), backup-code regeneration (#8), the DM/group purge step-up (`Pu
 `dm.purge`), the purge-protection disable dialog (`PurgeFenceStepUpDialog`,
 `privacy.purge_fence_disable`), DM Clear (`DMThreadRemovalDialog`, `dm.clear`), the message-delete
 soft-lock (`DeleteRefusalModal`) and the channel/server purge soft-lock (`SoftLockStage`).
+Two authenticator-app windows differ. `TOTPRevealModal` has its own password and code fields, because
+its route takes only a code from that app. `TOTPRotateModal` uses the stage when the account has a
+passkey or security key (`mfa_settings.totp_rotate`, `allowedMethods: ['webauthn']`). When it has
+none, the window has its own method picker (app, email, phone, backup code).
+Both windows pass `TOTPInput` `readOnly` while a request runs, never `disabled`: a disabled field drops
+focus to the page, and a refused code remounts the digits with focus on the first one.
 The dangerous-action (D1) hosts and the MFA-enforcement toggle collect theirs through
 `DangerousActionStepUpDialog`, one wrapper over the same stage (see the "Dangerous-action"
 bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete server
@@ -3210,6 +3233,9 @@ are kept.") or put attribution first.
 - **`floorMethods`** are offered whatever the read or a refusal says, and `offered = floor ∪ read`
   (C4, C26). A failed read leaves the floor, and a re-read never removes a floor member, so a
   `ready` read with `methods: []` cannot empty #8. With `purpose: null` there is no read.
+- **`allowedMethods`** limits what a surface offers: `offered = (floor ∪ read) ∩ allowed`. Only
+  `TOTPRotateModal` passes it, as `['webauthn']`, because the server accepts nothing else there while
+  the account has a key. A `ready` status with no method means the key is gone.
 - **`seed` and G2.** A refusal-triggered surface (single revoke #7, the delete and purge
   soft-locks) passes the refusal that opened it as `seed`. The hook reads `seed` ONLY when an
   instance starts, so the seed must reach the hook in the same render that sets `enabled`: an
@@ -3562,7 +3588,8 @@ are kept.") or put attribution first.
 - **The code field renders only when the account holds an inline method**. The
   method comes from `GET /mfa/step-up` or an `mfa_required` refusal's `methods`, never from
   `/mfa/status` `methods` or any other `users.mfa_methods` list. It is never rendered
-  unconditionally. Email and SMS are never offered as step-up factors: every list is intersected
+  unconditionally. Email and SMS are never offered as step-up factors in this stage (`TOTPRotateModal`'s
+  own picker does offer them, to replace the account's only factor): every list is intersected
   with `{webauthn, totp}` (G1), and an empty intersection is the no-usable-method state ("Your
   account's verification method can't be used here. Add an authenticator app or security key in
   Settings.").

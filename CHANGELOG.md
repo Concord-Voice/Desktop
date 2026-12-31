@@ -40,11 +40,13 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Changed
 
+- **Security:** **Settings › Security › Multi-Factor Authentication** now shows three cards: **Passkeys & Security Keys**, **Authenticator App** and **Email / Phone**. You choose a passkey or a security key when you add one. You can reveal, rotate, rename or revoke your authenticator app, and if you have no passkey or security key, **Rotate** also accepts a backup code in place of a lost app. Once multi-factor authentication is on, you must keep at least one passkey, security key or authenticator app.
 - **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
 - **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
 - **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
 - **Voice:** Someone who drops out of a call now shows one disconnect icon, on their avatar, everywhere they are listed. The extra icons, dashed outlines, tile border and caption are gone.
 - **Dependencies:** Updated mediasoup-client to 3.29.0, lucide-react to 1.96.0, minisearch to 7.3.0 and zustand to 5.1.1.
+- **Legal:** The Privacy Policy, version 1.3 dated December 30, 2026, says that security alerts are kept for about 180 days instead of 30.
 
 ### Fixed
 
@@ -53,6 +55,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Servers:** A server icon no longer keeps its unread dot after you open the server and have read every channel, including channels you read on another device. A server whose only unread channels are muted no longer shows a dot. A voice channel you are not in now shows how many unread messages its text chat has ([#13](https://github.com/Concord-Voice/Desktop/issues/13)).
 - **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
 - **Voice:** A screen share sent as VP9 now shows its picture. Before, viewers heard its sound but saw a black screen.
+- **Voice:** Your own camera and screen share previews no longer go black when everyone else leaves the call. If you change the camera quality while you are alone, the next person to join now gets your video.
 - **Settings:** If your synced settings could not load after sign-in, changing a setting no longer replaces your account's server folders, layout and theme with the ones on that device. A folder you made there before your account's folders loaded is not kept.
 - **Account:** Confirming a new primary email keeps you signed in on servers that return new session tokens. On older servers, the app now goes to the sign-in screen and tells you that the email was changed.
 - **Layout:** A damaged server folder list, from another device or saved on this one, no longer stops the main view from loading. The app keeps the folders it can read.

@@ -11,7 +11,7 @@ import EmailSmsSetup from '../Settings/EmailSmsSetup';
 import BackupEmailsSection from '../Settings/BackupEmailsSection';
 import PhoneMfaSetup from '../Settings/PhoneMfaSetup';
 
-type ActiveWizard = 'none' | 'totp' | 'passkey' | 'hardware' | 'email' | 'phone';
+type ActiveWizard = 'none' | 'totp' | 'fido2' | 'email' | 'phone';
 
 interface SignupMFASetupProps {
   onComplete: () => void;
@@ -99,13 +99,13 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
     );
   }
 
-  if (wizard === 'passkey' || wizard === 'hardware') {
+  if (wizard === 'fido2') {
     return (
       <div className="auth-mfa-setup-pane">
         <div className="auth-mfa-setup-card">
           <MFASetup
             method="webauthn"
-            credentialType={wizard}
+            credentialType={passkeysSupported ? 'passkey' : 'hardware'}
             mfaActive={hasAnyFactor}
             onComplete={() => {
               setWizard('none');
@@ -172,20 +172,11 @@ export const SignupMFASetup: React.FC<SignupMFASetupProps> = ({ onComplete }) =>
         </div>
 
         <div className="mfa-setup-options">
+          <button type="button" className="btn btn-secondary" onClick={() => setWizard('fido2')}>
+            Passkey or Security Key
+          </button>
           <button type="button" className="btn btn-secondary" onClick={() => setWizard('totp')}>
             Authenticator App (TOTP)
-          </button>
-          {passkeysSupported && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setWizard('passkey')}
-            >
-              Passkey
-            </button>
-          )}
-          <button type="button" className="btn btn-secondary" onClick={() => setWizard('hardware')}>
-            Security Key
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => setWizard('email')}>
             Email &amp; Backup Emails (Optional)
