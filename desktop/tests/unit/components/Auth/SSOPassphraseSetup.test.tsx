@@ -730,6 +730,38 @@ describe('SSOPassphraseSetup', () => {
     expect(mockBegin).toHaveBeenCalledWith('google');
   });
 
+  it('keeps the service invite code when an expired sign-up restarts', async () => {
+    const { state } = useSSOStore.getState();
+    if (state.phase !== 'register_required') throw new Error('unexpected phase');
+    useSSOStore.getState().setState({ ...state, serviceInviteCode: 'cvsi1.code' });
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 401,
+      code: 'sso_token_invalid',
+      body: { error_code: 'sso_token_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    fireEvent.click(await screen.findByRole('button', { name: /sign in with google again/i }));
+    expect(mockBegin).toHaveBeenCalledWith('google', 'cvsi1.code');
+  });
+
+  it('explains a service invite that stopped being valid during sign-up', async () => {
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 403,
+      code: 'service_invite_invalid',
+      body: { error_code: 'service_invite_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    expect(await screen.findByText(/invite code is no longer valid/i)).toBeInTheDocument();
+  });
+
   it('names the correct provider (Apple) in the expiry recovery copy — not hardcoded Google (regression #2045)', async () => {
     // The same screen serves Apple SSO; the recovery copy, intro, and button must
     // say "Apple", and the re-initiate must restart the APPLE flow.

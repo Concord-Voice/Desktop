@@ -334,4 +334,28 @@ describe('Register self-hosted policies', () => {
     expect(await screen.findByText(/confirm your residency status/i)).toBeInTheDocument();
     expect(mockBegin).not.toHaveBeenCalled();
   });
+
+  it('sends the service invite code with Google sign-up, and asks for it when missing', async () => {
+    setSelfHostedDescriptor({
+      emailPolicy: 'required',
+      agePolicy: 'disabled',
+      serviceInviteRequired: true,
+    });
+    useClientConfigStore.setState({
+      serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+    });
+    render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
+    const user = userEvent.setup();
+    const google = screen.getByRole('button', { name: /google/i });
+
+    await user.click(google);
+    expect(await screen.findByText(/service invite code is required/i)).toBeInTheDocument();
+    const field = screen.getByLabelText(/service invite code/i);
+    expect(field).toHaveFocus();
+    expect(mockBegin).not.toHaveBeenCalled();
+
+    await user.type(field, '  cvsi1.code ');
+    await user.click(google);
+    expect(mockBegin).toHaveBeenCalledWith('google', 'cvsi1.code');
+  });
 });

@@ -412,6 +412,8 @@ describe('AuthFlow', () => {
     ['redis_unavailable', /service temporarily unavailable/i],
     ['oauth_cancelled', /sign-in cancelled/i],
     ['sso_mfa_failed', /verification failed/i],
+    ['service_invite_required', /invite code needed/i],
+    ['service_invite_invalid', /invite code not accepted/i],
   ] as const)('SSO error screen maps %s to expected title', (code, expectedTitle) => {
     useSSOStore.getState().setState({
       phase: 'error',
