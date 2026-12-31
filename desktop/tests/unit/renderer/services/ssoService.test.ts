@@ -108,7 +108,7 @@ describe('startSSOFlow', () => {
         credentialOwner: 42,
       });
       expect(electron.sso.googleSignIn).toHaveBeenCalledTimes(1);
-      expect(electron.sso.googleSignIn).toHaveBeenCalledWith(API_BASE);
+      expect(electron.sso.googleSignIn).toHaveBeenCalledWith(API_BASE, undefined);
       expect(electron.sso.startLoopback).not.toHaveBeenCalled();
       expect(electron.sso.awaitCallback).not.toHaveBeenCalled();
       expect(electron.openExternal).not.toHaveBeenCalled();
@@ -220,7 +220,7 @@ describe('startSSOFlow', () => {
         credentialOwner: 41,
       });
       expect(electron.sso.appleSignIn).toHaveBeenCalledTimes(1);
-      expect(electron.sso.appleSignIn).toHaveBeenCalledWith(API_BASE);
+      expect(electron.sso.appleSignIn).toHaveBeenCalledWith(API_BASE, undefined);
       expect(electron.sso.startLoopback).not.toHaveBeenCalled();
       expect(electron.sso.awaitCallback).not.toHaveBeenCalled();
       expect(electron.openExternal).not.toHaveBeenCalled();

@@ -46,6 +46,9 @@ import type { signClientSecret as signClientSecretFn } from './signClientSecret'
 import {
   constantTimeEquals,
   mapSessionResponse as mapSessionResponseShared,
+  refusalCode,
+  releaseInvite,
+  requestInitiate,
   toErrorCode as toErrorCodeShared,
   type MainSSOSignInResult,
 } from '../ssoFlowShared';
@@ -67,6 +70,8 @@ export interface AppleFlowDeps {
   /** fetch for Apple endpoints (cookie-less by design). */
   appleFetch: typeof fetch;
   openExternal: (url: string) => Promise<void>;
+  /** Admission code for a sign-up on an invite-only server. */
+  serviceInviteCode?: string;
   startLoopback: typeof startLoopbackFn;
   signClientSecret: typeof signClientSecretFn;
   appleTokenCall: typeof appleTokenCallFn;
@@ -118,16 +123,21 @@ async function initiate(
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
-    const qs = new URLSearchParams({ redirect_uri: redirectURI, code_challenge: codeChallenge });
-    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/apple?${qs.toString()}`, {
-      headers: { 'X-Concord-SSO-Client-Binding': binding },
-      signal: requestSignal,
-    });
+    res = await requestInitiate(
+      { fetchFn: deps.controlPlaneFetch, apiOrigin, provider: 'apple', binding },
+      { redirectURI, codeChallenge, serviceInviteCode: deps.serviceInviteCode },
+      requestSignal
+    );
   } catch {
     if (signal.aborted) throw new AppleFlowError('sso_cancelled', 'initiate');
     throw new AppleFlowError('sso_initiate_failed', 'initiate');
   }
-  if (!res.ok) throw new AppleFlowError('sso_initiate_failed', 'initiate');
+  if (!res.ok) {
+    throw new AppleFlowError(
+      await refusalCode(res, requestSignal, 'sso_initiate_failed'),
+      'initiate'
+    );
+  }
   const body = (await readAuthJson(res, requestSignal).catch(() => {
     if (signal.aborted) throw new AppleFlowError('sso_cancelled', 'initiate');
     return null;
@@ -179,7 +189,12 @@ async function postSession(
     if (signal.aborted) throw new AppleFlowError('sso_cancelled', 'session');
     throw new AppleFlowError('sso_session_rejected', 'session');
   }
-  if (!res.ok) throw new AppleFlowError('sso_session_rejected', 'session');
+  if (!res.ok) {
+    throw new AppleFlowError(
+      await refusalCode(res, requestSignal, 'sso_session_rejected'),
+      'session'
+    );
+  }
   const body = (await readAuthJson(res, requestSignal).catch(() => {
     if (signal.aborted) throw new AppleFlowError('sso_cancelled', 'session');
     return null;
@@ -230,6 +245,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     if (activeFlow === flow) cancelActiveAppleFlow();
   }, timeoutMs);
 
+  let giveInviteBack: (() => Promise<void>) | undefined;
   try {
     const policy = resolveAppleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
     if (!policy) throw new AppleFlowError('sso_initiate_failed', 'policy');
@@ -264,6 +280,19 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     );
     if (!init.state) throw new AppleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
+    if (deps.serviceInviteCode !== undefined) {
+      const { binding } = flow;
+      giveInviteBack = () =>
+        releaseInvite(
+          {
+            fetchFn: deps.controlPlaneFetch,
+            apiOrigin: policy.apiOrigin,
+            provider: 'apple',
+            binding,
+          },
+          init.state
+        );
+    }
     const { clientId, redirectUri, url } = parseAuthUrl(init.auth_url, policy);
 
     await deps.openExternal(url);
@@ -336,6 +365,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     if (abort.signal.aborted) throw new AppleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
+    await giveInviteBack?.();
     return { kind: 'error', code: toErrorCode(err) };
   } finally {
     clearTimeout(deadline);

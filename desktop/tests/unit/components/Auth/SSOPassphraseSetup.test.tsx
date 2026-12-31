@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, fireEvent, waitFor } from '../../../test-utils';
 import { VersionCheckError } from '@/renderer/utils/runtime/clientVersion';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import SSOPassphraseSetup from '@/renderer/components/Auth/SSOPassphraseSetup';
@@ -11,20 +11,24 @@ import {
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+import { useJurisdictionGateStore } from '@/renderer/stores/auth/jurisdictionGateStore';
+import { ensureAgeJurisdictionPolicyLoaded } from '@/renderer/services/system/ageClaim/jurisdictionPolicyService';
+import type { ServiceDescriptorSnapshot } from '@/shared/serviceDescriptor';
 import type * as SharedAgeModule from '@/shared/age';
 
 const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 const mockEstimateJurisdiction = vi.hoisted(() =>
-  vi.fn(() => ({
-    obligationLevel: 0 as const,
-    confidence: 'high' as const,
-    obligationSources: ['client' as const],
+  vi.fn((): SharedAgeModule.ResolvedJurisdictionObligation => ({
+    obligationLevel: 0,
+    confidence: 'high',
+    obligationSources: ['client'],
     conflictFlag: false,
     vpnFlagged: false,
     requiresNegativeCertification: false,
-    gateAction: 'checkbox' as const,
+    gateAction: 'checkbox',
     policyVersion: '2026-12-28.1',
   }))
 );
@@ -277,6 +281,76 @@ describe('SSOPassphraseSetup', () => {
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(useSSOStore.getState().state.phase).toBe('idle');
     expect(useAuthStore.getState().communityEntryPending).toBe(true); // Desktop#61
+  });
+
+  function setSelfHostedAgePolicy(agePolicy: 'enabled' | 'disabled') {
+    useClientConfigStore.setState({
+      serviceDescriptor: {
+        service: { instanceType: 'self-hosted' },
+        registration: { agePolicy },
+        capabilities: {},
+      } as unknown as ServiceDescriptorSnapshot,
+    });
+  }
+
+  it('brings the age checks back when the server turns its age policy on mid-form', () => {
+    setSelfHostedAgePolicy('disabled');
+    render(<SSOPassphraseSetup />);
+    expect(ensureAgeJurisdictionPolicyLoaded).not.toHaveBeenCalled();
+
+    act(() => setSelfHostedAgePolicy('enabled'));
+
+    expect(ensureAgeJurisdictionPolicyLoaded).toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: /16 years old/i })).toBeInTheDocument();
+  });
+
+  describe('in a region with a sign-up block and an open residency question', () => {
+    const unblocked = mockEstimateJurisdiction.getMockImplementation()!;
+
+    beforeEach(() => {
+      mockEstimateJurisdiction.mockImplementation(() => ({
+        ...unblocked(),
+        obligationLevel: 2,
+        requiresNegativeCertification: true,
+        gateAction: 'level_2_block',
+      }));
+    });
+    afterEach(() => {
+      mockEstimateJurisdiction.mockImplementation(unblocked);
+    });
+
+    it('completes sign-up with no age step when the server age policy is disabled', async () => {
+      setSelfHostedAgePolicy('disabled');
+      // A gate left by an abandoned attempt, which this sign-up must clear.
+      useJurisdictionGateStore.getState().recordSignupObligation(1, true);
+      render(<SSOPassphraseSetup />);
+
+      expect(screen.queryByRole('checkbox', { name: /16 years old/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/residency confirmation/i)).not.toBeInTheDocument();
+      expect(ensureAgeJurisdictionPolicyLoaded).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'newcomer' } });
+      for (const label of [/^passphrase$/i, /confirm passphrase/i]) {
+        fireEvent.change(screen.getByLabelText(label), {
+          target: { value: 'StrongPassphrase!12345' },
+        });
+      }
+      fireEvent.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+      fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+
+      await waitFor(() => expect(completeRegistration).toHaveBeenCalled());
+      const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
+      expect({ pendingLevel1Gate, obligationLevel }).toEqual({
+        pendingLevel1Gate: false,
+        obligationLevel: 0,
+      });
+    });
+
+    it('still blocks sign-up when the server age policy is enabled', () => {
+      render(<SSOPassphraseSetup />);
+      expect(screen.queryByLabelText(/^passphrase$/i)).not.toBeInTheDocument();
+      expect(ensureAgeJurisdictionPolicyLoaded).toHaveBeenCalled();
+    });
   });
 
   it('renders nothing when phase is not register_required (defensive)', () => {
@@ -653,7 +727,39 @@ describe('SSOPassphraseSetup', () => {
     // not collide with the same phrase inside the alert message.
     const restart = screen.getByRole('button', { name: /sign in with google again/i });
     fireEvent.click(restart);
-    expect(mockBegin).toHaveBeenCalledWith('google');
+    expect(mockBegin).toHaveBeenCalledWith('google', undefined);
+  });
+
+  it('keeps the service invite code when an expired sign-up restarts', async () => {
+    const { state } = useSSOStore.getState();
+    if (state.phase !== 'register_required') throw new Error('unexpected phase');
+    useSSOStore.getState().setState({ ...state, serviceInviteCode: 'cvsi1.code' });
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 401,
+      code: 'sso_token_invalid',
+      body: { error_code: 'sso_token_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    fireEvent.click(await screen.findByRole('button', { name: /sign in with google again/i }));
+    expect(mockBegin).toHaveBeenCalledWith('google', 'cvsi1.code');
+  });
+
+  it('explains a service invite that stopped being valid during sign-up', async () => {
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 403,
+      code: 'service_invite_invalid',
+      body: { error_code: 'service_invite_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    expect(await screen.findByText(/invite code is no longer valid/i)).toBeInTheDocument();
   });
 
   it('names the correct provider (Apple) in the expiry recovery copy — not hardcoded Google (regression #2045)', async () => {
@@ -684,6 +790,6 @@ describe('SSOPassphraseSetup', () => {
     const restart = screen.getByRole('button', { name: /sign in with apple again/i });
     expect(screen.queryByText(/google/i)).toBeNull();
     fireEvent.click(restart);
-    expect(mockBegin).toHaveBeenCalledWith('apple');
+    expect(mockBegin).toHaveBeenCalledWith('apple', undefined);
   });
 });

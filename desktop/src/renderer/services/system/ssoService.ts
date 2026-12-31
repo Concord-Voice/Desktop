@@ -173,12 +173,22 @@ function mapSSOResult(result: SSOSignInResult): SSOResult {
  * verification, and the /session POST in the main process; the renderer
  * receives only the final discriminated result mapped onto SSOResult.
  */
-export async function startSSOFlow(provider: SSOProvider, apiBase: string): Promise<SSOResult> {
+export async function startSSOFlow(
+  provider: SSOProvider,
+  apiBase: string,
+  serviceInviteCode?: string
+): Promise<SSOResult> {
   if (provider === 'apple') {
-    const result: AppleSignInResult = await globalThis.electron.sso.appleSignIn(apiBase);
+    const result: AppleSignInResult = await globalThis.electron.sso.appleSignIn(
+      apiBase,
+      serviceInviteCode
+    );
     return mapSSOResult(result);
   }
-  const result: SSOSignInResult = await globalThis.electron.sso.googleSignIn(apiBase);
+  const result: SSOSignInResult = await globalThis.electron.sso.googleSignIn(
+    apiBase,
+    serviceInviteCode
+  );
   return mapSSOResult(result);
 }
 

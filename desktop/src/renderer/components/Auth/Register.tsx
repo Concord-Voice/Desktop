@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import PasswordStrength from './PasswordStrength';
 import InfoTooltip from './InfoTooltip';
@@ -239,6 +239,7 @@ const Register: React.FC<RegisterProps> = ({
   const vis = getRegistrationFieldVisibility(registrationPolicy);
   const agePolicyEnabled = registrationPolicy.agePolicy === 'enabled';
   const { begin: beginSSO } = useSSOFlow();
+  const serviceInviteRef = useRef<HTMLInputElement>(null);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
@@ -257,6 +258,8 @@ const Register: React.FC<RegisterProps> = ({
     () => estimateJurisdictionObligation({ policy, negativeCertification }),
     [policy, negativeCertification]
   );
+  // A server with the age policy off refuses every age claim, so never gate on one.
+  const obligationLevel = agePolicyEnabled ? jurisdiction.obligationLevel : 0;
   const isLevel2Blocked =
     agePolicyEnabled &&
     (jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect');
@@ -429,7 +432,7 @@ const Register: React.FC<RegisterProps> = ({
 
       useJurisdictionGateStore
         .getState()
-        .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+        .recordSignupObligation(obligationLevel, obligationLevel >= 1);
       usePendingRegistrationStore.getState().setPending(data, {
         apiBase: requestSelection.apiBase,
         registrationNonce,
@@ -473,17 +476,23 @@ const Register: React.FC<RegisterProps> = ({
 
   const handleStartSSO = (provider: 'google' | 'apple') => {
     if (isLevel2Blocked) return;
-    if (jurisdiction.requiresNegativeCertification) {
+    if (agePolicyEnabled && jurisdiction.requiresNegativeCertification) {
       setErrors((prev) => ({
         ...prev,
         negativeCertification: 'Please confirm your residency status to continue',
       }));
       return;
     }
+    const serviceInviteCode = vis.showServiceInvite ? formData.serviceInviteCode.trim() : undefined;
+    if (serviceInviteCode === '') {
+      setErrors((prev) => ({ ...prev, serviceInviteCode: 'Service invite code is required' }));
+      serviceInviteRef.current?.focus();
+      return;
+    }
     useJurisdictionGateStore
       .getState()
-      .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
-    void beginSSO(provider);
+      .recordSignupObligation(obligationLevel, obligationLevel >= 1);
+    void beginSSO(provider, serviceInviteCode);
   };
 
   if (isLevel2Blocked) {
@@ -552,6 +561,7 @@ const Register: React.FC<RegisterProps> = ({
               </label>
               <input
                 id="register-service-invite"
+                ref={serviceInviteRef}
                 type="text"
                 autoComplete="off"
                 className={`form-input ${errors.serviceInviteCode ? 'error' : ''}`}

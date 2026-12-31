@@ -265,16 +265,23 @@ forms without weakening CVNet (SaaS) defaults:
 - **Age policy (`AGE_POLICY`):**
   - `enabled` (mandatory on CVNet/SaaS): Registration enforces the 16+ checkbox
     and regional jurisdiction checks; Settings offers DOB verification.
-  - `disabled` (self-hosted default): Registration omits the 16+ checkbox,
-    residency certification, and age-policy fetch; **Settings › Account** displays
-    an informational notice instead of DOB inputs. Servers return
+  - `disabled` (self-hosted default): Registration, including first-time
+    Google or Apple signup, omits the 16+ checkbox, residency certification,
+    age-policy fetch, regional sign-up block, and the age-verification step after
+    signup. **Settings › Account** displays an informational notice instead of
+    DOB inputs. Servers return
     `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
 - **Service invite code (`serviceInviteRequired`):** When advertised by a
   self-hosted server, registration displays a required **Service Invite Code**
-  field and transmits `service_invite_code`.
+  field and transmits `service_invite_code`. The Google and Apple buttons there
+  need the code too, and send it in the body of
+  `POST /api/v1/auth/sso/{provider}/initiate`. If that sign-up fails or is
+  cancelled, the app asks the server to release the invite. The sign-in screen
+  sends no code, so a new person who starts there is told to create an account.
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
-  the corresponding URL. CVNet always displays and requires both.
+  the corresponding URL. CVNet always displays and requires both. First-time
+  Google or Apple signup always displays and requires both too.
 - **Operator local recovery tokens (`localRecoveryModes`):** When `admin_token`
   is advertised in `localRecoveryModes` (on self-hosted servers with `disabled`
   or `optional` email), **Account Recovery** supports redeeming a single-use,

@@ -2148,6 +2148,27 @@ describe('sso IPC handlers', () => {
       expect(typeof deps.controlPlaneFetch).toBe('function');
     });
 
+    it.each(['google', 'apple'] as const)(
+      'passes a %s service invite code on',
+      async (provider) => {
+        const [handler, run] =
+          provider === 'google'
+            ? [googleSignInHandler, googleMocks.runGoogleSignIn]
+            : [appleSignInHandler, appleMocks.runAppleSignIn];
+        await handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, '  cvsi1.code  ');
+        expect(run).toHaveBeenLastCalledWith(
+          expect.objectContaining({ serviceInviteCode: 'cvsi1.code' })
+        );
+        run.mockClear();
+        for (const bad of [42, null, {}, '', '   ', 'x'.repeat(257)]) {
+          await expect(
+            (async () => handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, bad))()
+          ).rejects.toThrow(/invalid service invite code/i);
+        }
+        expect(run).not.toHaveBeenCalled();
+      }
+    );
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';
@@ -2207,7 +2228,7 @@ describe('sso IPC handlers', () => {
       expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
         expect.objectContaining({
           apiBase: SAAS_API_BASE,
-          clientSecret: 'test-google-client-secret',
+          clientSecret: 'test-google-client-secret', // pragma: allowlist secret
         })
       );
 
@@ -2233,7 +2254,7 @@ describe('sso IPC handlers', () => {
       process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
       process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
         'https://dev.concordvoice.chat/auth/sso/apple/callback';
-      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret'; // pragma: allowlist secret
       try {
         mocked.app.isPackaged = true;
         await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
@@ -2305,7 +2326,7 @@ describe('sso IPC handlers', () => {
           expect.objectContaining({
             apiBase: DEV_API_BASE,
             oauthPolicy: expectedPolicy,
-            clientSecret: 'dev-only-secret',
+            clientSecret: 'dev-only-secret', // pragma: allowlist secret
           })
         );
         expect(loadGoogleClientSecret).not.toHaveBeenCalled();
@@ -3534,7 +3555,7 @@ describe('sso:googleSignIn cold-cache secret loading', () => {
     expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
       expect.objectContaining({
         apiBase: SAAS_API_BASE,
-        clientSecret: 'test-google-client-secret',
+        clientSecret: 'test-google-client-secret', // pragma: allowlist secret
       })
     );
   });
