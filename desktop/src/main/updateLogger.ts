@@ -4,7 +4,9 @@ import { app } from 'electron';
 
 // Retention: keep the 10 most recent daily log files, and none past 45 days.
 const MAX_LOG_FILES = 10;
-const MAX_LOG_AGE_MS = 45 * 24 * 60 * 60 * 1000;
+const MAX_LOG_AGE_DAYS = 45;
+/** The name of a daily log. Pruning touches no other file in the directory. */
+export const UPDATE_LOG_FILENAME_RE = /^update-\d{4}-\d{2}-\d{2}\.log$/;
 const LOG_FILE_PREFIX = 'update-';
 const LOG_FILE_EXT = '.log';
 export const MAX_LOG_LINE_BYTES = 4096;
@@ -89,17 +91,21 @@ function logFilename(day: Date = new Date()): string {
   return `${LOG_FILE_PREFIX}${yyyy}-${mm}-${dd}${LOG_FILE_EXT}`;
 }
 
-/** Prune log files past MAX_LOG_AGE_MS and all but the most recent MAX_LOG_FILES. */
+/** Prune log files at MAX_LOG_AGE_DAYS and all but today's and the most recent others. */
 function pruneOldLogs(logDir: string): void {
   try {
+    // Today's file may not exist yet, so its place is always kept free.
+    const today = logFilename();
     const entries = fs
       .readdirSync(logDir)
-      .filter((f) => f.startsWith(LOG_FILE_PREFIX) && f.endsWith(LOG_FILE_EXT))
+      .filter((f) => UPDATE_LOG_FILENAME_RE.test(f) && f !== today)
       .sort(); // Lexicographic sort on YYYY-MM-DD = chronological order
 
-    const oldest = logFilename(new Date(Date.now() - MAX_LOG_AGE_MS));
+    const limit = new Date();
+    limit.setDate(limit.getDate() - MAX_LOG_AGE_DAYS);
+    const oldest = logFilename(limit);
     const toDelete = entries.filter(
-      (file, i) => file <= oldest || i < entries.length - MAX_LOG_FILES
+      (file, i) => file <= oldest || i < entries.length - (MAX_LOG_FILES - 1)
     );
     for (const file of toDelete) {
       try {

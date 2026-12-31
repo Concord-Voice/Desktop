@@ -79,7 +79,7 @@ Halt the rollout immediately if **any** of the following is observed:
 
 ### Step 2: Local Protection for Already-Updated Clients
 - Clients that already installed `vX.Y.Z` and crash twice within the 60-second startup stability window are automatically protected by `updateSafety.ts`:
-  - The Linux AppImage `.backup` and forensic update logs are preserved. The app deletes a log after 45 days.
+  - The Linux AppImage `.backup` and forensic update logs are preserved. The app keeps the 10 newest daily logs and deletes each one after 45 days, so collect them promptly.
   - `vX.Y.Z` is added to the local `blockedVersions` list in `update-stability.json`.
   - The client notifies the user via `update:rollback` and waits for a newer fixed release.
 
