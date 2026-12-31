@@ -32,11 +32,13 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Google and Apple signup now works on self-hosted servers that need an invite code. Replacing an authenticator app with an emailed or phoned code, and switching from a passkey to a security key during setup, now work with the stricter checks of the next server release.
+## [1.0.0] - 2027-01-01
+
+Concord Voice 1.0 is here: private text, voice, video and screen sharing for Windows, macOS and Linux, on our service or on a server you run yourself. Messages, files and calls are end-to-end encrypted, and your password stays on your device when you sign in. Update every device, because versions before 0.7.0 cannot sign in to an account that has moved to the new sign-in.
 
 ### Changed
 
-- **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what the next server release needs, and still work with older servers.
+- **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what Self-Hosted 1.0.0 needs, and still work with older servers.
 
 ### Fixed
 
