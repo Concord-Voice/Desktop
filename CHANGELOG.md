@@ -46,6 +46,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 - **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
 - **Voice:** Someone who drops out of a call now shows one disconnect icon, on their avatar, everywhere they are listed. The extra icons, dashed outlines, tile border and caption are gone.
 - **Dependencies:** Updated mediasoup-client to 3.29.0, lucide-react to 1.96.0, minisearch to 7.3.0 and zustand to 5.1.1.
+- **Legal:** The Privacy Policy, version 1.3 dated December 30, 2026, says that security alerts are kept for about 180 days instead of 30.
 
 ### Fixed
 
