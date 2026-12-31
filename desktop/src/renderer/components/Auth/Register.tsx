@@ -291,6 +291,8 @@ const Register: React.FC<RegisterProps> = ({
     () => estimateJurisdictionObligation({ policy, negativeCertification }),
     [policy, negativeCertification]
   );
+  // A server with the age policy off refuses every age claim, so never gate on one.
+  const obligationLevel = agePolicyEnabled ? jurisdiction.obligationLevel : 0;
   const isLevel2Blocked =
     agePolicyEnabled &&
     (jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect');
@@ -479,7 +481,7 @@ const Register: React.FC<RegisterProps> = ({
 
       useJurisdictionGateStore
         .getState()
-        .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+        .recordSignupObligation(obligationLevel, obligationLevel >= 1);
       usePendingRegistrationStore.getState().setPending(data, {
         apiBase: requestSelection.apiBase,
         registrationNonce,
@@ -523,7 +525,7 @@ const Register: React.FC<RegisterProps> = ({
 
   const handleStartSSO = (provider: 'google' | 'apple') => {
     if (isLevel2Blocked) return;
-    if (jurisdiction.requiresNegativeCertification) {
+    if (agePolicyEnabled && jurisdiction.requiresNegativeCertification) {
       setErrors((prev) => ({
         ...prev,
         negativeCertification: 'Please confirm your residency status to continue',
@@ -532,7 +534,7 @@ const Register: React.FC<RegisterProps> = ({
     }
     useJurisdictionGateStore
       .getState()
-      .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+      .recordSignupObligation(obligationLevel, obligationLevel >= 1);
     void beginSSO(provider);
   };
 
