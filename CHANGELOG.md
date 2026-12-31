@@ -32,6 +32,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Google and Apple signup now works on self-hosted servers that need an invite code.
+
+### Fixed
+
+- **Self-hosting:** Signing up with Google or Apple now works on servers that need an invite code. The app sends the code you enter, and tells you when it is missing, wrong or already used.
+
 ### Security
 
 - **Build tools:** Updated the file-matching library used to build Desktop to address four new vulnerabilities in glob. The app itself does not contain it.
