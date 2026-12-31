@@ -1392,6 +1392,10 @@ export function registerSSOIPC(): void {
     async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
       const serviceInviteCode = parseServiceInviteCode(requestedInvite);
       return signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+        // An abandoned Google sign-up still holds the invite that this one needs.
+        if (serviceInviteCode !== undefined && flowOwner.google === sender.ref.connectionId) {
+          cancelActiveGoogleFlow();
+        }
         const oauthPolicy = resolveMainOAuthPolicy();
         return runAppleSignIn({
           apiBase,
@@ -1443,6 +1447,10 @@ export function registerSSOIPC(): void {
     async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
       const serviceInviteCode = parseServiceInviteCode(requestedInvite);
       return signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+        // An abandoned Apple sign-up still holds the invite that this one needs.
+        if (serviceInviteCode !== undefined && flowOwner.apple === sender.ref.connectionId) {
+          cancelActiveAppleFlow();
+        }
         const oauthPolicy = resolveMainOAuthPolicy();
         const googlePolicy = resolveGoogleOAuthPolicy(apiBase, oauthPolicy);
         let clientSecret: string | undefined;

@@ -1,7 +1,7 @@
 /**
  * SSOPassphraseSetup — post-OAuth wizard for first-time SSO users (#270, Task 17).
  *
- * Reached when the SSO callback returns `sso_registration_required`. This
+ * Reached when the SSO sign-in returns `register_required`. This
  * component collects the user's chosen username + passphrase, generates an
  * RSA-4096 keypair, derives an Argon2id wrap-key from the passphrase, wraps
  * the private key with AES-256-GCM, and submits the wrapped key material to
@@ -93,9 +93,6 @@ function mapServerErrorToMessage(
     // so an Apple registrant is not told to "sign in with Google."
     return `Your sign-in session expired. Please sign in with ${providerName} again.`;
   }
-  if (status === 403 && body.error_code === 'service_invite_invalid') {
-    return 'Your invite code is no longer valid. Ask the server operator for a new one.';
-  }
   return body.error ?? body.detail ?? 'Registration failed. Please try again.';
 }
 
@@ -115,6 +112,11 @@ function applySSORegistrationError(
 ): void {
   if (err instanceof SSOServiceError) {
     const body = (err.body ?? {}) as CompleteRegistrationErrorBody;
+    if (err.status === 403 && body.error_code === 'service_invite_invalid') {
+      // The sign-up cannot continue without another code, and this form has no field for it.
+      useSSOStore.getState().setState({ phase: 'error', message: 'service_invite_invalid' });
+      return;
+    }
     setError(mapServerErrorToMessage(err.status, body, providerName));
     if (err.status === 401 && body.error_code === 'sso_token_invalid') {
       setTokenExpired(true);
@@ -288,6 +290,8 @@ const SSOPassphraseSetup: React.FC = () => {
         setError('Your session ended during setup. Please sign in again to continue.');
         setTokenExpired(true);
         setSubmitting(false);
+        // The account exists now and its invite is used, so the next start is a sign-in.
+        setSSOState({ ...state, serviceInviteCode: undefined });
       }
     };
     // Init E2EE, persist keys, and admit the session — the tail of the happy

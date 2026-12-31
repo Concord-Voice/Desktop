@@ -1,11 +1,13 @@
 /**
  * Google sign-in orchestrator (#975) — spec flow steps 2–7, main-process only.
  *
- *   pkce → loopback (flow-deadline timeout) → GET /initiate (challenge + nonce
+ *   pkce → loopback (flow-deadline timeout) → initiate request
+ *   (GET, or POST with an invite code; challenge + nonce
  *   out, {auth_url, state, nonce} back) → system browser → loopback callback →
  *   constant-time state check → POST Google /token (client-driven PKCE, embedded
  *   non-confidential client_secret) → local jose verification (nonce binding) →
- *   POST /session → main-only discriminated sign-in result.
+ *   POST /session → main-only discriminated sign-in result. A failed sign-up with an
+ *   invite code also POSTs /cancel, which gives the invite back.
  *
  * Google is simpler than Apple: RFC 8252 loopback (no Worker bridge), plain-string
  * client_secret (no broker), no appleUserData, dual-issuer verification.
@@ -43,9 +45,10 @@ import {
   constantTimeEquals,
   mapSessionResponse as mapSessionResponseShared,
   refusalCode,
-  releaseInvite,
   requestInitiate,
   toErrorCode as toErrorCodeShared,
+  trackInvite,
+  type Ceremony,
   type MainSSOSignInResult,
 } from '../ssoFlowShared';
 
@@ -114,17 +117,16 @@ interface InitiateResponse {
 
 async function initiate(
   deps: GoogleFlowDeps,
-  apiOrigin: string,
+  ceremony: Ceremony,
   redirectURI: string,
   codeChallenge: string,
-  binding: string,
   signal: AbortSignal
 ): Promise<InitiateResponse> {
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
     res = await requestInitiate(
-      { fetchFn: deps.controlPlaneFetch, apiOrigin, provider: 'google', binding },
+      ceremony,
       { redirectURI, codeChallenge, serviceInviteCode: deps.serviceInviteCode },
       requestSignal
     );
@@ -238,7 +240,7 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     if (activeFlow === flow) cancelActiveGoogleFlow();
   }, timeoutMs);
 
-  let giveInviteBack: (() => Promise<void>) | undefined;
+  const invite = deps.serviceInviteCode === undefined ? undefined : trackInvite(abort.signal);
   try {
     const policy = resolveGoogleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
     if (!policy) throw new GoogleFlowError('sso_initiate_failed', 'policy');
@@ -253,34 +255,29 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
       expectedState: () => expectedState.value,
     });
     flow.loopback = loopback;
+    await invite?.earlierSignUps;
     if (abort.signal.aborted) {
       loopback.close();
       throw new GoogleFlowError('sso_cancelled', 'loopback');
     }
 
+    const ceremony: Ceremony = {
+      fetchFn: deps.controlPlaneFetch,
+      apiOrigin: policy.apiOrigin,
+      provider: 'google',
+      binding: flow.binding,
+    };
     const init = await initiate(
       deps,
-      policy.apiOrigin,
+      ceremony,
       loopback.redirectURI,
       challenge,
-      flow.binding,
-      abort.signal
+      invite?.initiateSignal ?? abort.signal
     );
     if (!init.state) throw new GoogleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
-    if (deps.serviceInviteCode !== undefined) {
-      const { binding } = flow;
-      giveInviteBack = () =>
-        releaseInvite(
-          {
-            fetchFn: deps.controlPlaneFetch,
-            apiOrigin: policy.apiOrigin,
-            provider: 'google',
-            binding,
-          },
-          init.state
-        );
-    }
+    invite?.reserved(ceremony, init.state);
+    if (abort.signal.aborted) throw new GoogleFlowError('sso_cancelled', 'initiate');
     const { clientId, url } = parseGoogleAuthUrl(init.auth_url, loopback.redirectURI, policy);
 
     await deps.openExternal(url);
@@ -338,9 +335,10 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     if (abort.signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
-    await giveInviteBack?.();
+    await invite?.release();
     return { kind: 'error', code: toErrorCode(err) };
   } finally {
+    invite?.settle();
     clearTimeout(deadline);
     flow.binding = '';
     flow.abort.abort();

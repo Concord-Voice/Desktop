@@ -13,7 +13,7 @@ const LOOPBACK_URI = 'http://127.0.0.1:5123/oauth/callback';
 const INVITE = 'cvsi1.example-invite';
 const BINDING_HEADER = 'X-Concord-SSO-Client-Binding';
 
-type Reply = { status: number; body?: unknown };
+type Reply = { status: number; body?: unknown; after?: Promise<void> };
 
 function authUrl(provider: 'google' | 'apple'): string {
   const [base, clientId, redirect] =
@@ -47,6 +47,7 @@ function rig(
       );
     }
     if (path === '/cancel') return replies.cancel?.() ?? new Response(null, { status: 204 });
+    await replies.initiate?.after;
     return reply(
       replies.initiate ?? {
         status: 200,
@@ -182,6 +183,35 @@ describe.each(['google', 'apple'] as const)('%s sign-up with a service invite co
 
     finishRelease();
     expect(await pending).toEqual({ kind: 'error', code: 'sso_cancelled' });
+    expect((await retried).kind).toBe('sso_token');
+  });
+
+  it('releases an invite that the server reserved while the person cancelled', async () => {
+    let answer!: () => void;
+    const first = rig(provider, {
+      initiate: {
+        status: 200,
+        body: { auth_url: authUrl(provider), state: 'STATE', nonce: 'NONCE' },
+        after: new Promise((resolve) => {
+          answer = resolve;
+        }),
+      },
+    });
+    const pending = first.run(INVITE);
+    await vi.waitFor(() => expect(first.calls).toHaveLength(1));
+
+    // A second click supersedes the first attempt before the server has answered it.
+    const retry = rig(provider);
+    const retried = retry.run(INVITE);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(first.calls[0].init.signal?.aborted).toBe(false);
+    expect(retry.calls).toEqual([]);
+
+    answer();
+    expect(await pending).toEqual({ kind: 'error', code: 'sso_cancelled' });
+    expect(first.openExternal).not.toHaveBeenCalled();
+    expect(body(first.calls[1])).toEqual({ state: 'STATE' });
+    expect(binding(first.calls[1])).toBe(binding(first.calls[0]));
     expect((await retried).kind).toBe('sso_token');
   });
 

@@ -275,9 +275,11 @@ forms without weakening CVNet (SaaS) defaults:
   self-hosted server, registration displays a required **Service Invite Code**
   field and transmits `service_invite_code`. The Google and Apple buttons there
   need the code too, and send it in the body of
-  `POST /api/v1/auth/sso/{provider}/initiate`. If that sign-up fails or is
-  cancelled, the app asks the server to release the invite. The sign-in screen
-  sends no code, so a new person who starts there is told to create an account.
+  `POST /api/v1/auth/sso/{provider}/initiate`. If the Google or Apple step
+  fails or is cancelled, the app asks the server to release the invite. After
+  that step, the server frees an unused invite by itself when the sign-up
+  expires. A server refuses a code after five starts. The sign-in screen sends
+  no code, so a new person who starts there is told to create an account.
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
   the corresponding URL. CVNet always displays and requires both. First-time

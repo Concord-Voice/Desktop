@@ -1,5 +1,5 @@
 /**
- * Shared pure helpers for the Apple (#974) and Google (#975) SSO flow
+ * Shared helpers for the Apple (#974) and Google (#975) SSO flow
  * orchestrators. Extracted to eliminate verbatim duplication between
  * appleFlow.ts and googleFlow.ts (SonarCloud new_duplicated_lines_density gate).
  *
@@ -127,17 +127,12 @@ export function logFlowFailure(prefix: string, stage: string, code: string): voi
 }
 
 /** One provider ceremony on one server, as both sides identify it. */
-interface Ceremony {
+export interface Ceremony {
   fetchFn: typeof fetch;
   apiOrigin: string;
   provider: 'apple' | 'google';
   binding: string;
 }
-
-const INVITE_RELEASE_TIMEOUT_MS = 5000;
-
-/** Settles once the last cancelled sign-up has given its invite back. Never rejects. */
-let inviteRelease: Promise<void> = Promise.resolve();
 
 function postCeremony(
   { fetchFn, apiOrigin, provider, binding }: Ceremony,
@@ -157,45 +152,77 @@ function postCeremony(
  * Start a ceremony. With a service invite code it is a sign-up on an invite-only
  * server, which reserves the invite. The code goes in the body, never in the URL.
  */
-export async function requestInitiate(
+export function requestInitiate(
   ceremony: Ceremony,
   args: { redirectURI: string; codeChallenge: string; serviceInviteCode?: string },
   signal: AbortSignal
 ): Promise<Response> {
   const challenge = { redirect_uri: args.redirectURI, code_challenge: args.codeChallenge };
-  if (args.serviceInviteCode === undefined) {
-    const { fetchFn, apiOrigin, provider, binding } = ceremony;
-    const qs = new URLSearchParams(challenge);
-    return fetchFn(`${apiOrigin}/api/v1/auth/sso/${provider}?${qs.toString()}`, {
-      headers: { 'X-Concord-SSO-Client-Binding': binding },
-      signal,
-    });
+  if (args.serviceInviteCode !== undefined) {
+    return postCeremony(
+      ceremony,
+      'initiate',
+      { intent: 'create', ...challenge, service_invite_code: args.serviceInviteCode },
+      signal
+    );
   }
-  // The server refuses a code that an earlier attempt still holds.
-  await inviteRelease;
-  return postCeremony(
-    ceremony,
-    'initiate',
-    { intent: 'create', ...challenge, service_invite_code: args.serviceInviteCode },
-    signal
-  );
+  const { fetchFn, apiOrigin, provider, binding } = ceremony;
+  const qs = new URLSearchParams(challenge);
+  return fetchFn(`${apiOrigin}/api/v1/auth/sso/${provider}?${qs.toString()}`, {
+    headers: { 'X-Concord-SSO-Client-Binding': binding },
+    signal,
+  });
 }
 
+const INVITE_RELEASE_TIMEOUT_MS = 5000;
+
+/** Settles once every cancelled sign-up has given its invite back. Never rejects. */
+let cancelledSignUps: Promise<void> = Promise.resolve();
+
 /**
- * Give back the invite that a failed sign-up reserved, so the person can use it again
- * at once. Best effort: the server releases it by itself after ten minutes.
+ * Follows the invite that one sign-up reserves on the server, so a failed sign-up can
+ * give it back. The server refuses a code that an earlier attempt still holds. Release
+ * is best effort: the server also frees it when the reservation expires. It counts
+ * starts, though, and refuses a code for good after five of them.
  */
-export function releaseInvite(ceremony: Ceremony, state: string): Promise<void> {
-  inviteRelease = postCeremony(
-    ceremony,
-    'cancel',
-    { state },
-    AbortSignal.timeout(INVITE_RELEASE_TIMEOUT_MS)
-  ).then(
-    () => undefined,
-    () => undefined
+export function trackInvite(flowSignal: AbortSignal) {
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  let reservation: { ceremony: Ceremony; state: string } | undefined;
+  const earlierSignUps = cancelledSignUps;
+  flowSignal.addEventListener(
+    'abort',
+    () => {
+      cancelledSignUps = Promise.all([cancelledSignUps, settled]).then(() => undefined);
+    },
+    { once: true }
   );
-  return inviteRelease;
+  return {
+    /** Wait for this before the initiate request. */
+    earlierSignUps,
+    /**
+     * For the initiate request: a cancel must not abort it, because only its answer
+     * holds the state that a release needs. The request timeout still applies.
+     */
+    initiateSignal: new AbortController().signal,
+    reserved(ceremony: Ceremony, state: string): void {
+      reservation = { ceremony, state };
+    },
+    async release(): Promise<void> {
+      if (!reservation) return;
+      const { ceremony, state } = reservation;
+      await postCeremony(
+        ceremony,
+        'cancel',
+        { state },
+        AbortSignal.timeout(INVITE_RELEASE_TIMEOUT_MS)
+      ).catch(() => undefined);
+    },
+    /** Call when the sign-up has ended, after any release. */
+    settle,
+  };
 }
 
 /** The error code for a refused request: an invite refusal by name, anything else as `fallback`. */

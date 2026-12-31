@@ -352,6 +352,7 @@ describe('Register self-hosted policies', () => {
     expect(await screen.findByText(/service invite code is required/i)).toBeInTheDocument();
     const field = screen.getByLabelText(/service invite code/i);
     expect(field).toHaveFocus();
+    expect(field).toHaveAccessibleDescription(/service invite code is required/i);
     expect(mockBegin).not.toHaveBeenCalled();
 
     await user.type(field, '  cvsi1.code ');

@@ -558,6 +558,9 @@ describe('SSOPassphraseSetup', () => {
       })
     );
     completeRegistration.mockResolvedValueOnce(okRegistrationResult());
+    const { state } = useSSOStore.getState();
+    if (state.phase !== 'register_required') throw new Error('unexpected phase');
+    useSSOStore.getState().setState({ ...state, serviceInviteCode: 'cvsi1.code' });
 
     render(<SSOPassphraseSetup />);
     fillAndSubmit();
@@ -578,6 +581,9 @@ describe('SSOPassphraseSetup', () => {
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     expect(revokeAbortedSession).toHaveBeenCalled();
     expect(clearTokensIfOwner).toHaveBeenCalledWith(71);
+    // The account exists and used its invite, so the restart must be a plain sign-in.
+    fireEvent.click(screen.getByRole('button', { name: /sign in with google again/i }));
+    expect(mockBegin).toHaveBeenLastCalledWith('google', undefined);
   });
 
   it('does NOT complete setup when the token was invalidated WITHOUT an E2EE teardown (Codex P1, PR #2337)', async () => {
@@ -748,7 +754,7 @@ describe('SSOPassphraseSetup', () => {
     expect(mockBegin).toHaveBeenCalledWith('google', 'cvsi1.code');
   });
 
-  it('explains a service invite that stopped being valid during sign-up', async () => {
+  it('leaves the form when the service invite stopped being valid during sign-up', async () => {
     completeRegistration.mockResolvedValueOnce({
       kind: 'error',
       status: 403,
@@ -759,7 +765,12 @@ describe('SSOPassphraseSetup', () => {
     render(<SSOPassphraseSetup />);
     fillAndSubmit();
 
-    expect(await screen.findByText(/invite code is no longer valid/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(useSSOStore.getState().state).toEqual({
+        phase: 'error',
+        message: 'service_invite_invalid',
+      })
+    );
   });
 
   it('names the correct provider (Apple) in the expiry recovery copy — not hardcoded Google (regression #2045)', async () => {

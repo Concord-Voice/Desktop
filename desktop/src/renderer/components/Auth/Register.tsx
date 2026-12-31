@@ -569,9 +569,16 @@ const Register: React.FC<RegisterProps> = ({
                 value={formData.serviceInviteCode}
                 onChange={handleChange('serviceInviteCode')}
                 disabled={isSubmitting}
+                maxLength={256}
+                aria-invalid={!!errors.serviceInviteCode}
+                aria-describedby={
+                  errors.serviceInviteCode ? 'register-service-invite-error' : undefined
+                }
               />
               {errors.serviceInviteCode && (
-                <span className="form-error">{errors.serviceInviteCode}</span>
+                <span id="register-service-invite-error" className="form-error">
+                  {errors.serviceInviteCode}
+                </span>
               )}
             </div>
           )}

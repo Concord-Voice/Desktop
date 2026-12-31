@@ -84,7 +84,7 @@ const SSOErrorScreen: React.FC = () => {
   } else if (message === 'service_invite_invalid') {
     title = 'Invite code not accepted';
     body =
-      'The invite code is wrong, expired or already used. Check it, or ask the server operator for a new one.';
+      'The invite code is wrong, expired, already used or tried too many times. Enter it again, or ask the server operator for a new one. If your account was already created, sign in instead.';
   }
 
   return (

@@ -1,11 +1,13 @@
 /**
  * Apple sign-in orchestrator (#974) — spec flow steps 2–7, main-process only.
  *
- *   pkce → loopback (flow-deadline timeout) → GET /initiate (challenge out,
+ *   pkce → loopback (flow-deadline timeout) → initiate request
+ *   (GET, or POST with an invite code; challenge out,
  *   {auth_url, state, nonce} back) → system browser → loopback callback →
  *   constant-time state check → POST /sign-client-secret → POST Apple
  *   /auth/token → local jose verification (nonce binding) → POST /session →
- *   main-only discriminated sign-in result.
+ *   main-only discriminated sign-in result. A failed sign-up with an
+ *   invite code also POSTs /cancel, which gives the invite back.
  *
  * Lifecycle: ONE AbortController + the loopback handle per flow, torn down by
  * (a) sso:appleCancel, (b) main-window 'closed', (c) the 5-minute overall
@@ -47,9 +49,10 @@ import {
   constantTimeEquals,
   mapSessionResponse as mapSessionResponseShared,
   refusalCode,
-  releaseInvite,
   requestInitiate,
   toErrorCode as toErrorCodeShared,
+  trackInvite,
+  type Ceremony,
   type MainSSOSignInResult,
 } from '../ssoFlowShared';
 
@@ -114,17 +117,16 @@ interface InitiateResponse {
 
 async function initiate(
   deps: AppleFlowDeps,
-  apiOrigin: string,
+  ceremony: Ceremony,
   redirectURI: string,
   codeChallenge: string,
-  binding: string,
   signal: AbortSignal
 ): Promise<InitiateResponse> {
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
     res = await requestInitiate(
-      { fetchFn: deps.controlPlaneFetch, apiOrigin, provider: 'apple', binding },
+      ceremony,
       { redirectURI, codeChallenge, serviceInviteCode: deps.serviceInviteCode },
       requestSignal
     );
@@ -245,7 +247,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     if (activeFlow === flow) cancelActiveAppleFlow();
   }, timeoutMs);
 
-  let giveInviteBack: (() => Promise<void>) | undefined;
+  const invite = deps.serviceInviteCode === undefined ? undefined : trackInvite(abort.signal);
   try {
     const policy = resolveAppleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
     if (!policy) throw new AppleFlowError('sso_initiate_failed', 'policy');
@@ -262,6 +264,7 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
       expectedState: () => expectedState.value,
     });
     flow.loopback = loopback;
+    await invite?.earlierSignUps;
     if (abort.signal.aborted) {
       // Cancelled while the loopback was binding — activeFlow is already
       // null, so the finally block won't close it for us. Close here or the
@@ -270,29 +273,23 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
       throw new AppleFlowError('sso_cancelled', 'loopback');
     }
 
+    const ceremony: Ceremony = {
+      fetchFn: deps.controlPlaneFetch,
+      apiOrigin: policy.apiOrigin,
+      provider: 'apple',
+      binding: flow.binding,
+    };
     const init = await initiate(
       deps,
-      policy.apiOrigin,
+      ceremony,
       loopback.redirectURI,
       challenge,
-      flow.binding,
-      abort.signal
+      invite?.initiateSignal ?? abort.signal
     );
     if (!init.state) throw new AppleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
-    if (deps.serviceInviteCode !== undefined) {
-      const { binding } = flow;
-      giveInviteBack = () =>
-        releaseInvite(
-          {
-            fetchFn: deps.controlPlaneFetch,
-            apiOrigin: policy.apiOrigin,
-            provider: 'apple',
-            binding,
-          },
-          init.state
-        );
-    }
+    invite?.reserved(ceremony, init.state);
+    if (abort.signal.aborted) throw new AppleFlowError('sso_cancelled', 'initiate');
     const { clientId, redirectUri, url } = parseAuthUrl(init.auth_url, policy);
 
     await deps.openExternal(url);
@@ -365,9 +362,10 @@ export async function runAppleSignIn(deps: AppleFlowDeps): Promise<MainSSOSignIn
     if (abort.signal.aborted) throw new AppleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
-    await giveInviteBack?.();
+    await invite?.release();
     return { kind: 'error', code: toErrorCode(err) };
   } finally {
+    invite?.settle();
     clearTimeout(deadline);
     flow.binding = '';
     flow.abort.abort();

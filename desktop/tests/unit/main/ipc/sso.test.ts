@@ -2169,6 +2169,27 @@ describe('sso IPC handlers', () => {
       }
     );
 
+    it('ends an abandoned Apple sign-up only when Google needs its invite', async () => {
+      let finishApple!: (result: { kind: 'error'; code: 'sso_cancelled' }) => void;
+      appleMocks.runAppleSignIn.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishApple = resolve;
+        })
+      );
+      const event = { senderFrame: { url: TRUSTED } };
+      const apple = appleSignInHandler(event, SAAS_API_BASE, 'cvsi1.code');
+      await vi.waitFor(() => expect(appleMocks.runAppleSignIn).toHaveBeenCalled());
+      appleMocks.cancelActiveAppleFlow.mockClear();
+
+      await googleSignInHandler(event, SAAS_API_BASE);
+      expect(appleMocks.cancelActiveAppleFlow).not.toHaveBeenCalled();
+      await googleSignInHandler(event, SAAS_API_BASE, 'cvsi1.code');
+      expect(appleMocks.cancelActiveAppleFlow).toHaveBeenCalledTimes(1);
+
+      finishApple({ kind: 'error', code: 'sso_cancelled' });
+      await apple;
+    });
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';
