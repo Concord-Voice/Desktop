@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import PasswordStrength from './PasswordStrength';
 import InfoTooltip from './InfoTooltip';
@@ -276,6 +276,7 @@ const Register: React.FC<RegisterProps> = ({
   const vis = getRegistrationFieldVisibility(registrationPolicy);
   const agePolicyEnabled = registrationPolicy.agePolicy === 'enabled';
   const { begin: beginSSO } = useSSOFlow();
+  const serviceInviteRef = useRef<HTMLInputElement>(null);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
@@ -535,10 +536,16 @@ const Register: React.FC<RegisterProps> = ({
       }));
       return;
     }
+    const serviceInviteCode = vis.showServiceInvite ? formData.serviceInviteCode.trim() : undefined;
+    if (serviceInviteCode === '') {
+      setErrors((prev) => ({ ...prev, serviceInviteCode: 'Service invite code is required' }));
+      serviceInviteRef.current?.focus();
+      return;
+    }
     useJurisdictionGateStore
       .getState()
       .recordSignupObligation(obligationLevel, obligationLevel >= 1);
-    void beginSSO(provider);
+    void beginSSO(provider, serviceInviteCode);
   };
 
   if (isLevel2Blocked) {
@@ -607,6 +614,7 @@ const Register: React.FC<RegisterProps> = ({
               </label>
               <input
                 id="register-service-invite"
+                ref={serviceInviteRef}
                 type="text"
                 autoComplete="off"
                 className={`form-input ${errors.serviceInviteCode ? 'error' : ''}`}
@@ -614,9 +622,16 @@ const Register: React.FC<RegisterProps> = ({
                 value={formData.serviceInviteCode}
                 onChange={handleChange('serviceInviteCode')}
                 disabled={isSubmitting}
+                maxLength={256}
+                aria-invalid={!!errors.serviceInviteCode}
+                aria-describedby={
+                  errors.serviceInviteCode ? 'register-service-invite-error' : undefined
+                }
               />
               {errors.serviceInviteCode && (
-                <span className="form-error">{errors.serviceInviteCode}</span>
+                <span id="register-service-invite-error" className="form-error">
+                  {errors.serviceInviteCode}
+                </span>
               )}
             </div>
           )}

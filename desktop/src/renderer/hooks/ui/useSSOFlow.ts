@@ -220,11 +220,14 @@ async function admitDirectSSOLogin(
   setState({ phase: 'idle' });
 }
 
-export function useSSOFlow(): { begin: (provider: SSOProvider) => Promise<void> } {
+export function useSSOFlow(): {
+  /** `serviceInviteCode` is for a sign-up on an invite-only server. */
+  begin: (provider: SSOProvider, serviceInviteCode?: string) => Promise<void>;
+} {
   const setState = useSSOStore((s) => s.setState);
 
   const begin = useCallback(
-    async (provider: SSOProvider): Promise<void> => {
+    async (provider: SSOProvider, serviceInviteCode?: string): Promise<void> => {
       // Reserve auth ownership synchronously, before the first await. This
       // fences any password-login continuation that is still unwrapping keys
       // or about to persist its refresh token. Main-process token storage is
@@ -246,7 +249,7 @@ export function useSSOFlow(): { begin: (provider: SSOProvider) => Promise<void> 
         await globalThis.electron?.clearTokens?.({ keepDeepLinks: true });
         if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
 
-        const result = await startSSOFlow(provider, serverSelection.apiBase);
+        const result = await startSSOFlow(provider, serverSelection.apiBase, serviceInviteCode);
         if (!reservationIsCurrent(reservationGeneration, serverSelection)) {
           if (result.kind === 'logged_in') {
             await discardDirectSSOSession(result, serverSelection);
@@ -313,6 +316,7 @@ export function useSSOFlow(): { begin: (provider: SSOProvider) => Promise<void> 
               ssoToken: result.ssoToken,
               email: result.email,
               name: result.name,
+              serviceInviteCode,
             });
             break;
           case 'link_available':

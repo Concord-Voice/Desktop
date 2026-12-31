@@ -2185,6 +2185,27 @@ describe('sso IPC handlers', () => {
       expect(typeof deps.controlPlaneFetch).toBe('function');
     });
 
+    it.each(['google', 'apple'] as const)(
+      'passes a %s service invite code on',
+      async (provider) => {
+        const [handler, run] =
+          provider === 'google'
+            ? [googleSignInHandler, googleMocks.runGoogleSignIn]
+            : [appleSignInHandler, appleMocks.runAppleSignIn];
+        await handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, '  cvsi1.code  ');
+        expect(run).toHaveBeenLastCalledWith(
+          expect.objectContaining({ serviceInviteCode: 'cvsi1.code' })
+        );
+        run.mockClear();
+        for (const bad of [42, null, {}, '', '   ', 'x'.repeat(257)]) {
+          await expect(
+            (async () => handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, bad))()
+          ).rejects.toThrow(/invalid service invite code/i);
+        }
+        expect(run).not.toHaveBeenCalled();
+      }
+    );
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';

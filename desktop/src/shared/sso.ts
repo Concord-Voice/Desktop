@@ -39,6 +39,9 @@ export type SSOSignInErrorCode =
   | 'sso_state_expired'
   | 'sso_rate_limited'
   | 'sso_session_rejected'
+  // Invite-only servers
+  | 'service_invite_required'
+  | 'service_invite_invalid'
   // Apple-specific (#974)
   | 'apple_exchange_rejected'
   | 'apple_unavailable'
