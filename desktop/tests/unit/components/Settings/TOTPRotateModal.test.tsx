@@ -267,7 +267,6 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = reply;
       click('Send verification code');
       await screen.findByRole('alert');
-      typePassword();
       typeCode();
       click('Verify & Continue');
       expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
@@ -345,13 +344,29 @@ describe('TOTPRotateModal', () => {
       expect(mockApiFetch).not.toHaveBeenCalled();
     });
 
-    it('shows why a code was not sent', async () => {
-      routes[SEND] = () => jsonResponse(429, { error: 'Wait before you ask again.' });
+    it.each([
+      [403, 'Invalid password', ''],
+      [423, 'Too many incorrect passwords. Try again later.', 'fixture-pw'],
+      [429, 'Wait before you ask again.', 'fixture-pw'],
+    ])('shows a %i refusal to send and keeps the code sent before', async (status, error, left) => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
       open({ emailEnabled: true });
       choose('Email code');
       typePassword();
       click('Send verification code');
-      expect(await screen.findByText('Wait before you ask again.')).toBeInTheDocument();
+      await screen.findByText('A verification code was sent to your email address.');
+
+      routes[SEND] = () => jsonResponse(status, { error });
+      click('Send verification code');
+      expect(await screen.findByText(error)).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveValue(left);
+      if (!left) expect(screen.getByLabelText('Account password')).toHaveFocus();
+
+      beginWithApp();
+      await screen.findByTestId('totp-setup-key');
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'email', code: '123456', challenge_id: 'ch-1' },
+      ]);
     });
 
     it.each([

@@ -32,7 +32,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-The steps that replace an authenticator app or register a security key now work with the stricter checks of the next server release.
+Replacing an authenticator app with an emailed or phoned code, and switching from a passkey to a security key during setup, now work with the stricter checks of the next server release.
 
 ### Changed
 

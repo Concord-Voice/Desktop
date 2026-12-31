@@ -291,11 +291,11 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
   };
 
   const sendCode = async () => {
-    setSentNotice('');
     if (!password) {
       showProblem(PASSWORD_MISSING_TEXT);
       return;
     }
+    setSentNotice('');
     const answer = await run(
       'sending',
       '/api/v1/mfa/totp/rotate/send-code',
@@ -308,6 +308,11 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
     if (!answer.ok || typeof answer.data.challenge_id !== 'string') {
       // The account has a key now, or needs both codes together.
       if (answer.status === 409) onStatusStale();
+      // Only the password is checked here, so a 403 means it was wrong.
+      if (answer.status === 403) {
+        setPassword('');
+        passwordRef.current?.focus();
+      }
       setError(serverText(answer.data, 'Could not send a verification code.'));
       return;
     }
