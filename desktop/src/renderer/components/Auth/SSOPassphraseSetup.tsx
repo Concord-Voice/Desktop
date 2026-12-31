@@ -51,7 +51,7 @@ import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import type { CredentialOwner } from '../../../main/ipcContract';
-import { useLegalUrls } from '../../stores/ui/clientConfigStore';
+import { useLegalUrls, useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 import SafeLink from '../Markdown/SafeLink';
 import './SSOPassphraseSetup.css';
 
@@ -165,18 +165,27 @@ const SSOPassphraseSetup: React.FC = () => {
   const policy = useJurisdictionGateStore((s) => s.policy);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
 
+  const agePolicyEnabled = useRegistrationPolicy().agePolicy === 'enabled';
+
   useEffect(() => {
-    void ensureAgeJurisdictionPolicyLoaded();
-  }, []);
+    if (agePolicyEnabled) {
+      void ensureAgeJurisdictionPolicyLoaded();
+    }
+  }, [agePolicyEnabled]);
 
   const jurisdiction = useMemo(
     () => estimateJurisdictionObligation({ policy, negativeCertification }),
     [policy, negativeCertification]
   );
+  // A server with the age policy off refuses every age claim, so never gate on one.
+  const obligationLevel = agePolicyEnabled ? jurisdiction.obligationLevel : 0;
   const isLevel2Blocked =
-    jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect';
+    agePolicyEnabled &&
+    (jurisdiction.gateAction === 'level_2_block' || jurisdiction.gateAction === 'level_2_redirect');
+  const needsNegativeCertification = agePolicyEnabled && jurisdiction.requiresNegativeCertification;
   const showNegativeCertification =
-    jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered';
+    agePolicyEnabled &&
+    (jurisdiction.requiresNegativeCertification || negativeCertification !== 'unanswered');
 
   // Defensive: only render in the register_required phase. Routing into this
   // component happens in AuthFlow (Task 21); a wrong-state render would imply
@@ -209,11 +218,11 @@ const SSOPassphraseSetup: React.FC = () => {
   const usernameValid = username.length >= 3;
   const valid =
     !isLevel2Blocked &&
-    !jurisdiction.requiresNegativeCertification &&
+    !needsNegativeCertification &&
     passphraseStrong &&
     matches &&
     usernameValid &&
-    ageConfirmed &&
+    (ageConfirmed || !agePolicyEnabled) &&
     termsAccepted &&
     privacyAccepted;
 
@@ -224,7 +233,7 @@ const SSOPassphraseSetup: React.FC = () => {
     }
     useJurisdictionGateStore
       .getState()
-      .recordSignupObligation(jurisdiction.obligationLevel, jurisdiction.obligationLevel >= 1);
+      .recordSignupObligation(obligationLevel, obligationLevel >= 1);
     const requestSelection = captureRuntimeServerSelection();
     const requestAuthGeneration = useAuthStore.getState().authGeneration;
     const requestIsCurrent = () =>
@@ -499,15 +508,17 @@ const SSOPassphraseSetup: React.FC = () => {
               disabled={submitting}
             />
           )}
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={ageConfirmed}
-              onChange={(ev) => setAgeConfirmed(ev.target.checked)}
-              disabled={submitting}
-            />
-            <span className="checkbox-title">I confirm I am at least 16 years old</span>
-          </label>
+          {agePolicyEnabled && (
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={ageConfirmed}
+                onChange={(ev) => setAgeConfirmed(ev.target.checked)}
+                disabled={submitting}
+              />
+              <span className="checkbox-title">I confirm I am at least 16 years old</span>
+            </label>
+          )}
           <label className="checkbox-label">
             <input
               type="checkbox"
