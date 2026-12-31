@@ -37,6 +37,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 ### Added
 
 - **Onboarding:** After you first register on Concord Voice, you can create a server, join one with an invite, or choose **Not now** to go to your direct messages. Errors in the create and join forms are now announced by screen readers ([#61](https://github.com/Concord-Voice/Desktop/issues/61)).
+- **Safety:** The menu on your avatar has a new **Report Abuse** item. It opens the page that explains how to report illegal or harmful content.
 
 ### Changed
 
