@@ -77,6 +77,14 @@ const SSOErrorScreen: React.FC = () => {
     title = 'Verification failed';
     body = "We couldn't verify your second factor. Please try again.";
     iconUrl = ssoErrorGenericIcon;
+  } else if (message === 'service_invite_required') {
+    title = 'Invite code needed';
+    body =
+      'This server needs an invite code for new accounts. Create an account and enter the code from the server operator.';
+  } else if (message === 'service_invite_invalid') {
+    title = 'Invite code not accepted';
+    body =
+      'The invite code is wrong, expired or already used. Check it, or ask the server operator for a new one.';
   }
 
   return (

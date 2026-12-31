@@ -308,7 +308,7 @@ describe('Register self-hosted policies', () => {
 
       await userEvent.setup().click(screen.getByRole('button', { name: /google/i }));
 
-      expect(mockBegin).toHaveBeenCalledWith('google');
+      expect(mockBegin).toHaveBeenCalledWith('google', undefined);
       const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
       expect({ pendingLevel1Gate, obligationLevel }).toEqual({
         pendingLevel1Gate: false,

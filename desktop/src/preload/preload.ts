@@ -817,11 +817,11 @@ contextBridge.exposeInMainWorld('electron', {
     ): Promise<{ code: string; state: string; appleUserData?: string }> =>
       ipcRenderer.invoke('sso:awaitCallback', port),
     cancelLoopback: (port: number): void => ipcRenderer.send('sso:cancelLoopback', port),
-    appleSignIn: (apiBase: string): Promise<AppleSignInResult> =>
-      ipcRenderer.invoke('sso:appleSignIn', apiBase),
+    appleSignIn: (apiBase: string, serviceInviteCode?: string): Promise<AppleSignInResult> =>
+      ipcRenderer.invoke('sso:appleSignIn', apiBase, serviceInviteCode),
     appleCancel: (): void => ipcRenderer.send('sso:appleCancel'),
-    googleSignIn: (apiBase: string): Promise<SSOSignInResult> =>
-      ipcRenderer.invoke('sso:googleSignIn', apiBase),
+    googleSignIn: (apiBase: string, serviceInviteCode?: string): Promise<SSOSignInResult> =>
+      ipcRenderer.invoke('sso:googleSignIn', apiBase, serviceInviteCode),
     googleCancel: (): void => ipcRenderer.send('sso:googleCancel'),
     completeRegistration: (
       apiBase: string,
@@ -1331,9 +1331,9 @@ export interface ElectronAPI {
       port: number
     ) => Promise<{ code: string; state: string; appleUserData?: string }>;
     cancelLoopback: (port: number) => void;
-    appleSignIn: (apiBase: string) => Promise<AppleSignInResult>;
+    appleSignIn: (apiBase: string, serviceInviteCode?: string) => Promise<AppleSignInResult>;
     appleCancel: () => void;
-    googleSignIn: (apiBase: string) => Promise<SSOSignInResult>;
+    googleSignIn: (apiBase: string, serviceInviteCode?: string) => Promise<SSOSignInResult>;
     googleCancel: () => void;
     completeRegistration: (
       apiBase: string,

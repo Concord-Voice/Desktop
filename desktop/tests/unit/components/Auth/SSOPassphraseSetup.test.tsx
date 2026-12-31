@@ -727,7 +727,7 @@ describe('SSOPassphraseSetup', () => {
     // not collide with the same phrase inside the alert message.
     const restart = screen.getByRole('button', { name: /sign in with google again/i });
     fireEvent.click(restart);
-    expect(mockBegin).toHaveBeenCalledWith('google');
+    expect(mockBegin).toHaveBeenCalledWith('google', undefined);
   });
 
   it('keeps the service invite code when an expired sign-up restarts', async () => {
@@ -790,6 +790,6 @@ describe('SSOPassphraseSetup', () => {
     const restart = screen.getByRole('button', { name: /sign in with apple again/i });
     expect(screen.queryByText(/google/i)).toBeNull();
     fireEvent.click(restart);
-    expect(mockBegin).toHaveBeenCalledWith('apple');
+    expect(mockBegin).toHaveBeenCalledWith('apple', undefined);
   });
 });

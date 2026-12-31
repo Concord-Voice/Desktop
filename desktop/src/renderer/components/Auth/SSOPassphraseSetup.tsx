@@ -93,6 +93,9 @@ function mapServerErrorToMessage(
     // so an Apple registrant is not told to "sign in with Google."
     return `Your sign-in session expired. Please sign in with ${providerName} again.`;
   }
+  if (status === 403 && body.error_code === 'service_invite_invalid') {
+    return 'Your invite code is no longer valid. Ask the server operator for a new one.';
+  }
   return body.error ?? body.detail ?? 'Registration failed. Please try again.';
 }
 
@@ -554,7 +557,7 @@ const SSOPassphraseSetup: React.FC = () => {
             type="button"
             className="sso-passphrase-setup__submit"
             onClick={() => {
-              void begin(state.provider);
+              void begin(state.provider, state.serviceInviteCode);
             }}
           >
             Sign in with {providerName} again

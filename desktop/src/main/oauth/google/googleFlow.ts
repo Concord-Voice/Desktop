@@ -42,6 +42,9 @@ import { parseProviderAuthUrl } from '../providerAuthUrl';
 import {
   constantTimeEquals,
   mapSessionResponse as mapSessionResponseShared,
+  refusalCode,
+  releaseInvite,
+  requestInitiate,
   toErrorCode as toErrorCodeShared,
   type MainSSOSignInResult,
 } from '../ssoFlowShared';
@@ -68,6 +71,8 @@ export interface GoogleFlowDeps {
   /** fetch for Google endpoints (cookie-less by design). */
   googleFetch: typeof fetch;
   openExternal: (url: string) => Promise<void>;
+  /** Admission code for a sign-up on an invite-only server. */
+  serviceInviteCode?: string;
   startLoopback: typeof startLoopbackFn;
   googleTokenCall: typeof googleTokenCallFn;
   verifyIdToken: typeof verifyGoogleIDTokenFn;
@@ -118,16 +123,21 @@ async function initiate(
   const requestSignal = authRequestSignal(signal);
   let res: Response;
   try {
-    const qs = new URLSearchParams({ redirect_uri: redirectURI, code_challenge: codeChallenge });
-    res = await deps.controlPlaneFetch(`${apiOrigin}/api/v1/auth/sso/google?${qs.toString()}`, {
-      headers: { 'X-Concord-SSO-Client-Binding': binding },
-      signal: requestSignal,
-    });
+    res = await requestInitiate(
+      { fetchFn: deps.controlPlaneFetch, apiOrigin, provider: 'google', binding },
+      { redirectURI, codeChallenge, serviceInviteCode: deps.serviceInviteCode },
+      requestSignal
+    );
   } catch {
     if (signal.aborted) throw new GoogleFlowError('sso_cancelled', 'initiate');
     throw new GoogleFlowError('sso_initiate_failed', 'initiate');
   }
-  if (!res.ok) throw new GoogleFlowError('sso_initiate_failed', 'initiate');
+  if (!res.ok) {
+    throw new GoogleFlowError(
+      await refusalCode(res, requestSignal, 'sso_initiate_failed'),
+      'initiate'
+    );
+  }
   const body = (await readAuthJson(res, requestSignal).catch(() => {
     if (signal.aborted) throw new GoogleFlowError('sso_cancelled', 'initiate');
     return null;
@@ -184,7 +194,12 @@ async function postSession(
     if (signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
     throw new GoogleFlowError('sso_session_rejected', 'session');
   }
-  if (!res.ok) throw new GoogleFlowError('sso_session_rejected', 'session');
+  if (!res.ok) {
+    throw new GoogleFlowError(
+      await refusalCode(res, requestSignal, 'sso_session_rejected'),
+      'session'
+    );
+  }
   const body = (await readAuthJson(res, requestSignal).catch(() => {
     if (signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
     return null;
@@ -223,6 +238,7 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     if (activeFlow === flow) cancelActiveGoogleFlow();
   }, timeoutMs);
 
+  let giveInviteBack: (() => Promise<void>) | undefined;
   try {
     const policy = resolveGoogleOAuthPolicy(deps.apiBase, deps.oauthPolicy);
     if (!policy) throw new GoogleFlowError('sso_initiate_failed', 'policy');
@@ -252,6 +268,19 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     );
     if (!init.state) throw new GoogleFlowError('sso_initiate_failed', 'initiate');
     expectedState.value = init.state;
+    if (deps.serviceInviteCode !== undefined) {
+      const { binding } = flow;
+      giveInviteBack = () =>
+        releaseInvite(
+          {
+            fetchFn: deps.controlPlaneFetch,
+            apiOrigin: policy.apiOrigin,
+            provider: 'google',
+            binding,
+          },
+          init.state
+        );
+    }
     const { clientId, url } = parseGoogleAuthUrl(init.auth_url, loopback.redirectURI, policy);
 
     await deps.openExternal(url);
@@ -309,6 +338,7 @@ export async function runGoogleSignIn(deps: GoogleFlowDeps): Promise<MainSSOSign
     if (abort.signal.aborted) throw new GoogleFlowError('sso_cancelled', 'session');
     return ageAssurance ? { ...mapped, ageAssurance } : mapped;
   } catch (err) {
+    await giveInviteBack?.();
     return { kind: 'error', code: toErrorCode(err) };
   } finally {
     clearTimeout(deadline);
