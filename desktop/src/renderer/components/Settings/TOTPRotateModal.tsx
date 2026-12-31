@@ -291,17 +291,28 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
   };
 
   const sendCode = async () => {
+    if (!password) {
+      showProblem(PASSWORD_MISSING_TEXT);
+      return;
+    }
     setSentNotice('');
-    const answer = await run('sending', '/api/v1/mfa/totp/rotate/send-code', {
-      method,
-      ...(method === 'phone' && route && { route }),
-    });
+    const answer = await run(
+      'sending',
+      '/api/v1/mfa/totp/rotate/send-code',
+      { method, ...(method === 'phone' && route && { route }) },
+      password
+    );
     // An unanswered email send may have replaced the code that was sent before.
     if (method === 'email' && (!answer || answer.status >= 500)) setChallengeId('');
     if (!answer) return;
     if (!answer.ok || typeof answer.data.challenge_id !== 'string') {
       // The account has a key now, or needs both codes together.
       if (answer.status === 409) onStatusStale();
+      // Only the password is checked here, so a 403 means it was wrong.
+      if (answer.status === 403) {
+        setPassword('');
+        passwordRef.current?.focus();
+      }
       setError(serverText(answer.data, 'Could not send a verification code.'));
       return;
     }

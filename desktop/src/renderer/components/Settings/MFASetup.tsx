@@ -361,10 +361,18 @@ async function sendRegistrationFinish(
   return (await finishRes.json().catch(() => ({}))) as RegistrationFinishResponse;
 }
 
-async function requestSecurityKeyFallback(context: ApiRequestContext): Promise<CreationOptions> {
+/** `challenge` is the one registration began with: the server swaps only that registration. */
+async function requestSecurityKeyFallback(
+  challenge: BufferSource,
+  context: ApiRequestContext
+): Promise<CreationOptions> {
   const fallbackRes = await apiFetchInContext(
     '/api/v1/mfa/webauthn/register/fallback',
-    { method: 'POST', headers: { 'Content-Type': 'application/json' } },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challenge: bufferToBase64url(challenge as ArrayBuffer) }),
+    },
     context
   );
   if (!fallbackRes.ok) {
@@ -490,7 +498,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
   const [downgradedFromPasskey, setDowngradedFromPasskey] = useState(false);
   const [canManualFallback, setCanManualFallback] = useState(false);
   const [registeredAsPasskey, setRegisteredAsPasskey] = useState(credentialType === 'passkey');
-  const lastCaptureRef = useRef<ApiRequestContext | null>(null);
+  const lastBeginRef = useRef<{ challenge: BufferSource; context: ApiRequestContext } | null>(null);
   const passkeysSupported = usePasskeysSupported();
 
   // These steps replace the control that had focus and focus nothing themselves.
@@ -770,7 +778,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
       if (!ownsCeremony(ceremony, context)) return;
       const errName = asPasskey && err instanceof DOMException ? err.name : '';
       if (errName === 'ConstraintError' || errName === 'NotSupportedError') {
-        await registerAsSecurityKey(context, 'automatic');
+        await registerAsSecurityKey(options.challenge, context, 'automatic');
         return;
       }
       setCanManualFallback(errName === 'NotAllowedError');
@@ -779,11 +787,15 @@ const MFASetup: React.FC<MFASetupProps> = ({
   };
 
   /** Swaps the passkey's registration for a security key's, and runs that one. */
-  const registerAsSecurityKey = async (context: ApiRequestContext, fallback: KeyFallback) => {
+  const registerAsSecurityKey = async (
+    challenge: BufferSource,
+    context: ApiRequestContext,
+    fallback: KeyFallback
+  ) => {
     const ceremony = claimCeremony();
     setAllowPasskeyLogin(false);
     try {
-      const options = await requestSecurityKeyFallback(context);
+      const options = await requestSecurityKeyFallback(challenge, context);
       if (!ownsCeremony(ceremony, context)) return;
       await completeKeyRegistration(options, context, ceremony, fallback, false);
     } catch (err) {
@@ -792,12 +804,12 @@ const MFASetup: React.FC<MFASetupProps> = ({
   };
 
   const handleManualSecurityKeyFallback = () => {
-    const context = lastCaptureRef.current;
+    const begun = lastBeginRef.current;
     setCanManualFallback(false);
-    if (context === null || !apiRequestContextIsCurrent(context)) return;
+    if (begun === null || !apiRequestContextIsCurrent(begun.context)) return;
     setError('');
     setWebauthnStep('registering');
-    void registerAsSecurityKey(context, 'chosen');
+    void registerAsSecurityKey(begun.challenge, begun.context, 'chosen');
   };
 
   /**
@@ -828,7 +840,7 @@ const MFASetup: React.FC<MFASetupProps> = ({
     if (options === null) return refuseBegin(result);
     // Show the "waiting for key" step before triggering the browser dialog
     setWebauthnStep('registering');
-    lastCaptureRef.current = context;
+    lastBeginRef.current = { challenge: options.challenge, context };
     void completeKeyRegistration(options, context, claimCeremony(), null, allowPasskeyLogin);
     return result;
   };

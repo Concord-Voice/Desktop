@@ -243,7 +243,9 @@ describe('TOTPRotateModal', () => {
       expect(
         await screen.findByText('A verification code was sent to your email address.')
       ).toBeInTheDocument();
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'email' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'email' },
+      ]);
       typeCode();
       click('Verify & Continue');
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
@@ -259,12 +261,12 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your email address.');
       routes[SEND] = reply;
       click('Send verification code');
       await screen.findByRole('alert');
-      typePassword();
       typeCode();
       click('Verify & Continue');
       expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
@@ -275,6 +277,7 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(409, { error: 'Verify with a passkey.' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       expect(await screen.findByText('Verify with a passkey.')).toBeInTheDocument();
       expect(onStatusStale).toHaveBeenCalledOnce();
@@ -284,6 +287,7 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your email address.');
       choose('Current authenticator app');
@@ -308,11 +312,14 @@ describe('TOTPRotateModal', () => {
       open({ phoneEnabled: true });
       choose('Phone code');
       expect(screen.queryByText('How should we send your code?')).not.toBeInTheDocument();
+      typePassword();
       click('Send verification code');
       expect(
         await screen.findByText('A verification code was sent to your phone.')
       ).toBeInTheDocument();
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'phone', route: 'whatsapp' },
+      ]);
     });
 
     it('sends the phone code by the chosen delivery method', async () => {
@@ -320,17 +327,46 @@ describe('TOTPRotateModal', () => {
       open({ phoneEnabled: true });
       choose('Phone code');
       choose('WhatsApp');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your phone.');
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'phone', route: 'whatsapp' },
+      ]);
     });
 
-    it('shows why a code was not sent', async () => {
-      routes[SEND] = () => jsonResponse(429, { error: 'Wait before you ask again.' });
+    it('asks for the password before it sends a code', () => {
       open({ emailEnabled: true });
       choose('Email code');
       click('Send verification code');
-      expect(await screen.findByText('Wait before you ask again.')).toBeInTheDocument();
+      expect(screen.getByText('Enter your account password.')).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveFocus();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [403, 'Invalid password', ''],
+      [423, 'Too many incorrect passwords. Try again later.', 'fixture-pw'],
+      [429, 'Wait before you ask again.', 'fixture-pw'],
+    ])('shows a %i refusal to send and keeps the code sent before', async (status, error, left) => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      typePassword();
+      click('Send verification code');
+      await screen.findByText('A verification code was sent to your email address.');
+
+      routes[SEND] = () => jsonResponse(status, { error });
+      click('Send verification code');
+      expect(await screen.findByText(error)).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveValue(left);
+      if (!left) expect(screen.getByLabelText('Account password')).toHaveFocus();
+
+      beginWithApp();
+      await screen.findByTestId('totp-setup-key');
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'email', code: '123456', challenge_id: 'ch-1' },
+      ]);
     });
 
     it.each([
