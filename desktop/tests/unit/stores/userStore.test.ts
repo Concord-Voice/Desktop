@@ -65,6 +65,11 @@ vi.mock('@/renderer/stores/ui/colorSyncSuppression', () => ({
 }));
 
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import {
+  useClientConfigStore,
+  type ServerCapabilities,
+} from '@/renderer/stores/ui/clientConfigStore';
+import type { ServiceDescriptorSnapshot } from '@/shared/serviceDescriptor';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { setSyncSuppressed } from '@/renderer/stores/ui/colorSyncSuppression';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
@@ -136,6 +141,56 @@ describe('userStore', () => {
       expect(useUserStore.getState().user).not.toBeNull();
       expect(useUserStore.getState().user?.username).toBe(mockUser.username);
       expect(useUserStore.getState().isLoading).toBe(false);
+    });
+
+    describe('email gate and a policy that loads after the profile', () => {
+      const registration = (instanceType: string, emailPolicy: string) =>
+        ({
+          service: { instanceType },
+          registration: { emailPolicy, emailVerificationRequired: emailPolicy === 'required' },
+          capabilities: {},
+        }) as unknown as ServiceDescriptorSnapshot;
+
+      async function loadProfile(profile: object) {
+        useClientConfigStore.setState({ serverCapabilities: null, serviceDescriptor: null });
+        server.use(
+          http.get(`${API_BASE}/api/v1/users/me`, () =>
+            HttpResponse.json({ user: { ...mockUser, ...profile } })
+          )
+        );
+        await useUserStore.getState().fetchUser();
+      }
+
+      it('keeps a self-hosted account without an email address signed in', async () => {
+        await loadProfile({ has_email: false, email_verified: false });
+        expect(useAuthStore.getState().emailVerified).toBe(true);
+        // Capabilities and descriptor are separate requests; this order must not gate either.
+        useClientConfigStore.setState({
+          serverCapabilities: {
+            auth: { emailPolicy: 'optional', emailVerificationRequired: false },
+          } as unknown as ServerCapabilities,
+        });
+        expect(useAuthStore.getState().emailVerified).toBe(true);
+        useClientConfigStore.setState({
+          serviceDescriptor: registration('self-hosted', 'optional'),
+        });
+        expect(useAuthStore.getState().emailVerified).toBe(true);
+      });
+
+      it('gates an account without an email address once the server requires one', async () => {
+        await loadProfile({ has_email: false, email_verified: false });
+        useClientConfigStore.setState({ serviceDescriptor: registration('hosted', 'required') });
+        expect(useAuthStore.getState().emailVerified).toBe(false);
+      });
+
+      it('gates an unverified address at once, and lifts it where email is disabled', async () => {
+        await loadProfile({ has_email: true, email_verified: false });
+        expect(useAuthStore.getState().emailVerified).toBe(false);
+        useClientConfigStore.setState({
+          serviceDescriptor: registration('self-hosted', 'disabled'),
+        });
+        expect(useAuthStore.getState().emailVerified).toBe(true);
+      });
     });
 
     it('clears auth on 401', async () => {

@@ -77,11 +77,12 @@ import { makeServiceCustody } from './serviceCustody';
 import { getMachineId } from './machineId';
 import { configurePackagedTouchIdAuthenticator } from './platformAuthenticator';
 import {
-  discoverSelfHostedMediaOrigin,
+  discoverSelfHostedMedia,
   normalizeSelfHostedUrl,
   parseAdvertisedMediaOrigin,
   parseSelfHostedMediaEndpoint,
   probeSelfHostedServer,
+  type SelfHostedMediaProposal,
 } from './selfHostedProbe';
 import { serializeOptionalMediaDiscovery } from './selfHostedMediaDiscoveryQueue';
 import {
@@ -1720,12 +1721,14 @@ function prepareConnectionSession(
 
 function installSelectedSelfHostedRoute(
   service: ServiceRecord,
-  mediaOrigin: string | null,
+  { mediaOrigin, relayHost }: SelfHostedMediaProposal,
   isStillCurrent?: () => boolean
 ) {
   const apiOrigin = service.origin;
   return prepareSelfHostedSessionRoute(service.session, apiOrigin, {
     selectedMediaOrigin: mediaOrigin,
+    // The relay carries calls, so it needs the same consent as the media endpoint.
+    relayHost: mediaOrigin === null ? null : relayHost,
     isStillCurrent,
     isAuthorityCurrent: (origin, decision) => {
       const apiTier = approvalTierForApiBase(apiOrigin);
@@ -1744,13 +1747,16 @@ async function preparePackagedSelfHostedSession(
   isStillCurrent?: () => boolean
 ): Promise<void> {
   let proposal: string | null = null;
+  let relayHost: string | null = null;
   try {
     // A queued restored view is checked immediately before discovery, avoiding
     // optional DNS after its view has been disposed.
-    proposal = await serializeOptionalMediaDiscovery(
-      () => discoverSelfHostedMediaOrigin(service.origin),
+    const discovered = await serializeOptionalMediaDiscovery(
+      () => discoverSelfHostedMedia(service.origin),
       isStillCurrent
     );
+    proposal = discovered?.mediaOrigin ?? null;
+    relayHost = discovered?.relayHost ?? null;
   } catch {
     console.warn('[connections] optional media discovery did not complete');
   }
@@ -1760,7 +1766,7 @@ async function preparePackagedSelfHostedSession(
       ? proposal
       : null;
   try {
-    await installSelectedSelfHostedRoute(service, mediaOrigin, isStillCurrent);
+    await installSelectedSelfHostedRoute(service, { mediaOrigin, relayHost }, isStillCurrent);
   } catch (error) {
     if (
       mediaOrigin === null ||
@@ -1769,7 +1775,7 @@ async function preparePackagedSelfHostedSession(
     ) {
       throw error;
     }
-    await installSelectedSelfHostedRoute(service, null, isStillCurrent);
+    await installSelectedSelfHostedRoute(service, { mediaOrigin: null, relayHost }, isStillCurrent);
   }
 }
 
@@ -3390,11 +3396,11 @@ async function checkInstalledMediaEndpoint(
 
 async function reloadWithMediaEndpoint(
   sender: ConnectionSender,
-  origin: string
+  media: SelfHostedMediaProposal
 ): Promise<SelfHostedMediaEndpointResult> {
   const { service } = sender;
   const isCurrent = () => isForegroundSender(sender);
-  const snapshot = await installSelectedSelfHostedRoute(service, origin, isCurrent);
+  const snapshot = await installSelectedSelfHostedRoute(service, media, isCurrent);
   if (!isCurrent() || selfHostedSessionRouteFor(service.session) !== snapshot) return 'denied';
   setImmediate(() => {
     const contents = sender.record.webContents;
@@ -3411,20 +3417,14 @@ async function reloadWithMediaEndpoint(
 
 async function restoreMediaEndpointAfterFailure(
   sender: ConnectionSender,
-  previousMediaOrigin: string | null | undefined
+  previous: SelfHostedMediaProposal | null
 ): Promise<void> {
   const { service } = sender;
-  if (
-    previousMediaOrigin === undefined ||
-    !isSenderCurrent(sender) ||
-    selfHostedSessionRouteFor(service.session)
-  ) {
+  if (previous === null || !isSenderCurrent(sender) || selfHostedSessionRouteFor(service.session)) {
     return;
   }
   try {
-    await installSelectedSelfHostedRoute(service, previousMediaOrigin, () =>
-      isSenderCurrent(sender)
-    );
+    await installSelectedSelfHostedRoute(service, previous, () => isSenderCurrent(sender));
   } catch {
     console.warn('[selfHosted:mediaEndpoint] previous route could not be restored');
   }
@@ -3437,11 +3437,15 @@ async function approveMediaEndpointForCall(
   const { service } = sender;
   if (mediaRouteUpdatesInFlight.has(service.serviceId)) return 'denied';
   mediaRouteUpdatesInFlight.add(service.serviceId);
-  const previousMediaOrigin = selfHostedSessionRouteFor(service.session)?.selectedMediaOrigin;
+  const active = selfHostedSessionRouteFor(service.session);
+  const previous = active && {
+    mediaOrigin: active.selectedMediaOrigin,
+    relayHost: active.relayHost,
+  };
   try {
     // The authenticated join can trigger a check, but it never chooses the authority.
-    const advertisedOrigin = await discoverSelfHostedMediaOrigin(service.origin);
-    if (advertisedOrigin !== origin || !isForegroundSender(sender)) return 'denied';
+    const advertised = await discoverSelfHostedMedia(service.origin);
+    if (advertised.mediaOrigin !== origin || !isForegroundSender(sender)) return 'denied';
     if (
       origin !== service.origin &&
       !(await approvePairedMedia(sender, service.origin, origin, true))
@@ -3449,10 +3453,10 @@ async function approveMediaEndpointForCall(
       return 'denied';
     }
     if (!isForegroundSender(sender)) return 'denied';
-    return await reloadWithMediaEndpoint(sender, origin);
+    return await reloadWithMediaEndpoint(sender, advertised);
   } catch {
     console.warn('[selfHosted:mediaEndpoint] selected media route was not installed');
-    await restoreMediaEndpointAfterFailure(sender, previousMediaOrigin);
+    await restoreMediaEndpointAfterFailure(sender, previous);
     return 'denied';
   } finally {
     mediaRouteUpdatesInFlight.delete(service.serviceId);

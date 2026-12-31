@@ -10,6 +10,7 @@ vi.mock('../../../src/main/selfHostedConnectBroker', () => ({
 
 import {
   isSelfHostedSessionOriginCurrent,
+  isSelfHostedSessionRequestAllowed,
   prepareSelfHostedSessionRoute,
   retireSelfHostedSessionRoute,
   selfHostedSessionRouteFor,
@@ -61,7 +62,11 @@ describe('the selected session route', () => {
 
     close.resolve();
     const installed = await installing;
-    expect(installed).toEqual({ apiOrigin: api, selectedMediaOrigin: media });
+    expect(installed).toEqual({
+      apiOrigin: api,
+      selectedMediaOrigin: media,
+      relayHost: null,
+    });
     expect(Object.isFrozen(installed)).toBe(true);
     expect(selfHostedSessionRouteFor(ses)).toBe(installed);
     expect(isSelfHostedSessionOriginCurrent(ses, 'https://other.example')).toBe(false);
@@ -81,6 +86,23 @@ describe('the selected session route', () => {
 
     expect(snapshot.selectedMediaOrigin).toBe(api);
     expect(h.startBroker).toHaveBeenCalledWith(expect.objectContaining({ authorities: [api] }));
+  });
+
+  it('hands the relay host to the broker without admitting web requests to it', async () => {
+    const ses = fakeSession() as unknown as Session;
+    h.startBroker.mockResolvedValueOnce(fakeBroker(43210));
+
+    const snapshot = await prepareSelfHostedSessionRoute(ses, api, {
+      ...setUp,
+      relayHost: 'turn.example',
+    });
+
+    expect(snapshot.relayHost).toBe('turn.example');
+    expect(h.startBroker).toHaveBeenCalledWith(
+      expect.objectContaining({ authorities: [api, media], relayHost: 'turn.example' })
+    );
+    expect(isSelfHostedSessionRequestAllowed(ses, 'https://turn.example:5349/')).toBe(false);
+    expect(isSelfHostedSessionRequestAllowed(ses, 'http://turn.example:3478/')).toBe(false);
   });
 
   it.each(['setProxy', 'forceReloadProxyConfig', 'closeAllConnections'] as const)(
@@ -122,7 +144,11 @@ describe('the selected session route', () => {
 
     oldProxy.resolve();
     await refused;
-    await expect(next).resolves.toEqual({ apiOrigin: api, selectedMediaOrigin: null });
+    await expect(next).resolves.toEqual({
+      apiOrigin: api,
+      selectedMediaOrigin: null,
+      relayHost: null,
+    });
     expect(session.setProxy.mock.calls[1][0].proxyRules).toBe(replacement.proxyUrl);
   });
 

@@ -14,6 +14,7 @@ import {
   selectEffectiveRegistrationPolicy,
   useClientConfigStore,
 } from '../ui/clientConfigStore';
+import { isEmailGateUndecided } from '../../services/system/hostedService';
 import {
   LINK_PREVIEW_POLICY_ENDPOINT,
   LINK_PREVIEW_POLICY_RESPONSE_KEY,
@@ -1023,8 +1024,9 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
-function syncUserAuthFlags(user: UserProfile | undefined): void {
-  if (!user) return;
+function syncEmailVerified(user: UserProfile): void {
+  // The subscription below applies the gate once the server's policy is known.
+  if (isEmailGateUndecided(user)) return;
   const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
   if (
     typeof user.email_verified === 'boolean' ||
@@ -1033,6 +1035,11 @@ function syncUserAuthFlags(user: UserProfile | undefined): void {
   ) {
     useAuthStore.getState().setEmailVerified(isEmailVerificationGateSatisfied(user, emailPolicy));
   }
+}
+
+function syncUserAuthFlags(user: UserProfile | undefined): void {
+  if (!user) return;
+  syncEmailVerified(user);
   if (typeof user.mfa_setup_required === 'boolean') {
     useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);
   }
@@ -1447,3 +1454,17 @@ export const useUserStore = wrapStore(
     )
   )
 );
+
+// Apply the email gate again when the server's policy arrives or changes after the profile.
+useClientConfigStore.subscribe((state, previous) => {
+  if (
+    state.serviceDescriptor === null ||
+    (previous.serviceDescriptor !== null &&
+      selectEffectiveRegistrationPolicy(state).emailPolicy ===
+        selectEffectiveRegistrationPolicy(previous).emailPolicy)
+  ) {
+    return;
+  }
+  const { user } = useUserStore.getState();
+  if (user && useAuthStore.getState().accessToken) syncEmailVerified(user);
+});

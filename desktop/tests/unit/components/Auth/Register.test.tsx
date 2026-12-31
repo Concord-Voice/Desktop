@@ -222,6 +222,33 @@ describe('Register', () => {
     expect(screen.getByText(/must confirm you are at least 16/)).toBeInTheDocument();
   });
 
+  it('shows the password match while typing, so pressing the button moves nothing', async () => {
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    const confirm = screen.getByPlaceholderText('Confirm your password');
+    await user.type(confirm, 'MySecurePassword123!');
+    expect(confirm).toHaveFocus();
+    expect(screen.getByText('✓ Passwords match')).toBeInTheDocument();
+  });
+
+  it('drops the mismatch error while the first password is corrected', async () => {
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    const password = screen.getByPlaceholderText('Create a strong password');
+    await user.type(password, 'MySecurePassword123');
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(password);
+    expect(screen.getByText('Passwords do not match')).toBeInTheDocument();
+    await user.type(password, '!');
+    expect(password).toHaveFocus();
+    expect(screen.queryByText('Passwords do not match')).not.toBeInTheDocument();
+    expect(screen.getByText('✓ Passwords match')).toBeInTheDocument();
+  });
+
   it('shows username hint with identity', async () => {
     const user = userEvent.setup();
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);

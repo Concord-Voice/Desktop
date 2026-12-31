@@ -7334,8 +7334,8 @@ describe('#86 connection-isolated main semantics', () => {
     const wasPackaged = packaged.isPackaged;
     packaged.isPackaged = true;
     const discover = vi
-      .spyOn(mediaProbeModule, 'discoverSelfHostedMediaOrigin')
-      .mockResolvedValue(media);
+      .spyOn(mediaProbeModule, 'discoverSelfHostedMedia')
+      .mockResolvedValue({ mediaOrigin: media, relayHost: 'turn.approval-owner.lan' });
     const record = vi
       .spyOn(mediaGrantsModule, 'recordSelfHostedMediaApproval')
       .mockReturnValue(true);
@@ -7369,6 +7369,7 @@ describe('#86 connection-isolated main semantics', () => {
       expect(record).toHaveBeenCalledWith(api, media, 'tier2');
       expect(isValidatedSelfHostedApiBase(media)).toBe(false);
       expect(selfHostedSessionRouteFor(session)?.selectedMediaOrigin).toBe(media);
+      expect(selfHostedSessionRouteFor(session)?.relayHost).toBe('turn.approval-owner.lan');
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(owner.wc.reload).toHaveBeenCalledOnce();
     } finally {

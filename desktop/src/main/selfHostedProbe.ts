@@ -13,6 +13,7 @@ import {
   type SelfHostedProbeResult,
 } from './ipcContract';
 import { isTier2DialApproved } from './selfHostedProfile';
+import { parseSelfHostedRelayHost } from './selfHostedConnectBroker';
 import {
   normalizeSelfHostedEndpoint,
   type NormalizedSelfHostedEndpoint,
@@ -131,11 +132,22 @@ export function parseSelfHostedMediaEndpoint(value: unknown): string | null {
   return normalized.ok ? normalized.apiBase : null;
 }
 
+export interface SelfHostedMediaProposal {
+  readonly mediaOrigin: string | null;
+  readonly relayHost: string | null;
+}
+
 /** A proposal only. The caller checks paired consent and the broker checks each numeric peer. */
-export async function discoverSelfHostedMediaOrigin(apiBase: string): Promise<string | null> {
-  const result = await probeSelfHostedServer(apiBase);
-  if (result.status !== 'ok') return null;
-  return parseAdvertisedMediaOrigin(result.clientConfig);
+export async function discoverSelfHostedMedia(
+  apiBase: string,
+  fetcher?: ProbeFetch
+): Promise<SelfHostedMediaProposal> {
+  const result = await probeSelfHostedServer(apiBase, fetcher);
+  if (result.status !== 'ok') return { mediaOrigin: null, relayHost: null };
+  return {
+    mediaOrigin: parseAdvertisedMediaOrigin(result.clientConfig),
+    relayHost: parseSelfHostedRelayHost(result.descriptor?.media.turn.host),
+  };
 }
 
 export function normalizeSelfHostedUrl(

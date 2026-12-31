@@ -268,7 +268,6 @@ const Register: React.FC<RegisterProps> = ({
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [passwordsMatch, setPasswordsMatch] = useState(false);
   const [negativeCertification, setNegativeCertification] =
     useState<NegativeCertificationResponse>('unanswered');
   const policy = useJurisdictionGateStore((state) => state.policy);
@@ -509,18 +508,24 @@ const Register: React.FC<RegisterProps> = ({
       if (field in errors && errors[field as keyof FormErrors]) {
         setErrors((prev) => ({ ...prev, [field]: undefined }));
       }
+      // The mismatch depends on both fields. Left until blur, its line would vanish under the pointer.
+      if (field === 'password' && errors.confirmPassword) {
+        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+      }
     };
 
-  /** Validate password match when either password field loses focus */
+  // Derived while typing, never on blur: pressing "Create Account" blurs the field, and a line
+  // that appears at that moment moves the button away from the pointer and loses the click.
+  const passwordsMatch =
+    formData.confirmPassword.length > 0 && formData.password === formData.confirmPassword;
+
+  /** Report a mismatch when either password field loses focus */
   const validatePasswordMatch = () => {
     if (formData.confirmPassword.length > 0) {
-      if (formData.password === formData.confirmPassword) {
-        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-        setPasswordsMatch(true);
-      } else {
-        setErrors((prev) => ({ ...prev, confirmPassword: 'Passwords do not match' }));
-        setPasswordsMatch(false);
-      }
+      setErrors((prev) => ({
+        ...prev,
+        confirmPassword: passwordsMatch ? undefined : 'Passwords do not match',
+      }));
     }
   };
 
@@ -710,9 +715,7 @@ const Register: React.FC<RegisterProps> = ({
               disabled={isSubmitting}
             />
             {errors.confirmPassword && <span className="form-error">{errors.confirmPassword}</span>}
-            {passwordsMatch && formData.confirmPassword.length > 0 && (
-              <span className="form-success">✓ Passwords match</span>
-            )}
+            {passwordsMatch && <span className="form-success">✓ Passwords match</span>}
           </div>
 
           {/* E2EE Info Banner */}
