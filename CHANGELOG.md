@@ -32,6 +32,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Security
+
+- **Build tools:** Updated the file-matching library used to build Desktop to address four new vulnerabilities in glob. The app itself does not contain it.
+
 ## [0.7.0] - 2026-12-31
 
 Your password no longer leaves your device when you sign in. Update every device, because older versions cannot sign in to your account after that. Screen shares that some viewers saw as black now show their picture, and settings pages and side panels are easier to use.
