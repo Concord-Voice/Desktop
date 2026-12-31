@@ -2185,6 +2185,48 @@ describe('sso IPC handlers', () => {
       expect(typeof deps.controlPlaneFetch).toBe('function');
     });
 
+    it.each(['google', 'apple'] as const)(
+      'passes a %s service invite code on',
+      async (provider) => {
+        const [handler, run] =
+          provider === 'google'
+            ? [googleSignInHandler, googleMocks.runGoogleSignIn]
+            : [appleSignInHandler, appleMocks.runAppleSignIn];
+        await handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, '  cvsi1.code  ');
+        expect(run).toHaveBeenLastCalledWith(
+          expect.objectContaining({ serviceInviteCode: 'cvsi1.code' })
+        );
+        run.mockClear();
+        for (const bad of [42, null, {}, '', '   ', 'x'.repeat(257)]) {
+          await expect(
+            (async () => handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, bad))()
+          ).rejects.toThrow(/invalid service invite code/i);
+        }
+        expect(run).not.toHaveBeenCalled();
+      }
+    );
+
+    it('ends an abandoned Apple sign-up only when Google needs its invite', async () => {
+      let finishApple!: (result: { kind: 'error'; code: 'sso_cancelled' }) => void;
+      appleMocks.runAppleSignIn.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishApple = resolve;
+        })
+      );
+      const event = { senderFrame: { url: TRUSTED } };
+      const apple = appleSignInHandler(event, SAAS_API_BASE, 'cvsi1.code');
+      await vi.waitFor(() => expect(appleMocks.runAppleSignIn).toHaveBeenCalled());
+      appleMocks.cancelActiveAppleFlow.mockClear();
+
+      await googleSignInHandler(event, SAAS_API_BASE);
+      expect(appleMocks.cancelActiveAppleFlow).not.toHaveBeenCalled();
+      await googleSignInHandler(event, SAAS_API_BASE, 'cvsi1.code');
+      expect(appleMocks.cancelActiveAppleFlow).toHaveBeenCalledTimes(1);
+
+      finishApple({ kind: 'error', code: 'sso_cancelled' });
+      await apple;
+    });
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';

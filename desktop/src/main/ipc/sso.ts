@@ -125,6 +125,14 @@ import { registerIpc } from './registry';
 /** A connection service's own session fetch (`sessionFetchFor`). */
 type SessionFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** Validate the optional invite code from the renderer. The value stays out of the error. */
+function parseServiceInviteCode(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  const code = typeof input === 'string' ? input.trim() : '';
+  if (code.length === 0 || code.length > 256) throw new Error('Invalid service invite code');
+  return code;
+}
+
 /**
  * Resolves any fetch-input shape to its URL string — String(input) on a
  * Request would coerce to '[object Request]' (sonar S6551). Typed via
@@ -1389,11 +1397,17 @@ export function registerSSOIPC(): void {
     'sso:appleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+        // An abandoned Google sign-up still holds the invite that this one needs.
+        if (serviceInviteCode !== undefined && flowOwner.google === sender.ref.connectionId) {
+          cancelActiveGoogleFlow();
+        }
         const oauthPolicy = resolveMainOAuthPolicy();
         return runAppleSignIn({
           apiBase,
+          serviceInviteCode,
           oauthPolicy,
           // The service's own session fetch + credentials:'include' (NOT Node's
           // fetch): the /session response sets the refresh-token cookie, which must
@@ -1424,7 +1438,8 @@ export function registerSSOIPC(): void {
           appleTokenCall,
           verifyIdToken: verifyAppleIDToken,
         });
-      }),
+      });
+    },
     { refusal: rejectUntrusted('sso:appleSignIn') }
   );
 
@@ -1437,8 +1452,13 @@ export function registerSSOIPC(): void {
     'sso:googleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+        // An abandoned Apple sign-up still holds the invite that this one needs.
+        if (serviceInviteCode !== undefined && flowOwner.apple === sender.ref.connectionId) {
+          cancelActiveAppleFlow();
+        }
         const oauthPolicy = resolveMainOAuthPolicy();
         const googlePolicy = resolveGoogleOAuthPolicy(apiBase, oauthPolicy);
         let clientSecret: string | undefined;
@@ -1449,6 +1469,7 @@ export function registerSSOIPC(): void {
         }
         return runGoogleSignIn({
           apiBase,
+          serviceInviteCode,
           oauthPolicy,
           clientSecret,
           // The service's session fetch + credentials:'include' so /session's
@@ -1471,7 +1492,8 @@ export function registerSSOIPC(): void {
           googleTokenCall,
           verifyIdToken: verifyGoogleIDToken,
         });
-      }),
+      });
+    },
     { refusal: rejectUntrusted('sso:googleSignIn') }
   );
 
