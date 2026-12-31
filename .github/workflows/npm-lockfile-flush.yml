@@ -167,7 +167,7 @@ jobs:
 
           # Name every locked package except glob and minimatch. A bare `npm update`
           # re-resolves glob and minimatch too, and npm (11.21) then replaces the
-          # file: compat adapters in desktop/tools/ with registry glob 14 and
+          # file: compat adapters in desktop/tools/ with registry glob 15 and
           # minimatch 11, which the DROPPED check below rejects. Naming the rest
           # keeps those nodes as locked.
           # ponytail: registry glob/minimatch copies (and aliases such as

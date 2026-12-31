@@ -2,6 +2,12 @@
   "//": "Accepted override-range skews — see scripts/security/override-range-lint.mjs. Each row is a consumer that resolves OUTSIDE the range it declares, because an `overrides` entry forces it there. Rows are matched on the full tuple, so a new consumer or a changed range/resolution is reported even for a package already listed here. Prune a row when the lint reports it as no longer occurring. Regenerate: node scripts/security/override-range-lint.mjs --dir <pkg> --update-baseline",
   "accepted": [
     {
+      "consumer": "node_modules/@electron/asar",
+      "dep": "glob",
+      "range": "^14.0.2",
+      "resolved": "15.0.14"
+    },
+    {
       "consumer": "node_modules/@electron/rebuild",
       "dep": "node-gyp",
       "range": "^12.2.0",
