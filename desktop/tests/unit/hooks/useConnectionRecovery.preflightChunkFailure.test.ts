@@ -1,6 +1,5 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 
@@ -44,7 +43,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   useConnectionStore.getState().reset();
-  useAuthStore.setState({ accessToken: 'token' });
   useVoiceStore.setState({ activeChannelId: null, connectionState: 'disconnected' });
   mockGetState.mockReturnValue('DISCONNECTED');
 });

@@ -129,6 +129,7 @@ vi.mock('@/renderer/services/auth/passwordProof', () => ({
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { ensureMachineId } from '@/renderer/services/system/apiClient';
+import { credentialChangeInFlight } from '@/renderer/services/system/credentialChangeHold';
 import { E2EEInitTeardownError } from '@/renderer/services/e2ee/e2eeErrors';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
@@ -412,6 +413,8 @@ describe('userStore - changePassword', () => {
     await vi.waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2));
 
     const postSignal = (mockApiFetch.mock.calls[1]?.[1] as RequestInit | undefined)?.signal;
+    // The server closes the chat socket before it answers this POST.
+    expect(credentialChangeInFlight()).toBe(true);
     useUserStore.getState().clearUser();
 
     expect(postSignal?.aborted).toBe(true);
@@ -425,6 +428,7 @@ describe('userStore - changePassword', () => {
       success: false,
       error: 'Password change was cancelled',
     });
+    expect(credentialChangeInFlight()).toBe(false);
     expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(preferencesSyncService.pushPreferences).not.toHaveBeenCalled();
     expect(usePresenceOverrideStore.getState().appliedVersion).toBe(7);

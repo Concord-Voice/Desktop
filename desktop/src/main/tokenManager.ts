@@ -1169,7 +1169,9 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
           const mfaResult = await tryParseMfaChallenge(response, owner.apiBase, signal);
           if (mfaResult) return { result: mfaResult, owner };
           console.warn(`[TokenManager] Refresh failed: HTTP ${response.status}`);
-          const rejected = response.status === 401 || response.status === 403;
+          // A refusal of replaced credentials says nothing about the current ones.
+          const rejected =
+            isCredentialOwnerCurrent(owner) && (response.status === 401 || response.status === 403);
           return {
             result: { status: 'refresh_failed', ...(rejected && { rejected }) },
             owner,

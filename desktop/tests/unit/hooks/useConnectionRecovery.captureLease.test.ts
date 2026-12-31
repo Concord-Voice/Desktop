@@ -115,7 +115,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   useConnectionStore.getState().reset();
-  useAuthStore.setState({ accessToken: 'token' });
   useVoiceStore.setState({ activeChannelId: null, connectionState: 'disconnected' });
   useUserStore.setState({ fetchUser: vi.fn().mockResolvedValue(undefined) } as never);
   getVoiceActionGeneration.mockImplementation(() => 0);

@@ -7,6 +7,7 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { ConnectionState } from '@/renderer/services/messaging/websocketService';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -112,6 +113,13 @@ describe('useWebSocket', () => {
       mockWsService.disconnect.mockClear();
       unmount();
       expect(mockWsService.disconnect).toHaveBeenCalled();
+    });
+
+    it('leaves no connection screen for the next sign-in when a sign-out unmounts it', () => {
+      const { unmount } = renderHook(() => useWebSocket());
+      useConnectionStore.getState().enterRecoveryA();
+      unmount();
+      expect(useConnectionStore.getState().phase).toBe('stable');
     });
 
     // Regression for the JWT-refresh churn: previously every accessToken

@@ -20,6 +20,7 @@ import {
   type RuntimeServerSelection,
 } from './runtimeServerBase';
 import { recordChallengeIssuer } from './challengeIssuer';
+import { credentialChangeInFlight } from './credentialChangeHold';
 import { getAttestationTokenSafe } from './attestationToken';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
@@ -84,11 +85,11 @@ interface RefreshCooldown {
 
 let refreshCooldown: RefreshCooldown | null = null;
 /**
- * The auth generation whose refresh was refused for good: the server rejected the
- * refresh token, none is left, or the user cancelled the MFA challenge. A network
- * or server error is not a refusal.
+ * The access token whose latest refresh was refused: the server rejected the refresh
+ * token, none is left, or the user cancelled the MFA challenge. A network or server
+ * error is not a refusal. Any rotation, main's own included, makes it stale.
  */
-let refusedRefreshGeneration: number | null = null;
+let refusedRefreshToken: string | null = null;
 
 /**
  * Decode the `exp` claim from a JWT access token without a library.
@@ -182,7 +183,7 @@ export function stopProactiveRefresh(): void {
 /** Reset rate limiter state (for tests only). */
 export function _resetRefreshState(): void {
   refreshCooldown = null;
-  refusedRefreshGeneration = null;
+  refusedRefreshToken = null;
   cachedMachineIds.clear();
   stopProactiveRefresh();
 }
@@ -399,7 +400,7 @@ async function handleMfaChallengeIfNeeded(
     );
   if (!authLifecycleIsCurrent(lifecycle)) return null;
   if (!mfaResult.verified) {
-    refusedRefreshGeneration = lifecycle.authGeneration;
+    refusedRefreshToken = lifecycle.accessToken;
     return null;
   }
 
@@ -442,6 +443,7 @@ async function handleMfaChallengeIfNeeded(
 async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<string | null> {
   if (!globalThis.electron?.refreshToken) return null;
 
+  refusedRefreshToken = null;
   // Taken before the request leaves. The selection can move while it is out,
   // and a challenge it returns belongs to the server it was sent under.
   const refreshSelection = captureRuntimeServerSelection();
@@ -454,7 +456,7 @@ async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<st
     return result.accessToken;
   }
   if (result.rejected || result.status === 'no_token') {
-    refusedRefreshGeneration = lifecycle.authGeneration;
+    refusedRefreshToken = lifecycle.accessToken;
     return null;
   }
 
@@ -474,10 +476,7 @@ export async function refreshAccessToken(): Promise<string | null> {
 
   const promise = performTokenRefresh(lifecycle)
     .then((token) => {
-      if (token !== null) {
-        refusedRefreshGeneration = null;
-        updateRefreshCooldownOwner(lifecycle);
-      }
+      if (token !== null) updateRefreshCooldownOwner(lifecycle);
       return token;
     })
     .finally(() => {
@@ -929,14 +928,17 @@ async function attempt401TokenRefresh(
  * Recover from a 401 on the ws-ticket request, which does not go through apiFetch.
  * A new token reaches the socket through the auth store. The socket retries on a
  * timer with no user action, so unlike apiFetch it signs out only when the refresh
- * was refused, never because the network or the server failed during the refresh.
+ * was refused, never because the network or the server failed during the refresh, and
+ * never while a password or email change is about to replace the session.
  */
 export async function recoverFromSocketTicket401(token: string): Promise<void> {
   const lifecycle = captureAuthLifecycle();
   // The token rotated while the ticket request was out. The next attempt uses the new one.
-  if (lifecycle.accessToken !== token) return;
+  if (lifecycle.accessToken !== token || credentialChangeInFlight()) return;
+  const serverSelection = captureRuntimeServerSelection();
   await attempt401TokenRefresh(lifecycle);
-  if (refusedRefreshGeneration === lifecycle.authGeneration) handleRefreshFailure(lifecycle);
+  if (!runtimeServerSelectionIsCurrent(serverSelection) || credentialChangeInFlight()) return;
+  if (refusedRefreshToken === token) handleRefreshFailure(lifecycle);
 }
 
 async function build401RetryHeaders(

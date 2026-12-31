@@ -72,9 +72,9 @@ export async function runPreflight(): Promise<DiagnosticResults> {
   // 3. Token validity — attempt refresh via main process IPC.
   //    NOTE: no short-circuit on `serverReachable`. Refresh may use a
   //    different network path (e.g., cached creds) and is worth attempting.
-  //    NOTE on sessionRevoked: `performRefresh` maps every failure mode
-  //    (HTTP 401, HTTP 500, network unreachable) to `refresh_failed` →
-  //    null. We can only claim "session revoked" when we have positive
+  //    NOTE on sessionRevoked: `refreshAccessToken` returns null for every
+  //    failure mode (HTTP 401, HTTP 500, network unreachable). Main marks a
+  //    401/403 with `rejected` (v53), but this check does not see it. We can only claim "session revoked" when we have positive
   //    evidence — i.e., the server was reachable for /health AND refresh
   //    refused our credentials. If serverReachable is false, refresh
   //    failure is more likely a network artifact than a real revocation;

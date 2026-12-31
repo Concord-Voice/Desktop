@@ -3,20 +3,18 @@
  * sign-out. Runs the real service, API client, auth store and reset primitives;
  * only the network and the main-process refresh are stubbed.
  */
-import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useConnectionRecovery } from '@/renderer/hooks/voice/useConnectionRecovery';
-import { ConnectionState, WebSocketService } from '@/renderer/services/messaging/websocketService';
+import { WebSocketService } from '@/renderer/services/messaging/websocketService';
 import {
   _resetRefreshState,
   configureRefreshFailureReset,
   refreshAccessToken,
 } from '@/renderer/services/system/apiClient';
+import { holdForCredentialChange } from '@/renderer/services/system/credentialChangeHold';
 import { gracefulReset, nuclearReset } from '@/renderer/services/system/resetService';
 import { resetRuntimeServerBase } from '@/renderer/services/system/runtimeServerBase';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useMFAChallengeStore } from '@/renderer/stores/auth/mfaChallengeStore';
-import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 const TEN_MINUTES = 10 * 60_000;
@@ -29,6 +27,12 @@ describe('WebSocketService with an expired or revoked session', () => {
 
   const ticketRequests = () =>
     fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/ws-ticket')).length;
+
+  /** What a refresh does to the store: a new token in the same auth generation. */
+  const rotateTo = (token: string) => {
+    const { authGeneration, sessionId } = useAuthStore.getState();
+    useAuthStore.getState().rotateAuthCredentials(authGeneration, token, sessionId);
+  };
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -108,21 +112,102 @@ describe('WebSocketService with an expired or revoked session', () => {
     expect(ticketRequests()).toBe(1);
   });
 
-  it('leaves no connection screen behind when the sign-out happens in the grace period', async () => {
+  it('clears the stored tokens too when the user did not ask to be remembered', async () => {
+    useAuthStore.getState().setRememberMe(false);
+    const clearTokens = vi.fn();
+    Object.assign(globalThis.electron as object, { clearTokens });
     refreshToken.mockResolvedValue({ status: 'refresh_failed', rejected: true });
-    const { result } = renderHook(() => useConnectionRecovery(service, async () => {}));
 
-    result.current(ConnectionState.RECONNECTING);
     service.connect('stale-token');
     await vi.advanceTimersByTimeAsync(TEN_MINUTES);
 
     expect(useAuthStore.getState().accessToken).toBeNull();
-    expect(useConnectionStore.getState().phase).toBe('stable');
+    expect(clearTokens).toHaveBeenCalled();
+    expect(ticketRequests()).toBe(1);
+  });
+
+  it('does not refresh when the token rotated while the ticket request was out', async () => {
+    let respond: (res: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (respond = resolve)));
+    unsubscribe();
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(0);
+
+    rotateTo('fresh-token');
+    respond(new Response('{}', { status: 401 }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(refreshToken).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().accessToken).toBe('fresh-token');
+  });
+
+  it('keeps the next account signed in when the last one has its refresh refused', async () => {
+    let refuse: (result: object) => void = () => {};
+    refreshToken.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)));
+    unsubscribe();
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshToken).toHaveBeenCalledOnce();
+
+    useAuthStore.getState().beginAuthLifecycle('other-account', 'session-2');
+    refuse({ status: 'refresh_failed', rejected: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(useAuthStore.getState().accessToken).toBe('other-account');
+  });
+
+  it('forgets a refusal once the main process has renewed the token itself', async () => {
+    refreshToken.mockResolvedValueOnce({ status: 'refresh_failed', rejected: true });
+    await refreshAccessToken();
+    rotateTo('pushed-token');
+
+    refreshToken.mockResolvedValue({ status: 'refresh_failed' });
+    await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+
+    expect(ticketRequests()).toBeGreaterThan(1);
+    expect(useAuthStore.getState().accessToken).toBe('pushed-token');
+  });
+
+  it('waits for a password or email change before it acts on a refused ticket', async () => {
+    refreshToken.mockResolvedValue({ status: 'refresh_failed', rejected: true });
+    const release = holdForCredentialChange();
+
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refreshToken).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().accessToken).toBe('stale-token');
+
+    release();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(useAuthStore.getState().accessToken).toBeNull();
+  });
+
+  it('does not sign out when a change starts while the refresh is out', async () => {
+    let refuse: (result: object) => void = () => {};
+    refreshToken.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)));
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const release = holdForCredentialChange();
+    refuse({ status: 'refresh_failed', rejected: true });
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+
+    expect(useAuthStore.getState().accessToken).toBe('stale-token');
   });
 
   it('stays signed in through a failed refresh and connects with the next token', async () => {
     refreshToken.mockResolvedValueOnce({ status: 'refresh_failed' });
     refreshToken.mockResolvedValue({ status: 'ok', accessToken: 'fresh-token' });
+    fetchMock.mockImplementation(async (_url, init: RequestInit) =>
+      new Headers(init.headers).get('Authorization') === 'Bearer fresh-token'
+        ? Response.json({ ticket: 'ticket-1' })
+        : new Response('{}', { status: 401 })
+    );
+    const socket = vi.fn(function (this: object) {
+      Object.assign(this, { close: vi.fn(), send: vi.fn(), readyState: 0 });
+    });
+    vi.stubGlobal('WebSocket', socket);
 
     service.connect('stale-token');
     await vi.advanceTimersByTimeAsync(5_000);
@@ -130,7 +215,7 @@ describe('WebSocketService with an expired or revoked session', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(useAuthStore.getState().accessToken).toBe('fresh-token');
-    const lastTicket = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
-    expect(new Headers(lastTicket.headers).get('Authorization')).toBe('Bearer fresh-token');
+    expect(refreshToken).toHaveBeenCalledTimes(2);
+    expect(String((socket.mock.calls[0] as unknown[])[0])).toContain('ticket=ticket-1');
   });
 });

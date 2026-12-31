@@ -198,13 +198,6 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
   const store = useConnectionStore.getState();
   if (store.phase !== 'grace_period') return;
 
-  // Signed out during the grace period: there is no session to diagnose, and a
-  // leftover phase would show the connection screen over the next sign-in.
-  if (useAuthStore.getState().accessToken === null) {
-    store.reset();
-    return;
-  }
-
   store.enterPreflight();
 
   // #803: the grace period expired with the socket still down — a genuine sustained
@@ -248,6 +241,9 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
     () => import('../../services/system/recoveryService'),
     async ({ runPreflight }) => {
       const diag = await runPreflight();
+      // A sign-out or a reconnect during the diagnostics has reset the phase.
+      // Acting on them now would leave the connection screen up for no reason.
+      if (useConnectionStore.getState().phase !== 'preflight') return;
       store.setDiagnostics(diag);
 
       if (diag.sessionRevoked) {

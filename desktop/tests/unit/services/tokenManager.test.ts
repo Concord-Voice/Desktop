@@ -1749,6 +1749,16 @@ describe.each([
       expect(r2).toEqual(r3);
     });
 
+    it('does not call a refusal of replaced credentials a refusal of the session', async () => {
+      let refuse: (response: Response) => void = () => {};
+      mockNetFetch.mockReturnValueOnce(new Promise<Response>((resolve) => (refuse = resolve)));
+      storeRefreshToken({ refreshToken: 'rt-old', rememberMe: false, apiBase: origin });
+      const oldRefresh = performRefresh();
+      storeRefreshToken({ refreshToken: 'rt-new', rememberMe: false, apiBase: origin });
+      refuse(new Response('Unauthorized', { status: 401 }));
+      await expect(oldRefresh).resolves.toEqual({ status: 'refresh_failed' });
+    });
+
     it('refreshes a successor owner while its predecessor is still in flight', async () => {
       const oldApiBase = origin;
       const successorApiBase = 'https://successor.example';

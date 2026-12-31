@@ -1,6 +1,5 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 
@@ -73,11 +72,11 @@ import { gracefulReset, recoveryReset } from '@/renderer/services/system/resetSe
 import { hydratePostLogin } from '@/renderer/services/system/postLoginHydration';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { voiceService } from '@/renderer/services/voice/voiceService';
+import { runPreflight, type DiagnosticResults } from '@/renderer/services/system/recoveryService';
 
 beforeEach(() => {
   vi.clearAllMocks();
   useConnectionStore.getState().reset();
-  useAuthStore.setState({ accessToken: 'token' });
   useVoiceStore.setState({
     activeChannelId: null,
     connectionState: 'disconnected',
@@ -120,6 +119,37 @@ describe('useConnectionRecovery', () => {
 
     expect(voiceService.emergencyCleanup).not.toHaveBeenCalled();
     expect(useConnectionStore.getState().pendingVoiceRejoin).toBeNull();
+  });
+
+  it('ignores diagnostics that finish after a sign-out reset the phase', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish: (diagnostics: DiagnosticResults) => void = () => {};
+      vi.mocked(runPreflight).mockReturnValueOnce(
+        new Promise<DiagnosticResults>((resolve) => (finish = resolve))
+      );
+      const { result } = renderHook(() =>
+        useConnectionRecovery(mockWsService as never, validateEpochs)
+      );
+      result.current('RECONNECTING' as never);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.dynamicImportSettled();
+      expect(runPreflight).toHaveBeenCalled();
+
+      useConnectionStore.getState().reset();
+      finish({
+        internet: 'ok',
+        serverReachable: 'ok',
+        tokenValid: 'failed',
+        rendererStable: 'ok',
+        sessionRevoked: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(useConnectionStore.getState().phase).toBe('stable');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not start grace period if already in recovery', () => {

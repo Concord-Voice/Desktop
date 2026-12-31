@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import BackupEmailsSection, {
   type BackupEmailItem,
 } from '@/renderer/components/Settings/BackupEmailsSection';
+import { credentialChangeInFlight } from '@/renderer/services/system/credentialChangeHold';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 
 const mockApiFetch = vi.hoisted(() => vi.fn());
@@ -372,9 +373,12 @@ describe('BackupEmailsSection', () => {
     fireEvent.click(confirm);
     expect(confirm).toBeDisabled();
     await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(1));
+    // The server closes the chat socket before it answers a confirmed change.
+    expect(credentialChangeInFlight()).toBe(true);
     respond(jsonRes({ error: 'Invalid code' }, 400));
     expect(await screen.findByText(/Invalid code/i)).toBeInTheDocument();
     expect(mockApiFetch).toHaveBeenCalledTimes(1);
     expect(confirm).toBeEnabled();
+    expect(credentialChangeInFlight()).toBe(false);
   });
 });
