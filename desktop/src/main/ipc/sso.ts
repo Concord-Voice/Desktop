@@ -125,6 +125,14 @@ import { registerIpc } from './registry';
 /** A connection service's own session fetch (`sessionFetchFor`). */
 type SessionFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** Validate the optional invite code from the renderer. The value stays out of the error. */
+function parseServiceInviteCode(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  const code = typeof input === 'string' ? input.trim() : '';
+  if (code.length === 0 || code.length > 256) throw new Error('Invalid service invite code');
+  return code;
+}
+
 /**
  * Resolves any fetch-input shape to its URL string — String(input) on a
  * Request would coerce to '[object Request]' (sonar S6551). Typed via
@@ -294,13 +302,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** 32 bytes in base64url. Keeps a password from going out in place of the login secret. */
+const isLoginSecret = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+
 function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegistrationPayload {
   return (
     isRecord(value) &&
     isProvider(value.provider) &&
     isBoundedString(value.ssoToken, 8192) &&
     isBoundedString(value.username, 128) &&
-    isBoundedString(value.passphrase, 1024) &&
+    isLoginSecret(value.auth) &&
+    isBoundedString(value.credentialDescriptor, 1024) &&
     isBoundedString(value.wrappedPrivateKey, 16_384) &&
     isBoundedString(value.keyDerivationSalt, 1024) &&
     isBoundedString(value.publicKey, 8192) &&
@@ -314,7 +327,7 @@ function isCompleteLinkPayload(value: unknown): value is SSOCompleteLinkPayload 
     isRecord(value) &&
     isProvider(value.provider) &&
     isBoundedString(value.ssoToken, 8192) &&
-    isBoundedString(value.password, 1024)
+    isLoginSecret(value.auth)
   );
 }
 
@@ -418,6 +431,7 @@ function sanitizeCompletionErrorBody(value: unknown): SSOCompletionErrorBody | u
   if (!isRecord(value)) return undefined;
   const body: SSOCompletionErrorBody = {};
   if (isBoundedString(value.error_code, 256)) body.error_code = value.error_code;
+  if (value.credential_upgrade_required === true) body.credential_upgrade_required = true;
   if (isBoundedString(value.error, 2048)) body.error = value.error;
   if (isBoundedString(value.detail, 4096)) body.detail = value.detail;
   if (
@@ -1211,7 +1225,9 @@ export function registerSSOIPC(): void {
       return completeSSO(sender, completion, 'complete-registration', {
         sso_token: payload.ssoToken,
         username: payload.username,
-        password: payload.passphrase,
+        password: payload.auth,
+        credential_descriptor: payload.credentialDescriptor,
+        key_derivation_alg: 'split-auth-wrap-v1',
         wrapped_private_key: payload.wrappedPrivateKey,
         key_derivation_salt: payload.keyDerivationSalt,
         public_key: payload.publicKey,
@@ -1251,7 +1267,7 @@ export function registerSSOIPC(): void {
       }
       return completeSSO(sender, completion, 'complete-link', {
         sso_token: payload.ssoToken,
-        password: payload.password,
+        password: payload.auth,
       });
     },
     { refusal: rejectUntrusted('sso:completeLink') }
@@ -1381,11 +1397,13 @@ export function registerSSOIPC(): void {
     'sso:appleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
         const oauthPolicy = resolveMainOAuthPolicy();
         return runAppleSignIn({
           apiBase,
+          serviceInviteCode,
           oauthPolicy,
           // The service's own session fetch + credentials:'include' (NOT Node's
           // fetch): the /session response sets the refresh-token cookie, which must
@@ -1416,7 +1434,8 @@ export function registerSSOIPC(): void {
           appleTokenCall,
           verifyIdToken: verifyAppleIDToken,
         });
-      }),
+      });
+    },
     { refusal: rejectUntrusted('sso:appleSignIn') }
   );
 
@@ -1429,8 +1448,9 @@ export function registerSSOIPC(): void {
     'sso:googleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
         const oauthPolicy = resolveMainOAuthPolicy();
         const googlePolicy = resolveGoogleOAuthPolicy(apiBase, oauthPolicy);
         let clientSecret: string | undefined;
@@ -1441,6 +1461,7 @@ export function registerSSOIPC(): void {
         }
         return runGoogleSignIn({
           apiBase,
+          serviceInviteCode,
           oauthPolicy,
           clientSecret,
           // The service's session fetch + credentials:'include' so /session's
@@ -1463,7 +1484,8 @@ export function registerSSOIPC(): void {
           googleTokenCall,
           verifyIdToken: verifyGoogleIDToken,
         });
-      }),
+      });
+    },
     { refusal: rejectUntrusted('sso:googleSignIn') }
   );
 

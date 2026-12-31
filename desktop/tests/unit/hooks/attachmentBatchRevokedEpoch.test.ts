@@ -14,11 +14,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import {
-  generateRegistrationKeys,
-  generateChannelKey,
-  wrapChannelKey,
-} from '@/renderer/utils/crypto/crypto';
+import { generateChannelKey, wrapChannelKey } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { decryptFile } from '@/renderer/utils/crypto/attachmentCrypto';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';

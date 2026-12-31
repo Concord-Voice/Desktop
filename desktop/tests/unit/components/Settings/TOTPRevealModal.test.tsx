@@ -1,3 +1,4 @@
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -7,6 +8,10 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import TOTPRevealModal from '@/renderer/components/Settings/TOTPRevealModal';
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
 }));
@@ -48,6 +53,7 @@ describe('TOTPRevealModal', () => {
     useAuthStore.getState().setAccessToken('mock-token');
   });
   afterEach(() => {
+    confirmation.stopped = null;
     vi.useRealTimers();
   });
 
@@ -57,7 +63,9 @@ describe('TOTPRevealModal', () => {
 
     expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
     expect(screen.getByRole('figure', { name: 'QR code for Work app' })).toBeInTheDocument();
-    expect(bodiesTo(mockApiFetch, PATH)).toEqual([{ password: 'fixture-pw', code: '123456' }]); // pragma: allowlist secret
+    expect(bodiesTo(mockApiFetch, PATH)).toEqual([
+      { password: proofOf('fixture-pw'), code: '123456' },
+    ]);
     expect(onVerified).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onClose).toHaveBeenCalledOnce();
@@ -85,6 +93,16 @@ describe('TOTPRevealModal', () => {
     expect(screen.getByLabelText('Digit 1')).toHaveValue('');
     expect(screen.getByLabelText('Digit 1')).toHaveFocus();
     expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  it('says why nothing was sent and keeps the unused code', async () => {
+    confirmation.stopped = 'Sign in again.';
+    open();
+    fillAndSubmit();
+
+    expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Digit 1')).toHaveValue('1');
+    expect(mockApiFetch).not.toHaveBeenCalled();
   });
 
   it.each([

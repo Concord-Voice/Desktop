@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch, ensureMachineId } from '../../services/system/apiClient';
+import { holdForCredentialChange } from '../../services/system/credentialChangeHold';
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
@@ -286,6 +287,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   const handleConfirmPrimaryChange = async () => {
     if (!primaryChangeId || confirmingPrimary) return;
     const context = captureApiRequestContext();
+    const releaseHold = holdForCredentialChange();
     setError('');
     setConfirmingPrimary(true);
     try {
@@ -332,6 +334,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
         setError('Failed to confirm primary email change');
       }
     } finally {
+      releaseHold();
       setConfirmingPrimary(false);
     }
   };

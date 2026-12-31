@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithPassword, stoppedMessage } from '../../services/auth/confirmPassword';
 import {
   apiFetchInContext,
   isAbortError,
@@ -98,7 +99,8 @@ export class PhoneMfaRequestError extends Error {
   }
 }
 
-function responseError(response: Response, body: unknown, fallback: string): PhoneMfaRequestError {
+function responseError(response: Response, body: unknown, text: string): PhoneMfaRequestError {
+  const fallback = stoppedMessage(response) ?? text;
   const delay = response.headers.get('Retry-After');
   const retryAt = delay && /^\d+$/.test(delay) ? Date.now() + Number(delay) * 1000 : null;
   const refusal = classifyStepUpRefusal(response.status, body);
@@ -115,17 +117,14 @@ function responseError(response: Response, body: unknown, fallback: string): Pho
 async function request(
   action: '' | '/setup' | '/retry' | '/verify' | '/disable',
   context: ApiRequestContext,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  password = ''
 ) {
-  const init: RequestInit = body
-    ? {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }
-    : { method: 'GET', cache: 'no-store' };
+  const path = '/api/v1/mfa/phone' + action;
   try {
-    const response = await apiFetchInContext('/api/v1/mfa/phone' + action, init, context);
+    const response = body
+      ? await fetchWithPassword(path, 'POST', body, 'password', password, context)
+      : await apiFetchInContext(path, { method: 'GET', cache: 'no-store' }, context);
     const payload: unknown =
       response.status === 204 ? null : await response.json().catch(() => null);
     return { response, payload };
@@ -154,9 +153,10 @@ export async function getPhoneMfaStatus(context: ApiRequestContext): Promise<Pho
 async function requestOperation(
   action: '/setup' | '/retry',
   body: Record<string, unknown> & { route: PhoneRoute },
-  context: ApiRequestContext
+  context: ApiRequestContext,
+  password?: string
 ): Promise<PhoneMfaOperation> {
-  const { response, payload } = await request(action, context, body);
+  const { response, payload } = await request(action, context, body, password);
   // SMTP may fail after a confirmed phone send. Only a structured 503 can
   // resume that enrollment. A new setup would create a competing operation.
   const partial = response.status === 503;
@@ -201,9 +201,7 @@ interface StepUp {
   mfaCode: string | undefined;
 }
 
-function credentials(input: StepUp) {
-  return { password: input.password, ...(input.mfaCode ? { mfa_code: input.mfaCode } : {}) };
-}
+const mfaField = (input: StepUp) => (input.mfaCode ? { mfa_code: input.mfaCode } : {});
 
 export function startPhoneMfaEnrollment(
   input: StepUp & { phone: string; route: PhoneRoute; consentVersion: string },
@@ -212,13 +210,14 @@ export function startPhoneMfaEnrollment(
   return requestOperation(
     '/setup',
     {
-      ...credentials(input),
+      ...mfaField(input),
       phone: input.phone,
       route: input.route,
       consent_version: input.consentVersion,
       consented: true,
     },
-    context
+    context,
+    input.password
   );
 }
 
@@ -252,7 +251,7 @@ export async function verifyPhoneMfaEnrollment(
 }
 
 export async function disablePhoneMfa(input: StepUp, context: ApiRequestContext): Promise<void> {
-  const { response, payload } = await request('/disable', context, credentials(input));
+  const { response, payload } = await request('/disable', context, mfaField(input), input.password);
   if (response.status !== 204) {
     throw responseError(response, payload, 'Phone verification could not be removed.');
   }

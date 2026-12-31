@@ -26,11 +26,8 @@
  * asserts the client is correct anyway rather than depending on it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import {
-  generateRegistrationKeys,
-  generateChannelKey,
-  wrapChannelKey,
-} from '@/renderer/utils/crypto/crypto';
+import { generateChannelKey, wrapChannelKey } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 

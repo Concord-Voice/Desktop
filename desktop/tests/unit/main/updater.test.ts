@@ -59,6 +59,7 @@ const mockRestoreRefreshToken = vi.hoisted(() =>
     status: 'no_session',
   }))
 );
+const mockRestoreE2EEKeys = vi.hoisted(() => vi.fn(async () => null));
 const mockPerformRefresh = vi.hoisted(() => vi.fn(async () => ({ status: 'failed' as const })));
 const mockGetApiBaseUrl = vi.hoisted(() => vi.fn(() => 'https://api.concordvoice.chat'));
 const mockGetAttestationSession = vi.hoisted(() => vi.fn(() => null));
@@ -84,6 +85,7 @@ vi.mock('../../../src/main/tokenManager', () => ({
   custodyFor: vi.fn(() => ({
     getCachedAccessToken: mockGetCachedAccessToken,
     restoreRefreshToken: mockRestoreRefreshToken,
+    restoreE2EEKeys: mockRestoreE2EEKeys,
     performRefresh: mockPerformRefresh,
   })),
 }));
@@ -2326,6 +2328,10 @@ describe('updater', () => {
       });
       expect(mockRestoreRefreshToken).toHaveBeenCalledTimes(1);
       expect(mockPerformRefresh).toHaveBeenCalledTimes(1);
+      // The saved public key is stored before the first request.
+      expect(mockRestoreE2EEKeys.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPerformRefresh.mock.invocationCallOrder[0]
+      );
       expect(outcome).toBe('checked');
       expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
     });

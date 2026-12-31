@@ -51,7 +51,10 @@ vi.mock('@/renderer/services/system/preferencesSync', () => ({
   },
 }));
 vi.mock('@/renderer/stores/ui/clientConfigStore', () => ({
-  useClientConfigStore: { getState: () => ({ serverCapabilities: mocks.serverCapabilities }) },
+  useClientConfigStore: {
+    getState: () => ({ serverCapabilities: mocks.serverCapabilities }),
+    subscribe: vi.fn(),
+  },
 }));
 vi.mock('@/renderer/stores/ui/linkPreviewStore', () => ({
   useLinkPreviewStore: { getState: () => mocks.linkPreviewState },

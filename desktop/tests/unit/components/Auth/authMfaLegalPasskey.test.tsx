@@ -369,9 +369,11 @@ describe('Auth, Legal Policy, Mobile Policy, Passkey & Signup MFA UI', () => {
     mockGetAssertion.mockResolvedValueOnce(mockCred);
     fireEvent.click(screen.getByRole('button', { name: /Sign in with a passkey/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Passkey verified for alice@example\.com/i)).toBeInTheDocument();
+      expect(screen.getByText(/Passkey verified/i)).toBeInTheDocument();
     });
-    expect(screen.getByLabelText(/^Email$/i)).toHaveValue('alice@example.com');
+    // The server's name for the account is not suggested: the typed name finds the split mark.
+    expect(screen.queryByText(/alice@example\.com/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^Email$/i)).toHaveValue('');
   });
 
   it('AC11 vocabulary guard: no internal accountguard jargon in user-facing copy', () => {

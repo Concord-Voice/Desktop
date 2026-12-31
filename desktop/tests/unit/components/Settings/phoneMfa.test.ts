@@ -1,9 +1,14 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type { ApiRequestContext } from '@/renderer/services/system/requestContext';
 
 const { apiFetchInContext } = vi.hoisted(() => ({ apiFetchInContext: vi.fn() }));
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/requestContext', () => ({
   apiFetchInContext,
   isAbortError: (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
@@ -197,7 +202,7 @@ describe('phoneMfa adapter (#390)', () => {
       route: 'whatsapp',
       consent_version: '2026-12-14',
       consented: true,
-      password: samplePhrase,
+      password: proofOf(samplePhrase),
     });
   });
 

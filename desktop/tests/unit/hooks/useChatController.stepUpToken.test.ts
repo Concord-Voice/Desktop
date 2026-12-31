@@ -14,6 +14,10 @@ import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 // mint refusal and a refused token do to the refusal slot, and the
 // stale-context guard across the mint round trip.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },

@@ -39,6 +39,9 @@ export type SSOSignInErrorCode =
   | 'sso_state_expired'
   | 'sso_rate_limited'
   | 'sso_session_rejected'
+  // Invite-only servers
+  | 'service_invite_required'
+  | 'service_invite_invalid'
   // Apple-specific (#974)
   | 'apple_exchange_rejected'
   | 'apple_unavailable'
@@ -82,7 +85,9 @@ export interface SSOCompleteRegistrationPayload {
   provider: 'google' | 'apple';
   ssoToken: string;
   username: string;
-  passphrase: string;
+  /** The login secret of the split credential (ADR-0051), never the passphrase. */
+  auth: string;
+  credentialDescriptor: string;
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   publicKey: string;
@@ -93,7 +98,8 @@ export interface SSOCompleteRegistrationPayload {
 export interface SSOCompleteLinkPayload {
   provider: 'google' | 'apple';
   ssoToken: string;
-  password: string;
+  /** The login secret of the split credential (ADR-0051), never the password. */
+  auth: string;
 }
 
 /**
@@ -115,6 +121,8 @@ export interface SSOCompleteMFAPayload {
 
 export interface SSOCompletionErrorBody {
   error_code?: string;
+  /** The account has no split credential yet: only a password sign-in can upgrade it. */
+  credential_upgrade_required?: true;
   error?: string;
   detail?: string;
   attempts_remaining?: number;

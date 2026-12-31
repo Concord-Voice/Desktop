@@ -4,6 +4,9 @@ import { render, screen, userEvent } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import Login from '@/renderer/components/Auth/Login';
 
+vi.mock('@/renderer/services/auth/credentialSession', async () =>
+  (await import('../../../helpers/signInAttempt')).mockCredentialSession()
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
   requireSupportedVersion: async () => {},
 }));

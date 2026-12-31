@@ -7,6 +7,11 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
+
 const API_BASE = 'http://localhost:8080/api/v1';
 const USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const completedReads = new Set<string>();

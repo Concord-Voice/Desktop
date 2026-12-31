@@ -48,7 +48,9 @@ import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '@/renderer/services/e2ee/e2eeErrors';
 import { nuclearReset, recoveryReset } from '@/renderer/services/system/resetService';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { newAccountKey } from '@/renderer/services/auth/passwordProof';
+import { isAesGcmFailure } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
@@ -388,5 +390,48 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
     await expect(initPromise).resolves.not.toBeNull();
     expect(e2eeService.isInitialized).toBe(true);
     expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  describe('initializeFromDerivedKeys', () => {
+    const REALM = '11111111-1111-4111-8111-111111111111';
+    const account = async () => {
+      const made = await newAccountKey(password, REALM, 1);
+      return {
+        keys: { ...made.credential, descriptor: made.descriptorText },
+        wrapped: made.wrapped,
+      };
+    };
+
+    it('commits the derived keys with their descriptor, and restores from them', async () => {
+      const { keys, wrapped } = await account();
+      const receipt = await e2eeService.initializeFromDerivedKeys(keys, wrapped);
+      expect(receipt).not.toBeNull();
+      const stored = e2eeService.getSessionKeys();
+      if (!stored) throw new Error('expected session keys');
+      expect(stored).toMatchObject({
+        credentialDescriptor: keys.descriptor,
+        wrappedPrivateKeyBase64: wrapped,
+      });
+      e2eeService.clearKeys();
+      await e2eeService.initializeFromStoredKeys(stored);
+      expect(e2eeService.getSessionKeys()?.credentialDescriptor).toBe(keys.descriptor);
+    });
+
+    it('rejects a key that does not open, as the one failure that offers a reset', async () => {
+      const [{ keys }, { wrapped }] = [await account(), await account()];
+      const error = await e2eeService.initializeFromDerivedKeys(keys, wrapped).catch((e) => e);
+      expect(isAesGcmFailure(error)).toBe(true);
+      await expectFullyCleared();
+    });
+
+    it('commits nothing after a teardown or for a stale caller', async () => {
+      const { keys, wrapped } = await account();
+      const pending = e2eeService.initializeFromDerivedKeys(keys, wrapped);
+      nuclearReset();
+      await expect(pending).rejects.toBeInstanceOf(E2EEInitTeardownError);
+      const stale = { signal: new AbortController().signal, isCurrent: () => false };
+      expect(await e2eeService.initializeFromDerivedKeys(keys, wrapped, stale)).toBeNull();
+      await expectFullyCleared();
+    });
   });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import PasswordStrength from './PasswordStrength';
 import InfoTooltip from './InfoTooltip';
@@ -7,7 +7,13 @@ import { SSOButton } from './SSOButton';
 import NegativeCertificationField from './NegativeCertificationField';
 import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
-import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
+import { deriveSplitCredential, type AuthText } from '../../utils/crypto/splitCredential';
+import {
+  fetchCredentialSettings,
+  signInName,
+  type CredentialSettings,
+} from '../../services/auth/credentialSettings';
+import { newAccountKey } from '../../services/auth/passwordProof';
 import { ensureMachineId, revokeAbortedSession } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
@@ -208,6 +214,37 @@ async function handleDirectRegistrationResponse(
   });
 }
 
+/**
+ * The sign-up of this app run that the server still waits to confirm. A user who corrects a
+ * mistyped address comes back to a new form, and the settings for the new address do not
+ * describe the first sign-up, so its login secret must come from here.
+ */
+let waitingSignUp: {
+  readonly apiBase: string;
+  readonly username: string;
+  readonly email: string;
+  readonly auth: AuthText;
+} | null = null;
+useAuthStore.subscribe(({ accessToken }) => {
+  if (accessToken) waitingSignUp = null;
+});
+
+/** Proves to the server that a sign-up which replaces a waiting one comes from the same person. */
+async function pendingAuth(
+  { username, email, password }: RegistrationFormData,
+  settings: CredentialSettings,
+  apiBase: string
+): Promise<AuthText> {
+  if (
+    waitingSignUp?.apiBase === apiBase &&
+    waitingSignUp.username === username.toLowerCase() &&
+    waitingSignUp.email !== email.trim().toLowerCase()
+  ) {
+    return waitingSignUp.auth;
+  }
+  return (await deriveSplitCredential(password, settings.descriptor)).auth;
+}
+
 type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
 
 const EMPTY_OAUTH_PROVIDERS: string[] = [];
@@ -231,7 +268,6 @@ const Register: React.FC<RegisterProps> = ({
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [passwordsMatch, setPasswordsMatch] = useState(false);
   const [negativeCertification, setNegativeCertification] =
     useState<NegativeCertificationResponse>('unanswered');
   const policy = useJurisdictionGateStore((state) => state.policy);
@@ -239,6 +275,7 @@ const Register: React.FC<RegisterProps> = ({
   const vis = getRegistrationFieldVisibility(registrationPolicy);
   const agePolicyEnabled = registrationPolicy.agePolicy === 'enabled';
   const { begin: beginSSO } = useSSOFlow();
+  const serviceInviteRef = useRef<HTMLInputElement>(null);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
@@ -322,8 +359,18 @@ const Register: React.FC<RegisterProps> = ({
 
       // Generate E2EE keys
       console.debug('Generating E2EE keys...');
-      const keys = await generateRegistrationKeys(formData.password);
-      const publicKeyBase64 = await exportPublicKey(keys.publicKey);
+      const { emailPolicy } = registrationPolicy;
+      const typedEmail = emailPolicy === 'disabled' ? '' : formData.email.trim();
+      const settings = await fetchCredentialSettings(
+        signInName(typedEmail || formData.username, emailPolicy),
+        requestSelection
+      );
+      const pending_auth = await pendingAuth(formData, settings, requestSelection.apiBase);
+      const { credential, descriptorText, wrapped, fields } = await newAccountKey(
+        formData.password,
+        settings.descriptor.realm,
+        1
+      );
 
       console.debug('Keys generated, registering with server...');
 
@@ -342,10 +389,9 @@ const Register: React.FC<RegisterProps> = ({
         credentials: 'include', // Include cookies for refresh token
         body: JSON.stringify(
           buildRegistrationRequestBody(formData, registrationPolicy, {
-            publicKeyBase64,
-            wrappedPrivateKey: keys.wrappedPrivateKey,
-            keyDerivationSalt: keys.keyDerivationSalt,
-            keyDerivationAlg: keys.keyDerivationAlg,
+            ...fields,
+            password: credential.auth,
+            pending_auth,
           })
         ),
       });
@@ -360,6 +406,15 @@ const Register: React.FC<RegisterProps> = ({
       }
 
       console.debug('Registration successful, pending email verification...');
+      waitingSignUp =
+        data.pending_verification === false
+          ? null
+          : {
+              apiBase: requestSelection.apiBase,
+              username: formData.username.toLowerCase(),
+              email: formData.email.trim().toLowerCase(),
+              auth: credential.auth,
+            };
 
       // Initialize the E2EE service with the keys we just generated, so the user
       // can use encrypted features (channel creation, messaging) immediately
@@ -372,17 +427,15 @@ const Register: React.FC<RegisterProps> = ({
       //
       // The two failure modes are handled SEPARATELY (per #1278 review):
       //
-      //   1. initialize() failure → clearKeys(). finalizeKeys assigns wrappingKey
+      //   1. An init failure → clearKeys(). finalizeKeys assigns wrappingKey
       //      before later steps, so a mid-init throw could leave isInitialized
       //      === true on a half-initialized service; rolling back makes it
       //      honestly false. Non-fatal: registration already succeeded
       //      server-side; secure messaging falls back to a manual logout→login.
       try {
-        await e2eeService.initialize(
-          formData.password,
-          keys.wrappedPrivateKey,
-          keys.keyDerivationSalt,
-          keys.keyDerivationAlg
+        await e2eeService.initializeFromDerivedKeys(
+          { ...credential, descriptor: descriptorText },
+          wrapped
         );
       } catch (initError) {
         e2eeService.clearKeys();
@@ -455,18 +508,24 @@ const Register: React.FC<RegisterProps> = ({
       if (field in errors && errors[field as keyof FormErrors]) {
         setErrors((prev) => ({ ...prev, [field]: undefined }));
       }
+      // The mismatch depends on both fields. Left until blur, its line would vanish under the pointer.
+      if (field === 'password' && errors.confirmPassword) {
+        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+      }
     };
 
-  /** Validate password match when either password field loses focus */
+  // Derived while typing, never on blur: pressing "Create Account" blurs the field, and a line
+  // that appears at that moment moves the button away from the pointer and loses the click.
+  const passwordsMatch =
+    formData.confirmPassword.length > 0 && formData.password === formData.confirmPassword;
+
+  /** Report a mismatch when either password field loses focus */
   const validatePasswordMatch = () => {
     if (formData.confirmPassword.length > 0) {
-      if (formData.password === formData.confirmPassword) {
-        setErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-        setPasswordsMatch(true);
-      } else {
-        setErrors((prev) => ({ ...prev, confirmPassword: 'Passwords do not match' }));
-        setPasswordsMatch(false);
-      }
+      setErrors((prev) => ({
+        ...prev,
+        confirmPassword: passwordsMatch ? undefined : 'Passwords do not match',
+      }));
     }
   };
 
@@ -482,10 +541,16 @@ const Register: React.FC<RegisterProps> = ({
       }));
       return;
     }
+    const serviceInviteCode = vis.showServiceInvite ? formData.serviceInviteCode.trim() : undefined;
+    if (serviceInviteCode === '') {
+      setErrors((prev) => ({ ...prev, serviceInviteCode: 'Service invite code is required' }));
+      serviceInviteRef.current?.focus();
+      return;
+    }
     useJurisdictionGateStore
       .getState()
       .recordSignupObligation(obligationLevel, obligationLevel >= 1);
-    void beginSSO(provider);
+    void beginSSO(provider, serviceInviteCode);
   };
 
   if (isLevel2Blocked) {
@@ -554,6 +619,7 @@ const Register: React.FC<RegisterProps> = ({
               </label>
               <input
                 id="register-service-invite"
+                ref={serviceInviteRef}
                 type="text"
                 autoComplete="off"
                 className={`form-input ${errors.serviceInviteCode ? 'error' : ''}`}
@@ -561,9 +627,16 @@ const Register: React.FC<RegisterProps> = ({
                 value={formData.serviceInviteCode}
                 onChange={handleChange('serviceInviteCode')}
                 disabled={isSubmitting}
+                maxLength={256}
+                aria-invalid={!!errors.serviceInviteCode}
+                aria-describedby={
+                  errors.serviceInviteCode ? 'register-service-invite-error' : undefined
+                }
               />
               {errors.serviceInviteCode && (
-                <span className="form-error">{errors.serviceInviteCode}</span>
+                <span id="register-service-invite-error" className="form-error">
+                  {errors.serviceInviteCode}
+                </span>
               )}
             </div>
           )}
@@ -642,9 +715,7 @@ const Register: React.FC<RegisterProps> = ({
               disabled={isSubmitting}
             />
             {errors.confirmPassword && <span className="form-error">{errors.confirmPassword}</span>}
-            {passwordsMatch && formData.confirmPassword.length > 0 && (
-              <span className="form-success">✓ Passwords match</span>
-            )}
+            {passwordsMatch && <span className="form-success">✓ Passwords match</span>}
           </div>
 
           {/* E2EE Info Banner */}

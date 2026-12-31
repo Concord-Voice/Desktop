@@ -13,6 +13,11 @@ import {
 } from '../../../helpers/stepUpTokenWire';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import DMThreadRemovalDialog from '@/renderer/components/DirectMessages/DMThreadRemovalDialog';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // DM Clear password step-up on the wire (#3509, rewritten for picker PR 2).
 // The real dmVisibilityApi runs; only the network is stubbed. The account
@@ -156,7 +161,9 @@ describe('DMThreadRemovalDialog Clear password step-up (#3509)', () => {
     const mints = wire.filter((r) => r.path === MINT_PATH);
     expect.soft(mints, 'the password must be sent once, to the mint endpoint').toHaveLength(1);
     expect.soft(mints[0]?.method).toBe('POST');
-    expect.soft(mints[0]?.body).toEqual({ current_password: FIXTURE_PW, purpose: 'dm.clear' });
+    expect
+      .soft(mints[0]?.body)
+      .toEqual({ current_password: proofOf(FIXTURE_PW), purpose: 'dm.clear' });
     expect.soft(clears(wire)[0]?.body, 'Clear carries the minted token').toEqual({
       step_up_token: MINTED_TOKEN,
     });
@@ -199,7 +206,7 @@ describe('DMThreadRemovalDialog Clear password step-up (#3509)', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 
     expect(wire.filter((r) => r.path === MINT_PATH).map((r) => r.body)).toEqual([
-      { current_password: FIXTURE_PW, purpose: 'dm.clear' },
+      { current_password: proofOf(FIXTURE_PW), purpose: 'dm.clear' },
     ]);
     expect(clears(wire).map((r) => r.body)).toEqual([
       { mfa_code: CODE },

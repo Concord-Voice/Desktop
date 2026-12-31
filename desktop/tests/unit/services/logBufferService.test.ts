@@ -284,6 +284,19 @@ describe('logBufferService', () => {
       expect(out).not.toContain('qqq');
     });
 
+    it.each(['auth', 'pending_auth', 'legacy_proof', 'upgrade_proof', 'ticket'])(
+      'redacts the split credential field %s by key, whatever its value looks like',
+      (key) => {
+        expect(sanitize(JSON.stringify({ [key]: 'short-secret' }))).toBe(`{"${key}":"<redacted>"}`);
+        expect(sanitize(`${key}: 'short-secret'`)).not.toContain('short-secret');
+      }
+    );
+
+    it('redacts a credential descriptor, whose text holds escaped quotes', () => {
+      const line = JSON.stringify({ credential_descriptor: '["v1","realm","c2FsdA=="]', next: 1 });
+      expect(sanitize(line)).toBe('{"credential_descriptor":"<redacted>","next":1}');
+    });
+
     it('never enters the ring buffer raw (capture-time, not read-time)', () => {
       const { username, credential } = mintTurnCredentials();
       install();

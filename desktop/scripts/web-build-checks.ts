@@ -13,8 +13,10 @@ import { renderHostedHeaders } from './web-headers';
  * 2026-12-26: renderer resource-limit hardening crossed 930,000 bytes (measured 930,080 bytes).
  * 2026-12-28: post-SSO age assurance flow crossed 940,000 bytes on Linux CI (measured 940,692 bytes).
  * 2026-12-28: self-hosted service identity and compatibility negotiation (Self-Hosted#112) crossed 940,000 bytes (measured 944,987 bytes).
+ * 2026-12-30: split sign-in credential crossed 950,000 bytes on Linux CI (measured 950,089 bytes).
+ *   Loading the provider sign-up and link screens on demand made the download larger, not smaller.
  */
-export const INITIAL_GZIP_BUDGET_BYTES = 950_000;
+export const INITIAL_GZIP_BUDGET_BYTES = 960_000;
 
 const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
 

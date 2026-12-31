@@ -1026,6 +1026,21 @@ describe.each([
       expect(fsWriteCalls).toHaveLength(0);
     });
 
+    it('keeps the credential descriptor with the keys', async () => {
+      const owner = storeRefreshToken({ refreshToken: 'tk', rememberMe: false, apiBase: origin });
+      const keys = {
+        wrappingKeyBase64: 'wk',
+        preferencesKeyBase64: 'pk',
+        wrappedPrivateKeyBase64: 'wpk',
+        credentialDescriptor: 'descriptor-1',
+      };
+      await storeE2EEKeysIfOwner(keys, owner);
+      expect(await restoreE2EEKeys()).toEqual(keys);
+      const changed = { ...keys, credentialDescriptor: 'descriptor-2' };
+      await storeE2EEKeysIfOwner(changed, owner);
+      expect(await restoreE2EEKeys()).toEqual(changed);
+    });
+
     it('storeE2EEKeys keeps keys in main-process memory (never disk) when rememberMe=false', async () => {
       const owner = storeRefreshToken({
         refreshToken: 'tk',
@@ -1572,7 +1587,7 @@ describe.each([
       mockNetFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }));
 
       const result = await performRefresh();
-      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(result).toEqual({ status: 'refresh_failed', rejected: true });
     });
 
     it('returns mfa_required on 403 with MFA challenge', async () => {
@@ -1687,7 +1702,7 @@ describe.each([
       mockNetFetch.mockResolvedValueOnce(jsonResponse({ error: 'forbidden' }, 403));
 
       const result = await performRefresh();
-      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(result).toEqual({ status: 'refresh_failed', rejected: true });
     });
 
     it('returns refresh_failed when response missing access_token', async () => {
@@ -1732,6 +1747,16 @@ describe.each([
       expect(mockNetFetch).toHaveBeenCalledOnce();
       expect(r1).toEqual(r2);
       expect(r2).toEqual(r3);
+    });
+
+    it('does not call a refusal of replaced credentials a refusal of the session', async () => {
+      let refuse: (response: Response) => void = () => {};
+      mockNetFetch.mockReturnValueOnce(new Promise<Response>((resolve) => (refuse = resolve)));
+      storeRefreshToken({ refreshToken: 'rt-old', rememberMe: false, apiBase: origin });
+      const oldRefresh = performRefresh();
+      storeRefreshToken({ refreshToken: 'rt-new', rememberMe: false, apiBase: origin });
+      refuse(new Response('Unauthorized', { status: 401 }));
+      await expect(oldRefresh).resolves.toEqual({ status: 'refresh_failed' });
     });
 
     it('refreshes a successor owner while its predecessor is still in flight', async () => {
@@ -1984,12 +2009,36 @@ describe.each([
       setProactiveRefreshCallback(cb);
 
       // A revoked token: the proactive refresh is refused and must not loop.
-      mockNetFetch.mockResolvedValue(new Response('Unauthorized', { status }));
+      mockNetFetch.mockResolvedValue(jsonResponse({ error: 'unauthorized' }, status));
       await vi.advanceTimersByTimeAsync(61_000);
       const callsAfterRejection = mockNetFetch.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(mockNetFetch.mock.calls).toHaveLength(callsAfterRejection);
       expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('stops proactive retries when the refresh needs MFA', async () => {
+      vi.useFakeTimers();
+      storeRefreshToken({ refreshToken: 'rt-abc', rememberMe: true, apiBase: origin });
+      const exp = Math.floor(Date.now() / 1000) + 120;
+      mockNetFetch.mockResolvedValueOnce(jsonResponse({ access_token: makeJwt(exp) }));
+      await performRefresh();
+      setProactiveRefreshCallback(vi.fn());
+
+      mockNetFetch.mockImplementation(async () =>
+        jsonResponse({ error: 'suspicious_session_mfa', mfa_challenge_token: 'challenge' }, 403)
+      );
+      await vi.advanceTimersByTimeAsync(61_000);
+      const callsAfterChallenge = mockNetFetch.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockNetFetch.mock.calls).toHaveLength(callsAfterChallenge);
+    });
+
+    it('does not take an unreadable 403 for a refusal of the session', async () => {
+      storeRefreshToken({ refreshToken: 'rt-abc', rememberMe: true, apiBase: origin });
+      mockNetFetch.mockResolvedValueOnce(new Response('<html>Blocked</html>', { status: 403 }));
+
+      expect(await performRefresh()).toEqual({ status: 'refresh_failed' });
     });
 
     it('rate-limits immediate refresh for near-expiry tokens', async () => {

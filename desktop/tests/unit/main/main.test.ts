@@ -410,6 +410,7 @@ vi.mock('../../../src/main/selfHostedProbe', async (importActual) => ({
 // In-memory approval store so the ceremony's durable writer stays hermetic here.
 vi.mock('../../../src/main/selfHostedApprovals', () => ({
   readApprovalsFile: () => approvalStore.records,
+  areApprovalsUnusable: () => false,
   appendApprovalRecord: (r: { origin: string }) => {
     if (approvalStore.failAppend) return false;
     approvalStore.records.push(r);
@@ -1885,8 +1886,9 @@ describe('main.ts', () => {
     it('auth:restoreSession reports owner-bound E2EE custody as pending', async () => {
       const { getCredentialCustodyState, restoreE2EEKeys } =
         await import('../../../src/main/tokenManager');
-      (restoreE2EEKeys as Mock).mockResolvedValueOnce(null);
+      (restoreE2EEKeys as Mock).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       (getCredentialCustodyState as Mock)
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true });
@@ -1907,29 +1909,46 @@ describe('main.ts', () => {
         await import('../../../src/main/tokenManager');
       (getCredentialCustodyState as Mock)
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 42, pendingE2EEUnlock: false });
       (restoreE2EEKeys as Mock).mockClear();
 
       const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
 
       expect(result).toEqual({ status: 'refresh_failed' });
-      expect(restoreE2EEKeys).not.toHaveBeenCalled();
+      // Only the read before the refresh, which stores the public key.
+      expect(restoreE2EEKeys).toHaveBeenCalledTimes(1);
+    });
+
+    it('auth:restoreSession remembers the saved key before the first request', async () => {
+      const { performRefresh, restoreE2EEKeys } = await import('../../../src/main/tokenManager');
+      (performRefresh as Mock).mockClear().mockResolvedValueOnce({ status: 'expired' });
+      (restoreE2EEKeys as Mock).mockClear();
+
+      const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
+
+      expect(result).toEqual({ status: 'refresh_failed' });
+      expect((restoreE2EEKeys as Mock).mock.invocationCallOrder[0]).toBeLessThan(
+        (performRefresh as Mock).mock.invocationCallOrder[0]
+      );
     });
 
     it('auth:restoreSession refuses keys when a login lands during the key restore', async () => {
       const { getCredentialCustodyState, restoreE2EEKeys } =
         await import('../../../src/main/tokenManager');
       (restoreE2EEKeys as Mock).mockClear();
-      // Owner read at restore, re-checked after the refresh, then after the
-      // restoreE2EEKeys await: a login inside that await changes the third read.
+      // Owner read at restore, re-checked after the public key is stored, after the
+      // refresh, then after the restoreE2EEKeys await: a login inside that await
+      // changes the fourth read.
       (getCredentialCustodyState as Mock)
+        .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 41, pendingE2EEUnlock: true })
         .mockReturnValueOnce({ credentialOwner: 42, pendingE2EEUnlock: false });
 
       const result = await handlers.get('auth:restoreSession')!(trustedIpcEvent);
 
-      expect(restoreE2EEKeys).toHaveBeenCalledTimes(1);
+      expect(restoreE2EEKeys).toHaveBeenCalledTimes(2);
       expect(result).toEqual({ status: 'refresh_failed' });
     });
 
@@ -2041,6 +2060,7 @@ describe('main.ts', () => {
       ['wrappingKeyBase64', 1025],
       ['preferencesKeyBase64', 1025],
       ['wrappedPrivateKeyBase64', 16_385],
+      ['credentialDescriptor', 257],
     ])('auth:storeE2EEKeysIfOwner rejects an oversized %s', async (field, length) => {
       const { storeE2EEKeysIfOwner } = await import('../../../src/main/tokenManager');
       (storeE2EEKeysIfOwner as Mock).mockClear();
@@ -2067,6 +2087,7 @@ describe('main.ts', () => {
           wrappingKeyBase64: 'k'.repeat(1024),
           preferencesKeyBase64: 'k'.repeat(1024),
           wrappedPrivateKeyBase64: 'k'.repeat(16_384),
+          credentialDescriptor: 'k'.repeat(256),
         },
         41
       );
@@ -7313,8 +7334,8 @@ describe('#86 connection-isolated main semantics', () => {
     const wasPackaged = packaged.isPackaged;
     packaged.isPackaged = true;
     const discover = vi
-      .spyOn(mediaProbeModule, 'discoverSelfHostedMediaOrigin')
-      .mockResolvedValue(media);
+      .spyOn(mediaProbeModule, 'discoverSelfHostedMedia')
+      .mockResolvedValue({ mediaOrigin: media, relayHost: 'turn.approval-owner.lan' });
     const record = vi
       .spyOn(mediaGrantsModule, 'recordSelfHostedMediaApproval')
       .mockReturnValue(true);
@@ -7348,6 +7369,7 @@ describe('#86 connection-isolated main semantics', () => {
       expect(record).toHaveBeenCalledWith(api, media, 'tier2');
       expect(isValidatedSelfHostedApiBase(media)).toBe(false);
       expect(selfHostedSessionRouteFor(session)?.selectedMediaOrigin).toBe(media);
+      expect(selfHostedSessionRouteFor(session)?.relayHost).toBe('turn.approval-owner.lan');
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(owner.wc.reload).toHaveBeenCalledOnce();
     } finally {

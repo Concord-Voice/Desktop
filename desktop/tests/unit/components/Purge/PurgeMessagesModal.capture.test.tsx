@@ -21,6 +21,10 @@ import type * as StepUpCredentialsModule from '@/renderer/components/Auth/StepUp
 // and only what they were handed becomes observable. The same capture OBJECT
 // is the claim: one the hook took for itself would be equal but not identical.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/purgeApi', async (importOriginal) => {
   const actual = await importOriginal<typeof PurgeApiModule>();
   return { ...actual, purgeMessages: vi.fn(actual.purgeMessages) };

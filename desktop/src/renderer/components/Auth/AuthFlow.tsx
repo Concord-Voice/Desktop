@@ -14,6 +14,7 @@ import {
   useClientConfigStore,
 } from '../../stores/ui/clientConfigStore';
 import { bootConnection } from '../../services/system/bootConnection';
+import { isEmailGateUndecided } from '../../services/system/hostedService';
 import {
   getApiBase,
   resetRuntimeServerBase,
@@ -77,6 +78,14 @@ const SSOErrorScreen: React.FC = () => {
     title = 'Verification failed';
     body = "We couldn't verify your second factor. Please try again.";
     iconUrl = ssoErrorGenericIcon;
+  } else if (message === 'service_invite_required') {
+    title = 'Invite code needed';
+    body =
+      'This server needs an invite code for new accounts. Create an account and enter the code from the server operator.';
+  } else if (message === 'service_invite_invalid') {
+    title = 'Invite code not accepted';
+    body =
+      'The invite code is wrong, expired, already used or tried too many times. Enter it again, or ask the server operator for a new one. If your account was already created, sign in instead.';
   }
 
   return (
@@ -321,7 +330,11 @@ const AuthFlow: React.FC = () => {
 
       // Gate unverified users behind email verification (same as registration)
       // unless email policy is disabled or optional with no email configured.
-      if (!isEmailVerificationGateSatisfied(data.user, emailPolicy)) {
+      // Without an email address, the user store decides when the policy has loaded.
+      if (
+        !isEmailGateUndecided(data.user) &&
+        !isEmailVerificationGateSatisfied(data.user, emailPolicy)
+      ) {
         useAuthStore.getState().setEmailVerified(false);
         setStep('email-verification');
         return;

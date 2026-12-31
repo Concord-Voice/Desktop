@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { clearDMHistory } from '@/renderer/services/messaging/dmVisibilityApi';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({ apiFetch: vi.fn() }));
 
 // Codex on #3509: Clear's mfaRequired result carried no methods, so the

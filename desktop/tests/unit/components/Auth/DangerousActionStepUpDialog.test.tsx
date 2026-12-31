@@ -13,6 +13,10 @@ import { installStepUpApi, jsonResponse, readOffers } from '../../../helpers/ste
 // "Mutant:" comments name the production change each case exists to turn red.
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),

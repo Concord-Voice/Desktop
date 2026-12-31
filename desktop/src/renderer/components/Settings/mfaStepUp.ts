@@ -1,21 +1,20 @@
 import type { StepUpSubmitOutcome } from '../../hooks/auth/useStepUpFactor';
-import {
-  apiFetchInContext,
-  isAbortError,
-  type ApiRequestContext,
-} from '../../services/system/requestContext';
+import { fetchWithPassword, stoppedMessage } from '../../services/auth/confirmPassword';
+import { isAbortError, type ApiRequestContext } from '../../services/system/requestContext';
 import { classifyStepUpRefusal, type StepUpRefusal } from '../../services/system/stepUpRefusal';
 
 /**
  * Outcome of a step-up-gated MFA settings request. Route on `kind`, never on
  * message text. The refusal kinds come from the shared classifier
- * (`services/system/stepUpRefusal.ts`); the two transport kinds are added here.
+ * (`services/system/stepUpRefusal.ts`); the transport kinds are added here.
  */
 export type MfaStepUpResult =
   | { kind: 'accepted'; data: unknown }
   | StepUpRefusal
   /** No response arrived. The server may or may not have acted. */
   | { kind: 'networkError' }
+  /** The password's proof could not be made, so nothing was sent. `message` says why. */
+  | { kind: 'notSent'; message: string }
   /**
    * The request never left: `apiFetch` refuses to dispatch once the account or
    * server selection changed under it, or since the `context` it was given was
@@ -72,15 +71,19 @@ export async function submitMfaStepUp(
   credentials: { password: string; mfaCode: string | undefined },
   opts: SubmitMfaStepUpOptions = {}
 ): Promise<MfaStepUpResult> {
-  const payload: Record<string, unknown> = { ...body, password: credentials.password };
+  const payload: Record<string, unknown> = { ...body };
   if (credentials.mfaCode) payload[opts.codeField ?? 'mfa_code'] = credentials.mfaCode;
   try {
-    const res = await apiFetchInContext(
+    const res = await fetchWithPassword(
       path,
-      { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+      method,
+      payload,
+      'password',
+      credentials.password,
       opts.context
     );
-    return await mapMfaStepUpResponse(res);
+    const message = stoppedMessage(res);
+    return message === undefined ? await mapMfaStepUpResponse(res) : { kind: 'notSent', message };
   } catch (err) {
     return isAbortError(err) ? { kind: 'aborted' } : { kind: 'networkError' };
   }
@@ -121,6 +124,7 @@ export function toStepUpSubmitOutcome(result: MfaStepUpResult): StepUpSubmitOutc
     case 'inlineFactorRequired':
     case 'unavailable':
     case 'failed':
+    case 'notSent':
       return { kind: 'answered' };
     case 'networkError':
       return { kind: 'transport' };
@@ -151,6 +155,7 @@ export function stepUpBanner(result: MfaStepUpResult | null): string | null {
     case 'unavailable':
       return 'Verification is temporarily unavailable. Try again in a few minutes.';
     case 'inlineFactorRequired':
+    case 'notSent':
       return result.message;
     // The factor hook's terminal states say these (StepUpCredentials, E8).
     // ErrorBanner is a `role="alert"` error, which E8 rules out, and a banner

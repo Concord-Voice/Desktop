@@ -22,6 +22,10 @@ import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 //      view carries no per-attempt error for the stage to clear any more, and
 //      the hook's own notice handles the repeat.)
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },

@@ -4,6 +4,9 @@ import Login from '@/renderer/components/Auth/Login';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
+vi.mock('@/renderer/services/auth/credentialSession', async () =>
+  (await import('../../../helpers/signInAttempt')).mockCredentialSession()
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({
   requireSupportedVersion: async () => {},
 }));
@@ -172,6 +175,6 @@ describe('Login email policy modes', () => {
     const [, init2] = mockFetch.mock.calls[1] as [string, RequestInit];
     const body2 = JSON.parse(String(init2.body)) as Record<string, unknown>;
     expect(body2.identifier).toBe('bob@example.com');
-    expect(body2.email).toBe('bob@example.com');
+    expect(body2).not.toHaveProperty('email');
   });
 });

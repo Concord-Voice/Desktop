@@ -184,6 +184,8 @@ export interface E2EESessionKeys {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  /** The split credential that the two keys come from. Absent for a legacy session. */
+  credentialDescriptor?: string;
 }
 
 /**
@@ -279,10 +281,10 @@ class E2EEService {
    * Derives keys using Argon2id, exports raw bytes for safeStorage,
    * then re-imports as non-extractable for runtime security.
    *
-   * The `keyDerivationAlg` parameter is retained for API/forward-compat but
-   * currently only Argon2id is supported. PBKDF2 was removed after a server-side
-   * DB purge that eliminated all legacy PBKDF2-wrapped keys; the previous
-   * silent-downgrade fallback could mask network failures.
+   * No production code calls this: it opens a legacy key without the check of what this
+   * device knows about the account (ADR-0051). The sign-in uses `initializeFromDerivedKeys`.
+   * ponytail: kept for about 130 calls in tests, and auth-text-source.test.ts keeps it out of
+   * `src`. Move those tests to `initializeFromDerivedKeys`, then delete it.
    */
   async initialize(
     password: string,
@@ -334,6 +336,40 @@ class E2EEService {
       guard
     );
     // No periodic cleanup needed — session-scoped cache (keys stay until rotation or logout)
+  }
+
+  /**
+   * initialize() for a split credential, whose keys the caller already derived. Same guards
+   * and receipt. Rejects with an `OperationError` when `wrap` does not open the account key.
+   */
+  async initializeFromDerivedKeys(
+    keys: { wrap: CryptoKey; prefs: CryptoKey; descriptor: string },
+    wrappedPrivateKeyBase64: string,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<E2EEInitializationReceipt | null> {
+    if (!initializationIsCurrent(guard)) return null;
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Before the attempt number is taken, so that a stale caller cannot cancel a newer one.
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
+    const attempt = ++this.initAttemptSequence;
+    const opened = await this.openPrivateKeyForCommit(
+      wrappedPrivateKeyBase64,
+      keys.wrap,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return null;
+    return this.finalizeKeys(
+      keys.wrap,
+      keys.prefs,
+      wrappedPrivateKeyBase64,
+      startGeneration,
+      attempt,
+      guard,
+      keys.descriptor
+    );
   }
 
   /**
@@ -457,7 +493,8 @@ class E2EEService {
     wrappedPrivateKeyBase64: string,
     startGeneration: number,
     attempt: number,
-    guard?: E2EEInitializationGuard
+    guard?: E2EEInitializationGuard,
+    credentialDescriptor?: string
   ): Promise<E2EEInitializationReceipt | null> {
     const wrappingRaw = await crypto.subtle.exportKey('raw', exportableWrapping);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
@@ -487,6 +524,7 @@ class E2EEService {
       wrappingKeyBase64: arrayBufferToBase64(wrappingRaw),
       preferencesKeyBase64: arrayBufferToBase64(prefsRaw),
       wrappedPrivateKeyBase64,
+      ...(credentialDescriptor === undefined ? {} : { credentialDescriptor }),
     };
 
     // Commit the complete keyset synchronously so cancellation or an account

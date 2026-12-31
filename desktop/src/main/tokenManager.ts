@@ -60,6 +60,7 @@ export type E2EEKeyMaterial = {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 };
 
 type E2EEPersistenceState = 'pending' | 'ready';
@@ -112,8 +113,6 @@ interface RefreshOwnerSnapshot {
 interface OwnedRefreshResult {
   result: RefreshResult;
   owner: RefreshOwnerSnapshot | null;
-  /** The server refused the token itself (401/403); retrying cannot succeed. */
-  rejected?: boolean;
 }
 
 interface RefreshOperation {
@@ -352,7 +351,8 @@ function sameE2EEKeys(a: E2EEKeyMaterial | null, b: E2EEKeyMaterial): boolean {
     a !== null &&
     a.wrappingKeyBase64 === b.wrappingKeyBase64 &&
     a.preferencesKeyBase64 === b.preferencesKeyBase64 &&
-    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64
+    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64 &&
+    a.credentialDescriptor === b.credentialDescriptor
   );
 }
 
@@ -365,7 +365,9 @@ function isE2EEKeyMaterial(value: unknown): value is E2EEKeyMaterial {
     typeof candidate.preferencesKeyBase64 === 'string' &&
     candidate.preferencesKeyBase64.length > 0 &&
     typeof candidate.wrappedPrivateKeyBase64 === 'string' && // pragma: allowlist secret
-    candidate.wrappedPrivateKeyBase64.length > 0
+    candidate.wrappedPrivateKeyBase64.length > 0 &&
+    (candidate.credentialDescriptor === undefined ||
+      typeof candidate.credentialDescriptor === 'string')
   );
 }
 
@@ -429,7 +431,8 @@ async function tryParseMfaChallenge(
     }
   } catch (err) {
     if (signal.aborted) throw err;
-    // Not JSON or no MFA data — fall through to generic failure
+    // Cut off, or a proxy's error page: the API said nothing about the refresh token.
+    return { status: 'refresh_failed' };
   }
 
   return null;
@@ -763,10 +766,13 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     if (result.status === 'ok' && result.accessToken) {
       console.debug('[TokenManager] Proactive refresh succeeded');
       proactiveRefreshCallback?.(result.accessToken, result.sessionId, result.previousSessionId);
-    } else if (outcome.rejected) {
+    } else if (result.rejected) {
       // A revoked token stays revoked: stop until the next login or restore
       // schedules a fresh timer. The renderer's next 401 runs its normal logout.
       console.warn('[TokenManager] Proactive refresh rejected by the server; not retrying');
+    } else if (result.status === 'mfa_required') {
+      // Only the user can answer it. The renderer's next refresh shows the prompt.
+      console.warn('[TokenManager] Proactive refresh needs MFA; not retrying');
     } else if (inMemoryRefreshToken && inMemoryApiBase) {
       // Refresh failed but we still have credentials — schedule a retry
       console.warn(`[TokenManager] Proactive refresh failed (${result.status}), retrying in 10s`);
@@ -1167,8 +1173,13 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
           const mfaResult = await tryParseMfaChallenge(response, owner.apiBase, signal);
           if (mfaResult) return { result: mfaResult, owner };
           console.warn(`[TokenManager] Refresh failed: HTTP ${response.status}`);
-          const rejected = response.status === 401 || response.status === 403;
-          return { result: { status: 'refresh_failed' }, owner, rejected };
+          // A refusal of replaced credentials says nothing about the current ones.
+          const rejected =
+            isCredentialOwnerCurrent(owner) && (response.status === 401 || response.status === 403);
+          return {
+            result: { status: 'refresh_failed', ...(rejected && { rejected }) },
+            owner,
+          };
         }
 
         const data = (await readAuthJson(response, signal)) as {

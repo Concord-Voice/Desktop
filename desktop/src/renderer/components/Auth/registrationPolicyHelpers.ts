@@ -1,3 +1,5 @@
+import type { AuthText } from '../../utils/crypto/splitCredential';
+import { passwordProblem } from '../../services/auth/passwordProof';
 import type { EffectiveRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 
 export interface RegistrationFormData {
@@ -83,14 +85,15 @@ function validatePasswordFields(
 ): Pick<RegistrationFormErrors, 'password' | 'confirmPassword'> {
   const errors: Pick<RegistrationFormErrors, 'password' | 'confirmPassword'> = {};
   if (!password) {
-    errors.password = 'Password is required';
-  } else if (password.length < 12) {
-    errors.password = 'Password must be at least 12 characters';
+    errors.password = 'Password is required'; // pragma: allowlist secret
+  } else {
+    const problem = passwordProblem(password);
+    if (problem) errors.password = problem;
   }
   if (!confirmPassword) {
-    errors.confirmPassword = 'Please confirm your password';
+    errors.confirmPassword = 'Please confirm your password'; // pragma: allowlist secret
   } else if (password !== confirmPassword) {
-    errors.confirmPassword = 'Passwords do not match';
+    errors.confirmPassword = 'Passwords do not match'; // pragma: allowlist secret
   }
   return errors;
 }
@@ -132,25 +135,14 @@ export function validateRegistrationFields(
   return errors;
 }
 
+/** `credential` has every field that comes from the password; the password itself never goes out. */
 export function buildRegistrationRequestBody(
   formData: RegistrationFormData,
   policy: EffectiveRegistrationPolicy,
-  keys: {
-    publicKeyBase64: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-    keyDerivationAlg: string;
-  }
+  credential: Readonly<Record<string, string>> & { readonly password: AuthText }
 ): Record<string, unknown> {
   const vis = getRegistrationFieldVisibility(policy);
-  const body: Record<string, unknown> = {
-    username: formData.username,
-    password: formData.password,
-    public_key: keys.publicKeyBase64,
-    wrapped_private_key: keys.wrappedPrivateKey,
-    key_derivation_salt: keys.keyDerivationSalt,
-    key_derivation_alg: keys.keyDerivationAlg,
-  };
+  const body: Record<string, unknown> = { username: formData.username, ...credential };
   const trimmedEmail = formData.email.trim();
   if (vis.showEmail && trimmedEmail) {
     body.email = trimmedEmail;

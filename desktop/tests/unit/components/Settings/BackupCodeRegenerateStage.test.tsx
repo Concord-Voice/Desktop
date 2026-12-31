@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
@@ -21,6 +22,10 @@ import {
 // "Mutant:" comments name the production change each case exists to turn red.
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
@@ -166,7 +171,7 @@ describe('the request', () => {
 
     expect(requests()[0][1]).toMatchObject({ method: 'POST' });
     const [body] = bodiesTo(mockApiFetch, PATH);
-    expect(body).toEqual({ password: FIXTURE_PW, code: FIXTURE_OTP });
+    expect(body).toEqual({ password: proofOf(FIXTURE_PW), code: FIXTURE_OTP });
     expect(body).not.toHaveProperty('mfa_code');
   });
 

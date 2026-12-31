@@ -286,7 +286,8 @@ const registrationPayload = {
   provider: 'apple' as const,
   ssoToken: 'sso-token-1',
   username: 'alice',
-  passphrase: 'correct horse battery staple', // pragma: allowlist secret
+  auth: 'A'.repeat(43),
+  credentialDescriptor: 'descriptor',
   wrappedPrivateKey: 'wrapped-key', // pragma: allowlist secret
   keyDerivationSalt: 'salt',
   publicKey: 'public-key',
@@ -297,7 +298,7 @@ const registrationPayload = {
 const linkPayload = {
   provider: 'apple' as const,
   ssoToken: 'sso-token-1',
-  password: 'account-password', // pragma: allowlist secret
+  auth: 'A'.repeat(43),
 };
 
 describe('sso IPC handlers', () => {
@@ -866,7 +867,9 @@ describe('sso IPC handlers', () => {
           body: JSON.stringify({
             sso_token: registrationPayload.ssoToken,
             username: registrationPayload.username,
-            password: registrationPayload.passphrase,
+            password: registrationPayload.auth,
+            credential_descriptor: 'descriptor',
+            key_derivation_alg: 'split-auth-wrap-v1',
             wrapped_private_key: registrationPayload.wrappedPrivateKey,
             key_derivation_salt: registrationPayload.keyDerivationSalt,
             public_key: registrationPayload.publicKey,
@@ -1254,6 +1257,40 @@ describe('sso IPC handlers', () => {
       ).resolves.toEqual({ kind: 'error', status: 409, code: 'sso_cancelled' });
       expect(net.fetch).not.toHaveBeenCalled();
       expect(tokenMocks.storeRefreshTokenIfOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to send anything but a login secret as the password', async () => {
+      const event = { senderFrame: { url: TRUSTED } };
+      for (const auth of ['Correct-Horse-1', `${'A'.repeat(42)}!`, 'A'.repeat(44), undefined]) {
+        await expect(
+          completeRegistrationHandler(event, SAAS_API_BASE, {
+            ...registrationPayload,
+            auth,
+          } as typeof registrationPayload)
+        ).resolves.toMatchObject({ kind: 'error', status: 400 });
+        await expect(
+          completeLinkHandler(event, SAAS_API_BASE, { ...linkPayload, auth } as typeof linkPayload)
+        ).resolves.toMatchObject({ kind: 'error', status: 400 });
+      }
+      expect(net.fetch).not.toHaveBeenCalled();
+    });
+
+    it('passes the upgrade flag of a refused link on', async () => {
+      await beginAppleCompletion('account_link');
+      vi.mocked(net.fetch).mockResolvedValueOnce(
+        Response.json(
+          { error_code: 'invalid_credentials', credential_upgrade_required: true },
+          { status: 401 }
+        )
+      );
+      await expect(
+        completeLinkHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, linkPayload)
+      ).resolves.toEqual({
+        kind: 'error',
+        status: 401,
+        code: 'invalid_credentials',
+        body: { error_code: 'invalid_credentials', credential_upgrade_required: true },
+      });
     });
 
     it('returns only allowlisted server error fields and never leaks refresh material', async () => {
@@ -2148,6 +2185,27 @@ describe('sso IPC handlers', () => {
       expect(typeof deps.controlPlaneFetch).toBe('function');
     });
 
+    it.each(['google', 'apple'] as const)(
+      'passes a %s service invite code on',
+      async (provider) => {
+        const [handler, run] =
+          provider === 'google'
+            ? [googleSignInHandler, googleMocks.runGoogleSignIn]
+            : [appleSignInHandler, appleMocks.runAppleSignIn];
+        await handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, '  cvsi1.code  ');
+        expect(run).toHaveBeenLastCalledWith(
+          expect.objectContaining({ serviceInviteCode: 'cvsi1.code' })
+        );
+        run.mockClear();
+        for (const bad of [42, null, {}, '', '   ', 'x'.repeat(257)]) {
+          await expect(
+            (async () => handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, bad))()
+          ).rejects.toThrow(/invalid service invite code/i);
+        }
+        expect(run).not.toHaveBeenCalled();
+      }
+    );
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';
@@ -2207,7 +2265,7 @@ describe('sso IPC handlers', () => {
       expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
         expect.objectContaining({
           apiBase: SAAS_API_BASE,
-          clientSecret: 'test-google-client-secret',
+          clientSecret: 'test-google-client-secret', // pragma: allowlist secret
         })
       );
 
@@ -2233,7 +2291,7 @@ describe('sso IPC handlers', () => {
       process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
       process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
         'https://dev.concordvoice.chat/auth/sso/apple/callback';
-      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret'; // pragma: allowlist secret
       try {
         mocked.app.isPackaged = true;
         await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
@@ -2305,7 +2363,7 @@ describe('sso IPC handlers', () => {
           expect.objectContaining({
             apiBase: DEV_API_BASE,
             oauthPolicy: expectedPolicy,
-            clientSecret: 'dev-only-secret',
+            clientSecret: 'dev-only-secret', // pragma: allowlist secret
           })
         );
         expect(loadGoogleClientSecret).not.toHaveBeenCalled();
@@ -3534,7 +3592,7 @@ describe('sso:googleSignIn cold-cache secret loading', () => {
     expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
       expect.objectContaining({
         apiBase: SAAS_API_BASE,
-        clientSecret: 'test-google-client-secret',
+        clientSecret: 'test-google-client-secret', // pragma: allowlist secret
       })
     );
   });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { API_BASE } from '@/renderer/config';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { E2EEInitTeardownError } from '@/renderer/services/e2ee/e2eeErrors';
 import {
   beginPostLoginHydrationGuard,
@@ -12,8 +13,12 @@ const mockGracefulReset = vi.fn().mockResolvedValue(undefined);
 const mockHydratePostLogin = vi.fn().mockResolvedValue(undefined);
 const mockResetAndRefreshRuntimeServer = vi.fn().mockResolvedValue(undefined);
 const mockInitializeFromStoredKeys = vi.fn().mockResolvedValue(undefined);
+const mockSettleRestoredSession = vi.fn().mockResolvedValue(undefined);
 let teardownEpoch = 0;
 
+vi.mock('@/renderer/services/auth/credentialSession', () => ({
+  settleRestoredSession: (...args: unknown[]) => mockSettleRestoredSession(...args),
+}));
 vi.mock('@/renderer/services/system/resetService', () => ({
   gracefulReset: () => mockGracefulReset(),
 }));
@@ -113,7 +118,7 @@ describe('sessionRestoreBinding (Security#17 / VULN-008, VULN-090, VULN-091)', (
       expect(validateRestoredApiBase('', legacy)).toBeNull();
       expect(validateRestoredApiBase('javascript:alert(1)', legacy)).toBeNull();
       expect(validateRestoredApiBase('file:///tmp/x', legacy)).toBeNull();
-      expect(validateRestoredApiBase('https://user:pass@selfhosted.example', legacy)).toBeNull();
+      expect(validateRestoredApiBase('https://user:pass@selfhosted.example', legacy)).toBeNull(); // pragma: allowlist secret -- trufflehog:ignore
       expect(validateRestoredApiBase('https://selfhosted.example/api', legacy)).toBeNull();
       expect(validateRestoredApiBase('https://selfhosted.example?a=1', legacy)).toBeNull();
       expect(validateRestoredApiBase('https://selfhosted.example#frag', legacy)).toBeNull();
@@ -205,12 +210,65 @@ describe('sessionRestoreBinding (Security#17 / VULN-008, VULN-090, VULN-091)', (
     });
   });
 
+  describe('identity of the server and the account', () => {
+    const user = { id: 'user-1', username: 'me', email: 'me@example.com' };
+    const show = (state: DocumentVisibilityState) => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const restore = () =>
+      runStartupSessionRestore(
+        makeElectronBridge({
+          restoreSession: vi.fn().mockResolvedValue({
+            status: 'restored',
+            accessToken: 'token',
+            sessionId: 'sid',
+            apiBase: SELF_HOSTED_ORIGIN,
+            rememberMe: true,
+            credentialOwner: 7,
+            pendingE2EEUnlock: false,
+            e2eeKeys: VALID_E2EE_KEYS,
+          }),
+        })
+      );
+    beforeEach(() => useUserStore.setState({ user: null }));
+    afterEach(() => {
+      vi.restoreAllMocks();
+      useUserStore.setState({ user: null });
+    });
+
+    it('settles once, when the profile is there and the window is shown', async () => {
+      show('hidden');
+      await restore();
+      useUserStore.setState({ user: user as never });
+      expect(mockSettleRestoredSession).not.toHaveBeenCalled();
+      show('visible');
+      show('visible');
+      expect(mockSettleRestoredSession).toHaveBeenCalledTimes(1);
+      expect(mockSettleRestoredSession).toHaveBeenCalledWith(
+        user,
+        VALID_E2EE_KEYS,
+        'required',
+        expect.objectContaining({ apiBase: SELF_HOSTED_ORIGIN })
+      );
+    });
+
+    it('does nothing after a sign-out', async () => {
+      show('visible');
+      await restore();
+      useAuthStore.getState().clearAccessToken();
+      useAuthStore.getState().beginAuthLifecycle('successor', null);
+      useUserStore.setState({ user: user as never });
+      expect(mockSettleRestoredSession).not.toHaveBeenCalled();
+    });
+  });
+
   describe('fail-closed validation controls', () => {
     it.each([
       undefined,
       '',
       'javascript:alert(1)',
-      'https://user:pass@selfhosted.example',
+      'https://user:pass@selfhosted.example', // pragma: allowlist secret -- trufflehog:ignore
       'https://selfhosted.example/subpath',
       'not-a-url',
     ])('fails closed with owner-fenced cleanup when apiBase is %j', async (badApiBase) => {

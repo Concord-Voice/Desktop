@@ -1,10 +1,11 @@
 /**
  * One main-owned native modal at a time, across ceremony kinds (#87 R13).
  *
- * Main raises five kinds of modal: the self-hosted approval (`selfHosted:probeServer`
+ * Main raises these modals: the self-hosted approval (`selfHosted:probeServer`
  * and `connection:create`), the capture move (`captureCeremony.ts`), the security-key
- * window (`ipc/webauthn.ts`), the billing sheet (`ipc/billing.ts`) and the Save dialog for
- * an image (`ipc/saveImage.ts`). The first three
+ * window (`ipc/webauthn.ts`), the billing sheet (`ipc/billing.ts`), the Save dialog for
+ * an image (`ipc/saveImage.ts`), the forget question (`ipc/connectionCatalogHandlers.ts`)
+ * and the server identity questions (`ipc/credential.ts`). The first three
  * are rationed, but modals stacked on one window would let a compromised renderer pair a
  * prompt it controls with one the user is already reading: it can close the security-key
  * window as the user clicks, and the click lands on the one below. So whichever kind is
@@ -18,6 +19,7 @@ export type ModalKind =
   | 'billing'
   | 'capture'
   | 'connection-forget'
+  | 'credential'
   | 'save-dialog'
   | 'security-key'
   | 'self-hosted-approval';

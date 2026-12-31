@@ -4,6 +4,8 @@ import './pinUserDataPath';
 import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
+import { registerCredentialIpc } from './ipc/credential';
+import { forgetAccounts, rememberSavedKey } from './accountMemory';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
 import { registerSSOIPC } from './ipc/sso';
 import { cancelActiveAppleFlow } from './oauth/apple/appleFlow';
@@ -75,11 +77,12 @@ import { makeServiceCustody } from './serviceCustody';
 import { getMachineId } from './machineId';
 import { configurePackagedTouchIdAuthenticator } from './platformAuthenticator';
 import {
-  discoverSelfHostedMediaOrigin,
+  discoverSelfHostedMedia,
   normalizeSelfHostedUrl,
   parseAdvertisedMediaOrigin,
   parseSelfHostedMediaEndpoint,
   probeSelfHostedServer,
+  type SelfHostedMediaProposal,
 } from './selfHostedProbe';
 import { serializeOptionalMediaDiscovery } from './selfHostedMediaDiscoveryQueue';
 import {
@@ -247,7 +250,7 @@ import {
   showSaasForDeepLink,
 } from './shellWindow';
 import { runConnectionMigration } from './connectionMigration';
-import { readApprovalsFile } from './selfHostedApprovals';
+import { areApprovalsUnusable, readApprovalsFile } from './selfHostedApprovals';
 import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/connectionIdentity';
 import {
   IPC_CONTRACT_VERSION,
@@ -1718,12 +1721,14 @@ function prepareConnectionSession(
 
 function installSelectedSelfHostedRoute(
   service: ServiceRecord,
-  mediaOrigin: string | null,
+  { mediaOrigin, relayHost }: SelfHostedMediaProposal,
   isStillCurrent?: () => boolean
 ) {
   const apiOrigin = service.origin;
   return prepareSelfHostedSessionRoute(service.session, apiOrigin, {
     selectedMediaOrigin: mediaOrigin,
+    // The relay carries calls, so it needs the same consent as the media endpoint.
+    relayHost: mediaOrigin === null ? null : relayHost,
     isStillCurrent,
     isAuthorityCurrent: (origin, decision) => {
       const apiTier = approvalTierForApiBase(apiOrigin);
@@ -1742,13 +1747,16 @@ async function preparePackagedSelfHostedSession(
   isStillCurrent?: () => boolean
 ): Promise<void> {
   let proposal: string | null = null;
+  let relayHost: string | null = null;
   try {
     // A queued restored view is checked immediately before discovery, avoiding
     // optional DNS after its view has been disposed.
-    proposal = await serializeOptionalMediaDiscovery(
-      () => discoverSelfHostedMediaOrigin(service.origin),
+    const discovered = await serializeOptionalMediaDiscovery(
+      () => discoverSelfHostedMedia(service.origin),
       isStillCurrent
     );
+    proposal = discovered?.mediaOrigin ?? null;
+    relayHost = discovered?.relayHost ?? null;
   } catch {
     console.warn('[connections] optional media discovery did not complete');
   }
@@ -1758,7 +1766,7 @@ async function preparePackagedSelfHostedSession(
       ? proposal
       : null;
   try {
-    await installSelectedSelfHostedRoute(service, mediaOrigin, isStillCurrent);
+    await installSelectedSelfHostedRoute(service, { mediaOrigin, relayHost }, isStillCurrent);
   } catch (error) {
     if (
       mediaOrigin === null ||
@@ -1767,7 +1775,7 @@ async function preparePackagedSelfHostedSession(
     ) {
       throw error;
     }
-    await installSelectedSelfHostedRoute(service, null, isStillCurrent);
+    await installSelectedSelfHostedRoute(service, { mediaOrigin: null, relayHost }, isStillCurrent);
   }
 }
 
@@ -2192,6 +2200,14 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
   };
 }
 
+/** Every address the app keeps a connection for: Hosted and signed-out servers count. */
+function savedServerOrigins(): string[] {
+  const approved = readApprovalsFile()
+    .map((record) => record.origin)
+    .filter(isValidatedSelfHostedApiBase);
+  return [...new Set([firstPartyApiOrigin(), ...approved])];
+}
+
 function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
   if (!app.isPackaged) return;
   const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
@@ -2304,6 +2320,12 @@ app.whenReady().then(async () => {
           // Best effort: Windows may hold Chromium session lockfiles transiently.
         }
       },
+      forgetAccounts: (origin) => {
+        // Runs after the approval is revoked, so `origin` is no longer a saved one.
+        if (!forgetAccounts(origin, savedServerOrigins())) {
+          console.warn('[main] the remembered accounts of a forgotten server were kept');
+        }
+      },
       disposeConnectionView,
       activateConnection,
       confirmForget: async (origin, displayLabel) => {
@@ -2341,6 +2363,10 @@ app.whenReady().then(async () => {
       getCachedReachability,
       clearReachability,
     },
+  });
+  registerCredentialIpc({
+    window: shellWindow,
+    savedOrigins: () => (areApprovalsUnusable() ? null : savedServerOrigins()),
   });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.
@@ -3370,11 +3396,11 @@ async function checkInstalledMediaEndpoint(
 
 async function reloadWithMediaEndpoint(
   sender: ConnectionSender,
-  origin: string
+  media: SelfHostedMediaProposal
 ): Promise<SelfHostedMediaEndpointResult> {
   const { service } = sender;
   const isCurrent = () => isForegroundSender(sender);
-  const snapshot = await installSelectedSelfHostedRoute(service, origin, isCurrent);
+  const snapshot = await installSelectedSelfHostedRoute(service, media, isCurrent);
   if (!isCurrent() || selfHostedSessionRouteFor(service.session) !== snapshot) return 'denied';
   setImmediate(() => {
     const contents = sender.record.webContents;
@@ -3391,20 +3417,14 @@ async function reloadWithMediaEndpoint(
 
 async function restoreMediaEndpointAfterFailure(
   sender: ConnectionSender,
-  previousMediaOrigin: string | null | undefined
+  previous: SelfHostedMediaProposal | null
 ): Promise<void> {
   const { service } = sender;
-  if (
-    previousMediaOrigin === undefined ||
-    !isSenderCurrent(sender) ||
-    selfHostedSessionRouteFor(service.session)
-  ) {
+  if (previous === null || !isSenderCurrent(sender) || selfHostedSessionRouteFor(service.session)) {
     return;
   }
   try {
-    await installSelectedSelfHostedRoute(service, previousMediaOrigin, () =>
-      isSenderCurrent(sender)
-    );
+    await installSelectedSelfHostedRoute(service, previous, () => isSenderCurrent(sender));
   } catch {
     console.warn('[selfHosted:mediaEndpoint] previous route could not be restored');
   }
@@ -3417,11 +3437,15 @@ async function approveMediaEndpointForCall(
   const { service } = sender;
   if (mediaRouteUpdatesInFlight.has(service.serviceId)) return 'denied';
   mediaRouteUpdatesInFlight.add(service.serviceId);
-  const previousMediaOrigin = selfHostedSessionRouteFor(service.session)?.selectedMediaOrigin;
+  const active = selfHostedSessionRouteFor(service.session);
+  const previous = active && {
+    mediaOrigin: active.selectedMediaOrigin,
+    relayHost: active.relayHost,
+  };
   try {
     // The authenticated join can trigger a check, but it never chooses the authority.
-    const advertisedOrigin = await discoverSelfHostedMediaOrigin(service.origin);
-    if (advertisedOrigin !== origin || !isForegroundSender(sender)) return 'denied';
+    const advertised = await discoverSelfHostedMedia(service.origin);
+    if (advertised.mediaOrigin !== origin || !isForegroundSender(sender)) return 'denied';
     if (
       origin !== service.origin &&
       !(await approvePairedMedia(sender, service.origin, origin, true))
@@ -3429,10 +3453,10 @@ async function approveMediaEndpointForCall(
       return 'denied';
     }
     if (!isForegroundSender(sender)) return 'denied';
-    return await reloadWithMediaEndpoint(sender, origin);
+    return await reloadWithMediaEndpoint(sender, advertised);
   } catch {
     console.warn('[selfHosted:mediaEndpoint] selected media route was not installed');
-    await restoreMediaEndpointAfterFailure(sender, previousMediaOrigin);
+    await restoreMediaEndpointAfterFailure(sender, previous);
     return 'denied';
   } finally {
     mediaRouteUpdatesInFlight.delete(service.serviceId);
@@ -4170,6 +4194,7 @@ function isValidApiBase(value: unknown): value is string {
 const MAX_TOKEN_LENGTH = 8192;
 const MAX_SYMMETRIC_KEY_LENGTH = 1024;
 const MAX_WRAPPED_KEY_LENGTH = 16_384;
+const MAX_CREDENTIAL_DESCRIPTOR_LENGTH = 256;
 
 function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
@@ -4204,12 +4229,15 @@ function isStoreE2EEKeysPayload(data: unknown): data is {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 } {
   return (
     isRecord(data) &&
     isBoundedString(data.wrappingKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
     isBoundedString(data.preferencesKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
-    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH)
+    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH) &&
+    (data.credentialDescriptor === undefined ||
+      isBoundedString(data.credentialDescriptor, MAX_CREDENTIAL_DESCRIPTOR_LENGTH))
   );
 }
 
@@ -4306,6 +4334,11 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     // Same order as the login path: fence a previous owner's retained codes, then
     // claim what remains.
     if (isSaas) noteSaasRestoreDeepLinks(custody, restoreOwner);
+    // Before the first request: the server may refuse the session.
+    await rememberSavedKey(custody, expectedOrigin);
+    if (ownerIfActive() !== restoreOwner) {
+      return { status: 'refresh_failed' };
+    }
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.
     const refreshResult = await custody.performRefresh();

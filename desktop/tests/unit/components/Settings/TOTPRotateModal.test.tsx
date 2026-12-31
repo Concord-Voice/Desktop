@@ -1,3 +1,4 @@
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -8,6 +9,10 @@ import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import TOTPRotateModal from '@/renderer/components/Settings/TOTPRotateModal';
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
   refreshAccessToken: vi.fn(async () => true),
@@ -98,6 +103,7 @@ describe('TOTPRotateModal', () => {
     });
   });
   afterEach(() => {
+    confirmation.stopped = null;
     vi.useRealTimers();
   });
 
@@ -105,9 +111,9 @@ describe('TOTPRotateModal', () => {
     it('replaces the app with the password and the current code', async () => {
       await openEnroll();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'totp', code: '123456' },
       ]);
-      expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus();
+      await waitFor(() => expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus());
 
       fireEvent.change(screen.getByLabelText('Authenticator name'), {
         target: { value: ' New\t app ' },
@@ -175,7 +181,7 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'backup_code', code: 'ABCD1234' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'backup_code', code: 'ABCD1234' },
       ]);
       expect(onStatusStale, 'one backup code fewer').toHaveBeenCalledOnce();
     });
@@ -191,6 +197,20 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByText(/That backup code may be used up/)).toBeInTheDocument();
       expect(onStatusStale).toHaveBeenCalledOnce();
+    });
+
+    it('says why nothing was sent and keeps the backup code usable', async () => {
+      confirmation.stopped = 'Sign in again.';
+      open({ backupCodesRemaining: 3 });
+      choose('Backup code');
+      typePassword();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
+        target: { value: 'abcd1234' },
+      });
+      click('Verify & Continue');
+      expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+      expect(onStatusStale).not.toHaveBeenCalled();
     });
 
     it('keeps focus in the code while a request runs', async () => {
@@ -223,12 +243,14 @@ describe('TOTPRotateModal', () => {
       expect(
         await screen.findByText('A verification code was sent to your email address.')
       ).toBeInTheDocument();
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'email' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'email' },
+      ]);
       typeCode();
       click('Verify & Continue');
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'email', code: '123456', challenge_id: 'ch-1' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'email', code: '123456', challenge_id: 'ch-1' },
       ]);
     });
 
@@ -239,12 +261,12 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your email address.');
       routes[SEND] = reply;
       click('Send verification code');
       await screen.findByRole('alert');
-      typePassword();
       typeCode();
       click('Verify & Continue');
       expect(screen.getByText('Send a verification code first.')).toBeInTheDocument();
@@ -255,6 +277,7 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(409, { error: 'Verify with a passkey.' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       expect(await screen.findByText('Verify with a passkey.')).toBeInTheDocument();
       expect(onStatusStale).toHaveBeenCalledOnce();
@@ -264,13 +287,14 @@ describe('TOTPRotateModal', () => {
       routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
       open({ emailEnabled: true });
       choose('Email code');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your email address.');
       choose('Current authenticator app');
       beginWithApp();
       await screen.findByTestId('totp-setup-key');
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'totp', code: '123456' },
       ]);
     });
 
@@ -288,11 +312,14 @@ describe('TOTPRotateModal', () => {
       open({ phoneEnabled: true });
       choose('Phone code');
       expect(screen.queryByText('How should we send your code?')).not.toBeInTheDocument();
+      typePassword();
       click('Send verification code');
       expect(
         await screen.findByText('A verification code was sent to your phone.')
       ).toBeInTheDocument();
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'phone', route: 'whatsapp' },
+      ]);
     });
 
     it('sends the phone code by the chosen delivery method', async () => {
@@ -300,17 +327,46 @@ describe('TOTPRotateModal', () => {
       open({ phoneEnabled: true });
       choose('Phone code');
       choose('WhatsApp');
+      typePassword();
       click('Send verification code');
       await screen.findByText('A verification code was sent to your phone.');
-      expect(bodiesTo(mockApiFetch, SEND)).toEqual([{ method: 'phone', route: 'whatsapp' }]);
+      expect(bodiesTo(mockApiFetch, SEND)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'phone', route: 'whatsapp' },
+      ]);
     });
 
-    it('shows why a code was not sent', async () => {
-      routes[SEND] = () => jsonResponse(429, { error: 'Wait before you ask again.' });
+    it('asks for the password before it sends a code', () => {
       open({ emailEnabled: true });
       choose('Email code');
       click('Send verification code');
-      expect(await screen.findByText('Wait before you ask again.')).toBeInTheDocument();
+      expect(screen.getByText('Enter your account password.')).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveFocus();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [403, 'Invalid password', ''],
+      [423, 'Too many incorrect passwords. Try again later.', 'fixture-pw'],
+      [429, 'Wait before you ask again.', 'fixture-pw'],
+    ])('shows a %i refusal to send and keeps the code sent before', async (status, error, left) => {
+      routes[SEND] = () => jsonResponse(200, { challenge_id: 'ch-1' });
+      open({ emailEnabled: true });
+      choose('Email code');
+      typePassword();
+      click('Send verification code');
+      await screen.findByText('A verification code was sent to your email address.');
+
+      routes[SEND] = () => jsonResponse(status, { error });
+      click('Send verification code');
+      expect(await screen.findByText(error)).toBeInTheDocument();
+      expect(screen.getByLabelText('Account password')).toHaveValue(left);
+      if (!left) expect(screen.getByLabelText('Account password')).toHaveFocus();
+
+      beginWithApp();
+      await screen.findByTestId('totp-setup-key');
+      expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
+        { password: proofOf('fixture-pw'), method: 'email', code: '123456', challenge_id: 'ch-1' },
+      ]);
     });
 
     it.each([
@@ -322,7 +378,7 @@ describe('TOTPRotateModal', () => {
       beginWithApp();
       expect(await screen.findByText(error)).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue(digit);
-      if (!digit) expect(screen.getByLabelText('Digit 1')).toHaveFocus();
+      if (!digit) await waitFor(() => expect(screen.getByLabelText('Digit 1')).toHaveFocus());
       expect(screen.getByLabelText('Account password')).toHaveValue('fixture-pw');
       expect(onStatusStale).not.toHaveBeenCalled();
     });
@@ -386,7 +442,7 @@ describe('TOTPRotateModal', () => {
       confirm();
       expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue('');
-      expect(screen.getByLabelText('Digit 1')).toHaveFocus();
+      await waitFor(() => expect(screen.getByLabelText('Digit 1')).toHaveFocus());
       expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
       expect(onStatusStale).not.toHaveBeenCalled();
       expect(onComplete).not.toHaveBeenCalled();
@@ -398,7 +454,7 @@ describe('TOTPRotateModal', () => {
       confirm();
       expect(await screen.findByText('Start rotation again.')).toBeInTheDocument();
       expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Account password')).toHaveFocus();
+      await waitFor(() => expect(screen.getByLabelText('Account password')).toHaveFocus());
       expect(onStatusStale).toHaveBeenCalledOnce();
       expect(onComplete).not.toHaveBeenCalled();
     });
@@ -524,7 +580,7 @@ describe('TOTPRotateModal', () => {
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, KEY_BEGIN)).toEqual([{ purpose: 'mfa_settings.totp_rotate' }]);
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { method: 'webauthn', password: 'fixture-pw', mfa_code: 'inline-token' }, // pragma: allowlist secret
+        { method: 'webauthn', password: proofOf('fixture-pw'), mfa_code: 'inline-token' },
       ]);
     });
 

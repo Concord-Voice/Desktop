@@ -6,6 +6,7 @@
  */
 
 import { apiFetch } from '../system/apiClient';
+import { proofOrStop } from '../auth/confirmPassword';
 import { captureApiRequestContext, type ApiRequestContext } from '../system/requestContext';
 import { classifyStepUpRefusal, isStepUpFactorRefusal } from '../system/stepUpRefusal';
 import { adaptDangerousActionRefusal } from '../system/stepUpRouteAdapters';
@@ -476,7 +477,11 @@ async function purgeStepUpFields(
   if (args.mfaCode) fields.mfa_code = args.mfaCode;
   if (!args.currentPassword) return { fields };
   if (args.context === 'dm' || args.context === 'group') {
-    fields.current_password = args.currentPassword;
+    const answer = await proofOrStop(args.currentPassword, context);
+    if ('stopped' in answer) {
+      return { refused: { kind: 'softLockFailed', message: answer.stopped } };
+    }
+    fields.current_password = answer.proof;
     return { fields };
   }
   const minted = await mintPasswordStepUpToken(

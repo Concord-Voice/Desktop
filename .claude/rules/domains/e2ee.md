@@ -19,7 +19,7 @@ paths:
   - "desktop/src/renderer/services/messaging/attachmentUploadSession.ts"
   # The services/e2ee/crypto* glob above matches no file today; it is kept to catch a
   # future services/e2ee/cryptoX.ts. The crypto core is utils/crypto/crypto.ts
-  # (AES-256-GCM, RSA-OAEP, Argon2id, and the legacy PBKDF2-600k path) plus
+  # (AES-256-GCM, RSA-OAEP, Argon2id) plus
   # utils/crypto/persistE2EESessionKeys.ts, so both are named explicitly here.
   - "desktop/src/renderer/utils/crypto/crypto.ts"
   - "desktop/src/renderer/utils/crypto/persistE2EESessionKeys.ts"
@@ -64,15 +64,13 @@ paths:
 - **RSA-OAEP 4096-bit** for key wrapping
 - **ECDH P-384+** for key agreement
 - **Argon2id** (t=3, m=64MB, p=4) for password hashing
-- **PBKDF2-SHA256 600k** — legacy unwrap only, and still reachable. It is the
-  *parameter default* of `unwrapLoginKeys`
-  (`desktop/src/renderer/utils/crypto/crypto.ts:418`, constants at `:8-9`) and the
-  `|| 'pbkdf2'` fallback at `desktop/src/renderer/stores/auth/userStore.ts:1027`
-  and `desktop/src/renderer/components/Auth/Login.tsx:1074`, so a server
-  response that omits `key_derivation_alg` derives with PBKDF2. New registrations
-  are Argon2id (`crypto.ts:391-392`, stamped `keyDerivationAlg: 'argon2id'` at
-  `:402`). Do NOT introduce a new PBKDF2 call site, and do NOT "fix" the fallback
-  without a migration plan for pre-Argon2id accounts.
+- **PBKDF2-SHA256 600k** — no production code derives with it any more. A session or key
+  answer without `key_derivation_alg`, or with `pbkdf2`, is a protocol error (ADR-0051 in
+  Self-Hosted). Do NOT add a PBKDF2 call site or a fallback to it.
+- **Split credential (ADR-0051)** — the raw password never goes into a request or an IPC
+  call. Requests carry the derived login secret (`AuthText`), which
+  `tests/unit/auth-text-source.test.ts` guards. The wrapping key never goes into a request;
+  only main also holds it, for the saved session (`tokenManager.ts`).
 - **CSPRNG only** — use WebCrypto `getRandomValues()` or Go `crypto/rand`
 
 ## Prohibited

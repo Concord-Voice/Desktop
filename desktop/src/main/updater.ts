@@ -26,6 +26,7 @@ import { parseChangelog, stripUnreleasedSections } from '../shared/changelog';
 import { ALLOWED_WINDOWS_PUBLISHERS } from '../shared/allowedWindowsPublishers';
 import { extractWindowsInstallerVersion, isStrictlyNewerVersion } from '../shared/updateVersion';
 import { SAAS_SERVICE_ID } from '../shared/connectionIdentity';
+import { rememberSavedKey } from './accountMemory';
 import { getApiBaseUrl } from './apiBaseUrl';
 import { getAttestationSession } from './attestationService';
 import { getMachineId } from './machineId';
@@ -1071,6 +1072,11 @@ async function ensurePilotAuthForStartup(deadlineMs: number): Promise<boolean> {
   try {
     const restored = await raceWithTimeout(custody.restoreRefreshToken(), remaining);
     if (restored.timedOut || restored.value.status !== 'ok') return false;
+    const remembered = await raceWithTimeout(
+      rememberSavedKey(custody, new URL(getApiBaseUrl()).origin),
+      Math.max(0, deadlineMs - Date.now())
+    );
+    if (remembered.timedOut) return false;
     const refreshRemaining = Math.max(0, deadlineMs - Date.now());
     if (refreshRemaining === 0) return false;
     const refreshed = await raceWithTimeout(custody.performRefresh(), refreshRemaining);

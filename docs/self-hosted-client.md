@@ -135,7 +135,7 @@ session restores refreshed against the saved service while `auth:restoreSession`
 [Security#17](https://github.com/Concord-Voice/Security/issues/17), VulnHunter
 `VULN-008`, `VULN-090`, and `VULN-091`, and Design of Record §§2.1, 3–4). Those
 historical findings are preserved for record; the current implementation enforces binding
-end to end without changing `IPC_CONTRACT_VERSION` (49) or `SPA_MIN_CONTRACT` (19):
+end to end:
 
 - **Main & preload:** `RestoreSessionResult` is shared from
   `desktop/src/main/ipcContract.ts` across main and preload. `tokenManager` re-checks
@@ -187,8 +187,8 @@ names the server the key is for. Three things must be true of a self-hosted serv
 
 **Settings > Connections** and the pre-login **Connect to Self-Hosted Server** screen
 share one accessible Connections manager (`desktop/src/renderer/components/Connections/ConnectionsManager.tsx`)
-backed by six foreground-only IPC channels (`app-global-mutate`, contract **v50**;
-`SPA_MIN_CONTRACT` stays **19** via renderer feature detection):
+backed by six foreground-only IPC channels (`app-global-mutate`, since
+contract **v50**):
 
 - **Concord Voice & self-host-only support:** Shows the CVNet identity card alongside
   every locally approved self-hosted profile. Self-host-only users can add, rename, check,
@@ -273,8 +273,13 @@ forms without weakening CVNet (SaaS) defaults:
     `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
 - **Service invite code (`serviceInviteRequired`):** When advertised by a
   self-hosted server, registration displays a required **Service Invite Code**
-  field and transmits `service_invite_code`. First-time Google or Apple signup
-  does not collect or send this code yet.
+  field and transmits `service_invite_code`. The Google and Apple buttons there
+  need the code too, and send it in the body of
+  `POST /api/v1/auth/sso/{provider}/initiate`. If the Google or Apple step
+  fails or is cancelled, the app asks the server to release the invite. After
+  that step, the server frees an unused invite by itself when the sign-up
+  expires. A server refuses a code after five starts. The sign-in screen sends
+  no code, so a new person who starts there is told to create an account.
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
   the corresponding URL. CVNet always displays and requires both. First-time
