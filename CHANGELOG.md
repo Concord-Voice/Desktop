@@ -44,6 +44,7 @@ Google and Apple signup now works on self-hosted servers that need an invite cod
 - **Voice:** Calls on self-hosted servers now connect on networks that block UDP. The app reaches the server's own relay over TCP and TLS, on the two fixed relay ports only.
 - **Sign up:** "Create Account" now reacts to the first click. The "Passwords match" line appears while you type, so it no longer moves the button as you press it.
 - **Self-hosting:** Signing up with Google or Apple now works on servers that need an invite code. The app sends the code you enter, and tells you when it is missing, wrong or already used.
+- **Connection:** The app now signs you out when your session has ended, instead of retrying the chat connection forever behind a connection error. If only the access token had expired, it renews it and reconnects.
 
 ### Security
 

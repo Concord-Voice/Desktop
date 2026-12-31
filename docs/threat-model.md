@@ -107,7 +107,7 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (105 classified, contract v52, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`, `desktop/src/main/ipc/connectionCatalogHandlers.ts`, `desktop/src/main/ipc/credential.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused; all six contract-v50 catalog channels are foreground-only (`app-global-mutate`) | Every argument; sender frame state | |
+| S1 | IPC channels (105 classified, contract v53, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`, `desktop/src/main/ipc/connectionCatalogHandlers.ts`, `desktop/src/main/ipc/credential.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused; all six contract-v50 catalog channels are foreground-only (`app-global-mutate`) | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |
@@ -244,7 +244,7 @@ Ranked. Scans start here. These describe where the design is thin, not present d
    schema calls itself the sole XSS defence
    (`desktop/src/renderer/components/Markdown/sanitizeSchema.ts`); the CSP is a meta tag
    with inline styles allowed and a wildcard first-party subdomain in `connect-src`.
-4. **W4. IPC surface that each release widens.** The contract is at v52. Sender admission is central, but payload validation is written per handler,
+4. **W4. IPC surface that each release widens.** The contract is at v53. Sender admission is central, but payload validation is written per handler,
    and `desktop/src/main/main.ts` is over 4,000 lines of them. A new handler with a weak
    validator is admitted like any other.
 5. **W5. Parsers of untrusted bytes.** AV1 and H.264 frame parsers, chunked attachment

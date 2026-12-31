@@ -18,7 +18,7 @@ import {
   getWsBase,
   runtimeServerSelectionIsCurrent,
 } from '../system/runtimeServerBase';
-import { handleTerminalClientVersionTooOld } from '../system/apiClient';
+import { handleTerminalClientVersionTooOld, recoverFromSocketTicket401 } from '../system/apiClient';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useConnectionStore } from '../../stores/ui/connectionStore';
 import { errorMessage, errorName } from '../../utils/runtime/redactError';
@@ -810,26 +810,6 @@ export class WebSocketService {
   }
 
   /**
-   * Log a specific warning for 401 ticket-fetch failures. Extracted to keep
-   * createConnection's cognitive complexity below the 15-point ceiling.
-   *
-   * 401 means the token used for this ticket request was rejected — typically
-   * because a JWT rotation landed between the time scheduleReconnect armed
-   * the retry and the time the ticket fetch actually dispatched. updateToken()
-   * has refreshed this.token by now; the next scheduleReconnect cycle will
-   * use the fresh value. The warn surfaces this transient mode so the
-   * generic "Failed to create WebSocket connection" log isn't the only
-   * signal a developer sees.
-   */
-  private logTicketFetchFailure(status: number): void {
-    if (status === 401) {
-      console.warn(
-        '[WebSocket] ticket fetch returned 401 — token likely rotated mid-connect; will retry'
-      );
-    }
-  }
-
-  /**
    * Obtain a single-use WebSocket ticket: reuse a cached ticket within TTL,
    * otherwise POST to the ws-ticket endpoint with the Bearer token. Throws on a
    * non-OK response. Extracted from createConnection to keep that method's
@@ -868,12 +848,12 @@ export class WebSocketService {
       signal,
     });
     if (!ticketRes.ok) {
-      await this.handleTicketHttpFailure(ticketRes);
+      await this.handleTicketHttpFailure(ticketRes, token);
     }
     return (await ticketRes.json()).ticket as string;
   }
 
-  private async handleTicketHttpFailure(ticketRes: Response): Promise<never> {
+  private async handleTicketHttpFailure(ticketRes: Response, token: string): Promise<never> {
     if (ticketRes.status === 403) {
       let body: unknown = null;
       try {
@@ -884,7 +864,11 @@ export class WebSocketService {
       const denial = parseClientVersionDenial(body);
       if (denial) throw new ClientVersionTooOldTicketError(denial);
     }
-    this.logTicketFetchFailure(ticketRes.status);
+    if (ticketRes.status === 401) {
+      console.warn('[WebSocket] ticket request returned 401, refreshing the session');
+      // A new token or a sign-out replaces this attempt. Otherwise it fails and retries.
+      await recoverFromSocketTicket401(token);
+    }
     throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
   }
 

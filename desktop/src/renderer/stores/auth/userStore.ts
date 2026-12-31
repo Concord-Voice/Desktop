@@ -3,6 +3,7 @@ import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { useAuthStore } from './authStore';
 import { apiFetch, ensureMachineId } from '../../services/system/apiClient';
+import { holdForCredentialChange } from '../../services/system/credentialChangeHold';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { getWebSocketService } from '../../services/messaging/websocketService';
 import { e2eeService, type E2EEInitializationGuard } from '../../services/e2ee/e2eeService';
@@ -1260,6 +1261,7 @@ export const useUserStore = wrapStore(
           }
 
           const lifecycle = beginPasswordChange(initiatingUserId);
+          const releaseHold = holdForCredentialChange();
           let policyPaused = false;
           const isCurrent = (): boolean =>
             activePasswordChange === lifecycle &&
@@ -1452,6 +1454,7 @@ export const useUserStore = wrapStore(
               }
             }
             finishPasswordChange(lifecycle);
+            releaseHold();
           }
         },
       }),
