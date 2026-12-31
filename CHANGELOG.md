@@ -34,6 +34,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 Google and Apple signup now works on self-hosted servers that need an invite code. Replacing an authenticator app with an emailed or phoned code, and switching from a passkey to a security key during setup, now work with the stricter checks of the next server release.
 
+### Added
+
+- **Safety:** The menu on your avatar has a new **Report Abuse** item. It opens the page that explains how to report illegal or harmful content.
+
 ### Changed
 
 - **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what the next server release needs, and still work with older servers.

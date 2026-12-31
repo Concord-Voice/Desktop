@@ -163,6 +163,15 @@ describe('UserPopover', () => {
     expect(mockOnClose).toHaveBeenCalled();
   });
 
+  it('Report Abuse closes the popover and opens the report page in the browser', () => {
+    const openExternal = vi.fn().mockResolvedValue({ ok: true });
+    Object.assign(globalThis.electron, { openExternal });
+    render(<UserPopover {...defaultProps} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Report Abuse' }));
+    expect(mockOnClose).toHaveBeenCalled();
+    expect(openExternal).toHaveBeenCalledWith('https://concordvoice.com/report-abuse');
+  });
+
   // ── #158 — Feedback button ──────────────────────────────────────────────
 
   describe('feedback button (#158)', () => {
