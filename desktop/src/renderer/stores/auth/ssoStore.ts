@@ -23,6 +23,8 @@ export type SSOState =
       ssoToken: string;
       email: string;
       name?: string;
+      /** Kept so that a sign-up which expires can restart with the same invite. */
+      serviceInviteCode?: string;
     }
   | {
       phase: 'link_required';

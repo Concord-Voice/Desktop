@@ -113,7 +113,7 @@ describe('TOTPRotateModal', () => {
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
         { password: proofOf('fixture-pw'), method: 'totp', code: '123456' },
       ]);
-      expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus();
+      await waitFor(() => expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus());
 
       fireEvent.change(screen.getByLabelText('Authenticator name'), {
         target: { value: ' New\t app ' },
@@ -378,7 +378,7 @@ describe('TOTPRotateModal', () => {
       beginWithApp();
       expect(await screen.findByText(error)).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue(digit);
-      if (!digit) expect(screen.getByLabelText('Digit 1')).toHaveFocus();
+      if (!digit) await waitFor(() => expect(screen.getByLabelText('Digit 1')).toHaveFocus());
       expect(screen.getByLabelText('Account password')).toHaveValue('fixture-pw');
       expect(onStatusStale).not.toHaveBeenCalled();
     });
@@ -442,7 +442,7 @@ describe('TOTPRotateModal', () => {
       confirm();
       expect(await screen.findByText('Wrong code.')).toBeInTheDocument();
       expect(screen.getByLabelText('Digit 1')).toHaveValue('');
-      expect(screen.getByLabelText('Digit 1')).toHaveFocus();
+      await waitFor(() => expect(screen.getByLabelText('Digit 1')).toHaveFocus());
       expect(screen.getByTestId('totp-setup-key')).toBeInTheDocument();
       expect(onStatusStale).not.toHaveBeenCalled();
       expect(onComplete).not.toHaveBeenCalled();
@@ -454,7 +454,7 @@ describe('TOTPRotateModal', () => {
       confirm();
       expect(await screen.findByText('Start rotation again.')).toBeInTheDocument();
       expect(screen.queryByTestId('totp-setup-key')).not.toBeInTheDocument();
-      expect(screen.getByLabelText('Account password')).toHaveFocus();
+      await waitFor(() => expect(screen.getByLabelText('Account password')).toHaveFocus());
       expect(onStatusStale).toHaveBeenCalledOnce();
       expect(onComplete).not.toHaveBeenCalled();
     });

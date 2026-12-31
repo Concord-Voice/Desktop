@@ -525,7 +525,7 @@ describe('Register', () => {
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
 
     await user.click(screen.getByRole('button', { name: /sign in with google/i }));
-    expect(beginSSOMock).toHaveBeenCalledWith('google');
+    expect(beginSSOMock).toHaveBeenCalledWith('google', undefined);
   });
 
   // ── Apple SSO entry point (#271) ──────────────────────────────────────
@@ -595,7 +595,7 @@ describe('Register', () => {
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
 
     await user.click(screen.getByRole('button', { name: /sign in with apple/i }));
-    expect(beginSSOMock).toHaveBeenCalledWith('apple');
+    expect(beginSSOMock).toHaveBeenCalledWith('apple', undefined);
   });
 
   // ── Orphaned SSO reservation release (#2394) ──────────────────────────

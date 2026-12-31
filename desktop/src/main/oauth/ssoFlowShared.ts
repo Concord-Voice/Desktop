@@ -1,5 +1,5 @@
 /**
- * Shared pure helpers for the Apple (#974) and Google (#975) SSO flow
+ * Shared helpers for the Apple (#974) and Google (#975) SSO flow
  * orchestrators. Extracted to eliminate verbatim duplication between
  * appleFlow.ts and googleFlow.ts (SonarCloud new_duplicated_lines_density gate).
  *
@@ -8,6 +8,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 
+import { readAuthJson } from '../authResponse';
 import type { PendingSSOAgeAssurance, SSOSignInErrorCode, SSOSignInResult } from '../../shared/sso';
 import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 
@@ -88,7 +89,8 @@ export function mapSessionResponse(body: Record<string, unknown>): MainSSOSignIn
     return mapMfaChallenge(body, body.mfa_challenge_token);
   }
   if (
-    body.sso_registration_required === true &&
+    // Invite-only servers answer a new account with `status` instead of the flag.
+    (body.sso_registration_required === true || body.status === 'registration_required') &&
     typeof body.sso_token === 'string' &&
     typeof body.email === 'string'
   ) {
@@ -122,6 +124,139 @@ export function mapSessionResponse(body: Record<string, unknown>): MainSSOSignIn
  */
 export function logFlowFailure(prefix: string, stage: string, code: string): void {
   console.error(`[${prefix}] sign-in failed at ${stage}: ${code}`);
+}
+
+/** One provider ceremony on one server, as both sides identify it. */
+export interface Ceremony {
+  fetchFn: typeof fetch;
+  apiOrigin: string;
+  provider: 'apple' | 'google';
+  binding: string;
+}
+
+function postCeremony(
+  { fetchFn, apiOrigin, provider, binding }: Ceremony,
+  step: 'initiate' | 'cancel',
+  body: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  return fetchFn(`${apiOrigin}/api/v1/auth/sso/${provider}/${step}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Concord-SSO-Client-Binding': binding },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+/**
+ * Start a ceremony. With a service invite code it is a sign-up on an invite-only
+ * server, which reserves the invite. The code goes in the body, never in the URL.
+ */
+export function requestInitiate(
+  ceremony: Ceremony,
+  args: { redirectURI: string; codeChallenge: string; serviceInviteCode?: string },
+  signal: AbortSignal
+): Promise<Response> {
+  const challenge = { redirect_uri: args.redirectURI, code_challenge: args.codeChallenge };
+  if (args.serviceInviteCode !== undefined) {
+    return postCeremony(
+      ceremony,
+      'initiate',
+      { intent: 'create', ...challenge, service_invite_code: args.serviceInviteCode },
+      signal
+    );
+  }
+  const { fetchFn, apiOrigin, provider, binding } = ceremony;
+  const qs = new URLSearchParams(challenge);
+  return fetchFn(`${apiOrigin}/api/v1/auth/sso/${provider}?${qs.toString()}`, {
+    headers: { 'X-Concord-SSO-Client-Binding': binding },
+    signal,
+  });
+}
+
+const INVITE_RELEASE_TIMEOUT_MS = 5000;
+/** The longest that one cancelled sign-up may hold up the next. */
+const CANCELLED_SIGN_UP_WAIT_MS = 10_000;
+
+const aborted = (signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+
+/** Settles once every cancelled sign-up has given its invite back or run out of time. Never rejects. */
+let cancelledSignUps: Promise<void> = Promise.resolve();
+
+interface InviteTracker {
+  /** Wait for this before the initiate request. It also settles when this flow is cancelled. */
+  earlierSignUps: Promise<void>;
+  /**
+   * For the initiate request: a cancel must not abort it, because only its answer
+   * holds the state that a release needs. The request timeout still applies.
+   */
+  initiateSignal: AbortSignal;
+  reserved(ceremony: Ceremony, state: string): void;
+  release(): Promise<void>;
+  /** Call when the sign-up has ended, after any release. */
+  settle(): void;
+}
+
+/**
+ * Follows the invite that one sign-up reserves on the server, so a failed sign-up can
+ * give it back. The server refuses a code that an earlier attempt still holds. Release
+ * is best effort: the server also frees it when the reservation expires. It counts
+ * starts, though, and refuses a code for good after five of them.
+ */
+export function trackInvite(flowSignal: AbortSignal): InviteTracker {
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  let reservation: { ceremony: Ceremony; state: string } | undefined;
+  const earlierSignUps = Promise.race([cancelledSignUps, aborted(flowSignal)]);
+  flowSignal.addEventListener(
+    'abort',
+    () => {
+      const ended = Promise.race([
+        settled,
+        aborted(AbortSignal.timeout(CANCELLED_SIGN_UP_WAIT_MS)),
+      ]);
+      cancelledSignUps = Promise.all([cancelledSignUps, ended]).then(() => undefined);
+    },
+    { once: true }
+  );
+  return {
+    earlierSignUps,
+    initiateSignal: new AbortController().signal,
+    reserved(ceremony: Ceremony, state: string): void {
+      reservation = { ceremony, state };
+    },
+    async release(): Promise<void> {
+      if (!reservation) return;
+      const { ceremony, state } = reservation;
+      await postCeremony(
+        ceremony,
+        'cancel',
+        { state },
+        AbortSignal.timeout(INVITE_RELEASE_TIMEOUT_MS)
+      ).catch(() => undefined);
+    },
+    settle,
+  };
+}
+
+/** The error code for a refused request: an invite refusal by name, anything else as `fallback`. */
+export async function refusalCode(
+  res: Response,
+  signal: AbortSignal,
+  fallback: SSOSignInErrorCode
+): Promise<SSOSignInErrorCode> {
+  if (res.status !== 403) return fallback;
+  const body = (await readAuthJson(res, signal).catch(() => null)) as {
+    error_code?: unknown;
+  } | null;
+  const code = body?.error_code;
+  return code === 'service_invite_required' || code === 'service_invite_invalid' ? code : fallback;
 }
 
 /** Type constraint shared by AppleFlowError and GoogleFlowError. */

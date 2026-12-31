@@ -273,8 +273,13 @@ forms without weakening CVNet (SaaS) defaults:
     `409 age_policy_disabled` on `/api/v1/age/claim` and `/api/v1/age/resync`.
 - **Service invite code (`serviceInviteRequired`):** When advertised by a
   self-hosted server, registration displays a required **Service Invite Code**
-  field and transmits `service_invite_code`. First-time Google or Apple signup
-  does not collect or send this code yet.
+  field and transmits `service_invite_code`. The Google and Apple buttons there
+  need the code too, and send it in the body of
+  `POST /api/v1/auth/sso/{provider}/initiate`. If the Google or Apple step
+  fails or is cancelled, the app asks the server to release the invite. After
+  that step, the server frees an unused invite by itself when the sign-up
+  expires. A server refuses a code after five starts. The sign-in screen sends
+  no code, so a new person who starts there is told to create an account.
 - **Optional legal links:** On self-hosted servers, Terms of Service and Privacy
   Policy checkboxes are displayed and required only when the server advertises
   the corresponding URL. CVNet always displays and requires both. First-time

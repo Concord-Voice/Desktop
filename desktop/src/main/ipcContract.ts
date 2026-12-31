@@ -482,8 +482,12 @@ import type {
  *        does not sign in there with a password. `sso:completeRegistration` takes `auth`
  *        and `credentialDescriptor`, and `sso:completeLink` takes `auth`, where both took
  *        the password. Main refuses any other form, so neither can carry a password.
+ * - v52: Invite codes for provider sign-up. `sso:googleSignIn` and
+ *        `sso:appleSignIn` accept an optional second argument, the
+ *        self-hosted service invite code. Older shells ignore it, so
+ *        `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 51;
+export const IPC_CONTRACT_VERSION = 52;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
