@@ -198,7 +198,7 @@ describe('Auth, Legal Policy, Mobile Policy, Passkey & Signup MFA UI', () => {
     render(<SignupMFASetup onComplete={vi.fn()} />);
     expect(screen.queryByRole('button', { name: /Skip for now/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Continue to Concord/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^Passkey$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Passkey or Security Key/i })).toBeInTheDocument();
   });
 
   it('shows Skip for now when mfaRequiredAtSignup is false', () => {
@@ -247,15 +247,10 @@ describe('Auth, Legal Policy, Mobile Policy, Passkey & Signup MFA UI', () => {
     expect(screen.getByTestId('wizard-totp-none')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Wizard Cancel' }));
 
-    // Passkey wizard: open & complete
-    fireEvent.click(screen.getByRole('button', { name: /^Passkey$/i }));
+    // Unified Passkey or Security Key wizard: open & complete
+    fireEvent.click(screen.getByRole('button', { name: /Passkey or Security Key/i }));
     expect(screen.getByTestId('wizard-webauthn-passkey')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Wizard Complete' }));
-
-    // Security Key wizard: open & cancel
-    fireEvent.click(await screen.findByRole('button', { name: /Security Key/i }));
-    expect(screen.getByTestId('wizard-webauthn-hardware')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Wizard Cancel' }));
 
     // Email & Backup Emails wizard: open, trigger backup change, & cancel
     fireEvent.click(screen.getByRole('button', { name: /Email & Backup Emails/i }));

@@ -128,6 +128,11 @@ export interface StepUpFactorProps {
    */
   floorMethods?: readonly InlineStepUpMethod[];
   /**
+   * Optional allow-list of inline methods this surface permits (e.g.
+   * `['webauthn']` for TOTP rotation when a usable WebAuthn key exists).
+   */
+  allowedMethods?: readonly InlineStepUpMethod[];
+  /**
    * The host is still preparing what its `submit` sends (#6, #10; D11, Q6). It
    * keeps the primary down through `firstMissing`, and is not part of the open
    * instance, so toggling it never resets the dialog. Omitted, nothing is.
@@ -269,6 +274,8 @@ interface FactorConfig {
   allowBackup: boolean;
   /** `floorMethods`, strongest first, without a security key when there is no purpose. */
   floor: readonly InlineStepUpMethod[];
+  /** Optional allow-list restricting offered inline methods. */
+  allowed: readonly InlineStepUpMethod[] | null;
 }
 
 interface FactorState {
@@ -321,7 +328,10 @@ function verifiable(
  * member (C26).
  */
 function offerable(methods: readonly string[], config: FactorConfig): InlineStepUpMethod[] {
-  return verifiable([...config.floor, ...methods], config.purpose);
+  const result = verifiable([...config.floor, ...methods], config.purpose);
+  const allowed = config.allowed;
+  if (allowed === null) return result;
+  return result.filter((m) => allowed.includes(m));
 }
 
 function availableMethods(
@@ -793,10 +803,13 @@ export function useStepUpFactor({
   allowBackup,
   seed,
   floorMethods,
+  allowedMethods,
   preparing = false,
 }: StepUpFactorProps): StepUpFactor {
-  // The floor by value: an array literal is a new array on every render.
+  // The floor/allowed sets by value: an array literal is a new array on every render.
   const floorKey = floorMethods?.join(',') ?? '';
+  const allowedKey = allowedMethods === undefined ? '' : allowedMethods.join(',');
+  const hasAllowed = allowedMethods !== undefined;
   const config = useMemo<FactorConfig>(
     () => ({
       purpose,
@@ -804,14 +817,15 @@ export function useStepUpFactor({
       passwordLeg,
       allowBackup,
       floor: verifiable(floorKey.split(','), purpose),
+      allowed: hasAllowed ? intersectInline(allowedKey.split(',')) : null,
     }),
-    [purpose, readFailure, passwordLeg, allowBackup, floorKey]
+    [purpose, readFailure, passwordLeg, allowBackup, floorKey, allowedKey, hasAllowed]
   );
   // An open instance is `enabled` plus the configuration it opened with; any
   // change starts a fresh one, and the result lives only for that instance.
   // The seed is not part of it: it is read only when an instance starts.
   // Neither is `preparing`, which only holds the primary down.
-  const instance = `${enabled}|${purpose}|${readFailure}|${passwordLeg}|${allowBackup}|${floorKey}`;
+  const instance = `${enabled}|${purpose}|${readFailure}|${passwordLeg}|${allowBackup}|${floorKey}|${hasAllowed ? allowedKey : '*'}`;
 
   const [factorState, setFactorState] = useState(() => initialState(instance, config, seed));
   let state = factorState;

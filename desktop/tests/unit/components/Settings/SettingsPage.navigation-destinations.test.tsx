@@ -499,7 +499,7 @@ describe('Settings navigation reaches its real subsection destinations', () => {
     expect(
       within(navigation()).getByRole('button', { name: 'Security', exact: true })
     ).toHaveAttribute('aria-current', 'page');
-    const standardTier = await screen.findByText('Standard — Authenticator App');
+    const standardTier = await screen.findByText('Authenticator App');
     const tier = standardTier.closest('.mfa-tier-card');
     if (!tier) throw new Error('Standard MFA setup tier missing');
     fireEvent.click(within(tier as HTMLElement).getByRole('button', { name: 'Set Up' }));

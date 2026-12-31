@@ -3071,6 +3071,9 @@ Do not add a separate parse: independent copies drift, and a fix to one (a new s
 leaves the others reading the old contract. It adds `unavailable` (503, the budget could not be
 evaluated) and `inlineFactorRequired` (409, D1) to the existing kinds, and carries the server's
 `message` on `failed` rather than discarding it.
+Exceptions: `TOTPRevealModal`, the authenticator rename, and `TOTPRotateModal`'s form for an account
+with no key go through `totpRequest` and show the server's `error` text. That form reads one flag:
+a 403 whose `methods` names `webauthn` means the account has a key, so the window changes form.
 
 Every Family-A surface collects its credentials through the shared `StepUpCredentials` stage
 (`components/Auth/StepUpCredentials.tsx`, state from `hooks/auth/useStepUpFactor.ts`), both
@@ -3079,6 +3082,13 @@ revocations (#7), backup-code regeneration (#8), the DM/group purge step-up (`Pu
 `dm.purge`), the purge-protection disable dialog (`PurgeFenceStepUpDialog`,
 `privacy.purge_fence_disable`), DM Clear (`DMThreadRemovalDialog`, `dm.clear`), the message-delete
 soft-lock (`DeleteRefusalModal`) and the channel/server purge soft-lock (`SoftLockStage`).
+Two authenticator-app windows differ. `TOTPRevealModal` has its own password and code fields, because
+its route takes only a code from that app. `TOTPRotateModal` uses the stage when the account has a
+passkey or security key (`mfa_settings.totp_rotate`, `allowedMethods: ['webauthn']`). When it has
+none, the window has its own method picker (app, email, phone, backup code).
+Both send the password's proof through `fetchWithPassword`, never the password (ADR-0051).
+Both windows pass `TOTPInput` `readOnly` while a request runs, never `disabled`: a disabled field drops
+focus to the page, and a refused code remounts the digits with focus on the first one.
 The dangerous-action (D1) hosts and the MFA-enforcement toggle collect theirs through
 `DangerousActionStepUpDialog`, one wrapper over the same stage (see the "Dangerous-action"
 bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete server
@@ -3210,6 +3220,9 @@ are kept.") or put attribution first.
 - **`floorMethods`** are offered whatever the read or a refusal says, and `offered = floor ∪ read`
   (C4, C26). A failed read leaves the floor, and a re-read never removes a floor member, so a
   `ready` read with `methods: []` cannot empty #8. With `purpose: null` there is no read.
+- **`allowedMethods`** limits what a surface offers: `offered = (floor ∪ read) ∩ allowed`. Only
+  `TOTPRotateModal` passes it, as `['webauthn']`, because the server accepts nothing else there while
+  the account has a key. A `ready` status with no method means the key is gone.
 - **`seed` and G2.** A refusal-triggered surface (single revoke #7, the delete and purge
   soft-locks) passes the refusal that opened it as `seed`. The hook reads `seed` ONLY when an
   instance starts, so the seed must reach the hook in the same render that sets `enabled`: an
@@ -3562,7 +3575,8 @@ are kept.") or put attribution first.
 - **The code field renders only when the account holds an inline method**. The
   method comes from `GET /mfa/step-up` or an `mfa_required` refusal's `methods`, never from
   `/mfa/status` `methods` or any other `users.mfa_methods` list. It is never rendered
-  unconditionally. Email and SMS are never offered as step-up factors: every list is intersected
+  unconditionally. Email and SMS are never offered as step-up factors in this stage (`TOTPRotateModal`'s
+  own picker does offer them, to replace the account's only factor): every list is intersected
   with `{webauthn, totp}` (G1), and an empty intersection is the no-usable-method state ("Your
   account's verification method can't be used here. Add an authenticator app or security key in
   Settings.").
