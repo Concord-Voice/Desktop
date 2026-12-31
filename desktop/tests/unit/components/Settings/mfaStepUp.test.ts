@@ -1,4 +1,4 @@
-import { proofOf } from '../../../helpers/fakeConfirmPassword';
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
@@ -34,6 +34,21 @@ afterAll(() => server.close());
 
 beforeEach(() => {
   resetAllStores();
+});
+
+it('says why a confirmation was never sent', async () => {
+  confirmation.stopped = 'Sign in again.';
+  const result = await submitMfaStepUp(
+    PATH,
+    'POST',
+    {},
+    { password: FIXTURE_PW, mfaCode: FIXTURE_OTP }
+  ).finally(() => {
+    confirmation.stopped = null;
+  });
+  expect(result).toEqual({ kind: 'notSent', message: 'Sign in again.' });
+  expect(stepUpBanner(result)).toBe('Sign in again.');
+  expect(toStepUpSubmitOutcome(result)).toEqual({ kind: 'answered' });
 });
 
 describe('mapMfaStepUpResponse — one case per kind', () => {

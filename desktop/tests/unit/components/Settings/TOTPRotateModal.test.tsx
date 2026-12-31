@@ -1,4 +1,4 @@
-import { proofOf } from '../../../helpers/fakeConfirmPassword';
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -103,6 +103,7 @@ describe('TOTPRotateModal', () => {
     });
   });
   afterEach(() => {
+    confirmation.stopped = null;
     vi.useRealTimers();
   });
 
@@ -196,6 +197,20 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByText(/That backup code may be used up/)).toBeInTheDocument();
       expect(onStatusStale).toHaveBeenCalledOnce();
+    });
+
+    it('says why nothing was sent and keeps the backup code usable', async () => {
+      confirmation.stopped = 'Sign in again.';
+      open({ backupCodesRemaining: 3 });
+      choose('Backup code');
+      typePassword();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
+        target: { value: 'abcd1234' },
+      });
+      click('Verify & Continue');
+      expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+      expect(onStatusStale).not.toHaveBeenCalled();
     });
 
     it('keeps focus in the code while a request runs', async () => {

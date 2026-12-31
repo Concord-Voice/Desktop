@@ -361,7 +361,7 @@ describe('Account profile and Security password forms', () => {
     const changePwdButtons = screen.getAllByText('Change Password');
     const submitBtn = changePwdButtons[changePwdButtons.length - 1];
     fireEvent.click(submitBtn);
-    expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
   });
 
   // The general error banner is the only announcement a screen-reader user gets

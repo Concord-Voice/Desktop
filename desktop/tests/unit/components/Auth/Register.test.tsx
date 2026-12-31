@@ -1,4 +1,4 @@
-import { render, screen, userEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
 import {
   resetRuntimeServerBase,
@@ -191,7 +191,7 @@ describe('Register', () => {
     await user.type(screen.getByPlaceholderText('Create a strong password'), 'short');
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'short');
     await user.click(screen.getByText('Create Account'));
-    expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
   });
 
   it('shows password mismatch error', async () => {
@@ -663,13 +663,18 @@ describe('Register', () => {
       await attempt('right@example.com', 'SecondPassword123!');
       // The same address again: a repeated sign-up, checked with its own descriptor.
       await attempt('right@example.com', 'ThirdPassword123!');
+      // Signing in ends the wait, so the kept secret is gone.
+      act(() => useAuthStore.setState({ accessToken: 'signed-in' }));
+      act(() => useAuthStore.setState({ accessToken: null }));
+      await attempt('other@example.com', 'FourthPassword123!');
 
       expect(sent().map((body) => [body.password, body.pending_auth])).toEqual([
         [authOf('FirstPassword123!'), authOf('FirstPassword123!')],
         [authOf('SecondPassword123!'), authOf('FirstPassword123!')],
         [authOf('ThirdPassword123!'), authOf('ThirdPassword123!')],
+        [authOf('FourthPassword123!'), authOf('FourthPassword123!')],
       ]);
-      expect(JSON.stringify(sent())).not.toMatch(/"(First|Second|Third)Password123!"/);
+      expect(JSON.stringify(sent())).not.toMatch(/"(First|Second|Third|Fourth)Password123!"/);
     }, 30_000);
 
     it('abandons an orphaned SSO reservation BEFORE generating registration keys', async () => {

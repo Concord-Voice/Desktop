@@ -1126,7 +1126,7 @@ describe('AccountRecovery', () => {
     fireEvent.click(screen.getByText('Reset Password'));
 
     await waitFor(() => {
-      expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+      expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
     });
   });
 

@@ -225,6 +225,9 @@ let waitingSignUp: {
   readonly email: string;
   readonly auth: AuthText;
 } | null = null;
+useAuthStore.subscribe(({ accessToken }) => {
+  if (accessToken) waitingSignUp = null;
+});
 
 /** Proves to the server that a sign-up which replaces a waiting one comes from the same person. */
 async function pendingAuth(

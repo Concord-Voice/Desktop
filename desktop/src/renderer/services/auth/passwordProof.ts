@@ -34,7 +34,7 @@ const CHARACTER_TYPES = [/[A-Z]/, /[a-z]/, /\d/, /[^A-Za-z0-9]/];
 
 /** The rule that the server cannot apply to a password it never sees. */
 export function passwordProblem(password: string): string | null {
-  if (password.length < 12) return 'Password must be at least 12 characters';
+  if (password.length < 12) return 'Must be at least 12 characters';
   return CHARACTER_TYPES.filter((type) => type.test(password)).length < 3
     ? 'Use at least three of these: uppercase letters, lowercase letters, numbers, special characters'
     : null;

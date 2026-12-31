@@ -30,6 +30,13 @@ import {
 export const SIGN_IN_AGAIN =
   'Your account must be updated first. Sign out and sign in again to continue.';
 
+/** Throws the pre-dispatch AbortError of `apiFetch` when another account took over meanwhile. */
+function requireCurrent(context: ApiRequestContext): void {
+  if (!apiRequestContextIsCurrent(context)) {
+    throw new DOMException('The account or server changed.', 'AbortError');
+  }
+}
+
 /** A session from before the split. Signing in again helps only when the server supports it. */
 async function refuseLegacySession(context: ApiRequestContext): Promise<never> {
   const user = useUserStore.getState().user;
@@ -43,6 +50,7 @@ async function refuseLegacySession(context: ApiRequestContext): Promise<never> {
 
 /** The descriptor of this session's credential, on the server that this device knows. */
 export async function sessionDescriptor(context: ApiRequestContext) {
+  requireCurrent(context);
   const text = e2eeService.getSessionKeys()?.credentialDescriptor;
   if (text === undefined) return refuseLegacySession(context);
   const descriptor = parseDescriptor(text, realmOf(text));
@@ -50,15 +58,12 @@ export async function sessionDescriptor(context: ApiRequestContext) {
   return descriptor;
 }
 
-/** Throws the pre-dispatch AbortError of `apiFetch` when another account took over meanwhile. */
 export async function currentPasswordProof(
   password: string,
   context: ApiRequestContext
 ): Promise<AuthText> {
   const { auth } = await deriveSplitCredential(password, await sessionDescriptor(context));
-  if (!apiRequestContextIsCurrent(context)) {
-    throw new DOMException('The account or server changed.', 'AbortError');
-  }
+  requireCurrent(context);
   return auth;
 }
 

@@ -110,12 +110,16 @@ describe('confirmPassword', () => {
     expect(mocks.apiFetchInContext).not.toHaveBeenCalled();
   });
 
-  it('aborts when another account took over while it derived', async () => {
+  it('aborts when another account took over before or while it derived', async () => {
     mocks.current.mockReturnValue(false);
     await expect(currentPasswordProof(PASSWORD, context)).rejects.toMatchObject({
       name: 'AbortError',
     });
     await expect(send()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(bridge.claimRealm, 'nothing of the new account is used').not.toHaveBeenCalled();
+    mocks.current.mockReturnValueOnce(true);
+    await expect(send()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(bridge.claimRealm).toHaveBeenCalledOnce();
     expect(mocks.apiFetchInContext).not.toHaveBeenCalled();
   });
 });

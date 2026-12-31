@@ -1,4 +1,4 @@
-import { proofOf } from '../../../helpers/fakeConfirmPassword';
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -53,6 +53,7 @@ describe('TOTPRevealModal', () => {
     useAuthStore.getState().setAccessToken('mock-token');
   });
   afterEach(() => {
+    confirmation.stopped = null;
     vi.useRealTimers();
   });
 
@@ -92,6 +93,16 @@ describe('TOTPRevealModal', () => {
     expect(screen.getByLabelText('Digit 1')).toHaveValue('');
     expect(screen.getByLabelText('Digit 1')).toHaveFocus();
     expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  it('says why nothing was sent and keeps the unused code', async () => {
+    confirmation.stopped = 'Sign in again.';
+    open();
+    fillAndSubmit();
+
+    expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Digit 1')).toHaveValue('1');
+    expect(mockApiFetch).not.toHaveBeenCalled();
   });
 
   it.each([
