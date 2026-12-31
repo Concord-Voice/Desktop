@@ -75,6 +75,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Security
 
+- **Dependencies:** Updated `ws` to 8.23.4 to close two published advisories.
 - **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
 
 ## [0.6.4] - 2026-12-30
