@@ -410,6 +410,7 @@ function createMockProducer(id = 'prod-1', source = 'mic') {
     resume: vi.fn(),
     replaceTrack: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
+    observer: { on: vi.fn() },
     getStats: vi.fn().mockResolvedValue(new Map()),
     rtpSender: {
       getParameters: vi.fn().mockReturnValue({
@@ -2135,6 +2136,7 @@ describe('VoiceService Extended', () => {
           closed: false,
           close: vi.fn(),
           on: vi.fn(),
+          observer: { on: vi.fn() },
           rtpSender: null,
         }),
       };
