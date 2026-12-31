@@ -103,6 +103,7 @@ describe.each(['google', 'apple'] as const)('%s sign-up with a service invite co
   afterEach(() => {
     cancelActiveGoogleFlow();
     cancelActiveAppleFlow();
+    vi.restoreAllMocks();
   });
 
   it('sends the code in the body, never the URL, and reaches registration', async () => {
@@ -213,6 +214,28 @@ describe.each(['google', 'apple'] as const)('%s sign-up with a service invite co
     expect(body(first.calls[1])).toEqual({ state: 'STATE' });
     expect(binding(first.calls[1])).toBe(binding(first.calls[0]));
     expect((await retried).kind).toBe('sso_token');
+  });
+
+  it('can be cancelled while it waits for an earlier sign-up, and never waits for good', async () => {
+    const waitLimit = new AbortController();
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 10_000 ? waitLimit.signal : realTimeout(ms)
+    );
+    const stuck = rig(provider);
+    stuck.openExternal.mockReturnValue(new Promise(() => {}));
+    void stuck.run(INVITE);
+    await vi.waitFor(() => expect(stuck.openExternal).toHaveBeenCalled());
+
+    const waiting = rig(provider);
+    const cancelled = waiting.run(INVITE);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    waiting.cancel();
+    expect(await cancelled).toEqual({ kind: 'error', code: 'sso_cancelled' });
+    expect(waiting.calls).toEqual([]);
+
+    waitLimit.abort();
+    expect((await rig(provider).run(INVITE)).kind).toBe('sso_token');
   });
 
   it('still reports the cancel when the release fails, and sends none without a code', async () => {

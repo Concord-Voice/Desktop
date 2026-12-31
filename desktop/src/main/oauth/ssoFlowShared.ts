@@ -175,8 +175,16 @@ export function requestInitiate(
 }
 
 const INVITE_RELEASE_TIMEOUT_MS = 5000;
+/** The longest that one cancelled sign-up may hold up the next. */
+const CANCELLED_SIGN_UP_WAIT_MS = 10_000;
 
-/** Settles once every cancelled sign-up has given its invite back. Never rejects. */
+const aborted = (signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+
+/** Settles once every cancelled sign-up has given its invite back or run out of time. Never rejects. */
 let cancelledSignUps: Promise<void> = Promise.resolve();
 
 /**
@@ -191,16 +199,20 @@ export function trackInvite(flowSignal: AbortSignal) {
     settle = resolve;
   });
   let reservation: { ceremony: Ceremony; state: string } | undefined;
-  const earlierSignUps = cancelledSignUps;
+  const earlierSignUps = Promise.race([cancelledSignUps, aborted(flowSignal)]);
   flowSignal.addEventListener(
     'abort',
     () => {
-      cancelledSignUps = Promise.all([cancelledSignUps, settled]).then(() => undefined);
+      const ended = Promise.race([
+        settled,
+        aborted(AbortSignal.timeout(CANCELLED_SIGN_UP_WAIT_MS)),
+      ]);
+      cancelledSignUps = Promise.all([cancelledSignUps, ended]).then(() => undefined);
     },
     { once: true }
   );
   return {
-    /** Wait for this before the initiate request. */
+    /** Wait for this before the initiate request. It also settles when this flow is cancelled. */
     earlierSignUps,
     /**
      * For the initiate request: a cancel must not abort it, because only its answer
