@@ -1587,7 +1587,7 @@ describe.each([
       mockNetFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }));
 
       const result = await performRefresh();
-      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(result).toEqual({ status: 'refresh_failed', rejected: true });
     });
 
     it('returns mfa_required on 403 with MFA challenge', async () => {
@@ -1702,7 +1702,7 @@ describe.each([
       mockNetFetch.mockResolvedValueOnce(jsonResponse({ error: 'forbidden' }, 403));
 
       const result = await performRefresh();
-      expect(result).toEqual({ status: 'refresh_failed' });
+      expect(result).toEqual({ status: 'refresh_failed', rejected: true });
     });
 
     it('returns refresh_failed when response missing access_token', async () => {

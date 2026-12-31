@@ -113,8 +113,6 @@ interface RefreshOwnerSnapshot {
 interface OwnedRefreshResult {
   result: RefreshResult;
   owner: RefreshOwnerSnapshot | null;
-  /** The server refused the token itself (401/403); retrying cannot succeed. */
-  rejected?: boolean;
 }
 
 interface RefreshOperation {
@@ -767,7 +765,7 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     if (result.status === 'ok' && result.accessToken) {
       console.debug('[TokenManager] Proactive refresh succeeded');
       proactiveRefreshCallback?.(result.accessToken, result.sessionId, result.previousSessionId);
-    } else if (outcome.rejected) {
+    } else if (result.rejected) {
       // A revoked token stays revoked: stop until the next login or restore
       // schedules a fresh timer. The renderer's next 401 runs its normal logout.
       console.warn('[TokenManager] Proactive refresh rejected by the server; not retrying');
@@ -1172,7 +1170,10 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
           if (mfaResult) return { result: mfaResult, owner };
           console.warn(`[TokenManager] Refresh failed: HTTP ${response.status}`);
           const rejected = response.status === 401 || response.status === 403;
-          return { result: { status: 'refresh_failed' }, owner, rejected };
+          return {
+            result: { status: 'refresh_failed', ...(rejected && { rejected }) },
+            owner,
+          };
         }
 
         const data = (await readAuthJson(response, signal)) as {

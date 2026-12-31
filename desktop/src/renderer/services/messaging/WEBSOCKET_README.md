@@ -519,8 +519,8 @@ Encrypt through `useMessaging` before you send. `content` must already be cipher
 
 1. WebSocket connection closes (network issue, server restart, or the socket's authority deadline passes; expiry uses close code 1008). The deadline starts at the issuing access token's expiry. On each token rotation `useWebSocket` calls `wsService.renewToken`, which sends `{"type":"auth_renew","data":{"token":...}}` over the open socket, and an `auth_renew_result` with `ok: true` means the server moved the deadline to the new token's expiry, so the socket stays up. `renewToken` sends only while CONNECTED, only for a token that differs from the socket's, and only when `authGeneration` still matches the socket's. It waits 5 s for the ack, retries once after 11 s, then gives up silently and this reconnect path takes over at the old deadline
 2. `wsService` detects close event → schedules reconnect
-3. Exponential backoff: 1s, 2s, 4s, 8s, 16s, 30s (max)
-4. Attempts up to 10 times
+3. Exponential backoff: 1s, 2s, 4s, 8s, 16s, 30s (max), each with full jitter. It keeps trying at the maximum
+4. If the ticket request returns 401, `recoverFromSocketTicket401` refreshes the session. A new token reconnects at once. A refused refresh (the server rejected the refresh token, none is left, or the user cancelled the MFA challenge) signs the user out, which stops the loop. A network or server error during the refresh is not a refusal, so the loop goes on
 5. On successful reconnect:
    - Backend sends new `connected` message
    - Frontend resubscribes to all channels automatically

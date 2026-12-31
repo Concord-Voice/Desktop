@@ -1,5 +1,6 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
+import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { useVoiceStore } from '@/renderer/stores/voice/voiceStore';
 
@@ -76,6 +77,7 @@ import { voiceService } from '@/renderer/services/voice/voiceService';
 beforeEach(() => {
   vi.clearAllMocks();
   useConnectionStore.getState().reset();
+  useAuthStore.setState({ accessToken: 'token' });
   useVoiceStore.setState({
     activeChannelId: null,
     connectionState: 'disconnected',

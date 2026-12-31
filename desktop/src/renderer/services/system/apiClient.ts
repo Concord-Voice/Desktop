@@ -83,6 +83,12 @@ interface RefreshCooldown {
 }
 
 let refreshCooldown: RefreshCooldown | null = null;
+/**
+ * The auth generation whose refresh was refused for good: the server rejected the
+ * refresh token, none is left, or the user cancelled the MFA challenge. A network
+ * or server error is not a refusal.
+ */
+let refusedRefreshGeneration: number | null = null;
 
 /**
  * Decode the `exp` claim from a JWT access token without a library.
@@ -176,6 +182,7 @@ export function stopProactiveRefresh(): void {
 /** Reset rate limiter state (for tests only). */
 export function _resetRefreshState(): void {
   refreshCooldown = null;
+  refusedRefreshGeneration = null;
   cachedMachineIds.clear();
   stopProactiveRefresh();
 }
@@ -390,7 +397,11 @@ async function handleMfaChallengeIfNeeded(
       webauthnOptions,
       { defaultMethod: result.mfaDefaultMethod }
     );
-  if (!mfaResult.verified || !authLifecycleIsCurrent(lifecycle)) return null;
+  if (!authLifecycleIsCurrent(lifecycle)) return null;
+  if (!mfaResult.verified) {
+    refusedRefreshGeneration = lifecycle.authGeneration;
+    return null;
+  }
 
   // MFA verified — retry the refresh. The cookie-path token from
   // electron.refreshToken() is authoritative (see spec §6.3 / §9). The
@@ -442,6 +453,10 @@ async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<st
     }
     return result.accessToken;
   }
+  if (result.rejected || result.status === 'no_token') {
+    refusedRefreshGeneration = lifecycle.authGeneration;
+    return null;
+  }
 
   // Handle suspicious session MFA challenge
   return handleMfaChallengeIfNeeded(result, lifecycle, refreshSelection);
@@ -459,7 +474,10 @@ export async function refreshAccessToken(): Promise<string | null> {
 
   const promise = performTokenRefresh(lifecycle)
     .then((token) => {
-      if (token !== null) updateRefreshCooldownOwner(lifecycle);
+      if (token !== null) {
+        refusedRefreshGeneration = null;
+        updateRefreshCooldownOwner(lifecycle);
+      }
       return token;
     })
     .finally(() => {
@@ -905,6 +923,20 @@ async function attempt401TokenRefresh(
   }
 
   return { token: await refreshAccessToken(), rateLimited: false };
+}
+
+/**
+ * Recover from a 401 on the ws-ticket request, which does not go through apiFetch.
+ * A new token reaches the socket through the auth store. The socket retries on a
+ * timer with no user action, so unlike apiFetch it signs out only when the refresh
+ * was refused, never because the network or the server failed during the refresh.
+ */
+export async function recoverFromSocketTicket401(token: string): Promise<void> {
+  const lifecycle = captureAuthLifecycle();
+  // The token rotated while the ticket request was out. The next attempt uses the new one.
+  if (lifecycle.accessToken !== token) return;
+  await attempt401TokenRefresh(lifecycle);
+  if (refusedRefreshGeneration === lifecycle.authGeneration) handleRefreshFailure(lifecycle);
 }
 
 async function build401RetryHeaders(

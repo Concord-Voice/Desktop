@@ -486,8 +486,12 @@ import type {
  *        `sso:appleSignIn` accept an optional second argument, the
  *        self-hosted service invite code. Older shells ignore it, so
  *        `SPA_MIN_CONTRACT` stays 51.
+ * - v53: `auth:refreshToken`'s `RefreshResult` gains optional `rejected`: the
+ *        server refused the refresh token (401/403), so a retry cannot succeed.
+ *        Without it the renderer keeps retrying a refused chat connection, as
+ *        before, so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 52;
+export const IPC_CONTRACT_VERSION = 53;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
@@ -592,6 +596,8 @@ export type CredentialOwner = number;
  */
 export interface RefreshResult {
   status: string;
+  /** The server refused the refresh token itself (401/403); a retry cannot succeed (v53). */
+  rejected?: boolean;
   accessToken?: string;
   sessionId?: string;
   previousSessionId?: string;
