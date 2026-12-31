@@ -6,6 +6,10 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import { FIXTURE_PW, MINT_PATH } from '../../../helpers/stepUpTokenWire';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import DMThreadRemovalDialog from '@/renderer/components/DirectMessages/DMThreadRemovalDialog';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Reproductions from the #3509 frontend review for DM Clear, on the shared
 // stage:

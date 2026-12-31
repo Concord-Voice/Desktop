@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, userEvent, waitFor, within } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -22,6 +23,10 @@ import {
 // "Mutant:" comments name the production change each case exists to turn red.
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return { ...actual, apiFetch: (...args: unknown[]) => mockApiFetch(...args) };
@@ -110,7 +115,7 @@ describe('what each action sends', () => {
 
     await waitForRequests(action);
     expect(requestsTo(action)[0][1]).toMatchObject({ method });
-    expect(sent(action)).toEqual([{ ...body, password: FIXTURE_PW }]);
+    expect(sent(action)).toEqual([{ ...body, password: proofOf(FIXTURE_PW) }]);
     await waitFor(() => expect(onAccepted).toHaveBeenCalledWith(action));
     expect(onAccepted).toHaveBeenCalledTimes(1);
   });
@@ -188,7 +193,7 @@ describe('the read decides the factor, never mfaMethods (C2)', () => {
         {
           ...(action.kind === 'revokeAll' ? { include_current: true } : {}),
           ...(action.kind === 'modeChange' ? { mode: action.mode } : {}),
-          password: FIXTURE_PW,
+          password: proofOf(FIXTURE_PW),
           mfa_code: FIXTURE_OTP,
         },
       ]);
@@ -211,7 +216,7 @@ describe('the read decides the factor, never mfaMethods (C2)', () => {
 
     await waitForRequests(MODE);
     expect(sent(MODE)).toEqual([
-      { mode: 'simple', password: FIXTURE_PW, mfa_code: FIXTURE_BACKUP },
+      { mode: 'simple', password: proofOf(FIXTURE_PW), mfa_code: FIXTURE_BACKUP },
     ]);
   });
 });

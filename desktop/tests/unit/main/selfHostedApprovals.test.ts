@@ -8,6 +8,7 @@ let dir: string;
 vi.mock('electron', () => ({ app: { getPath: () => dir } }));
 
 import {
+  areApprovalsUnusable,
   readApprovalsFile,
   appendApprovalRecord,
   findApprovalRecord,
@@ -30,6 +31,7 @@ describe('selfHostedApprovals', () => {
 
   it('returns the empty set when the file is missing (first run is normal)', () => {
     expect(readApprovalsFile()).toEqual([]);
+    expect(areApprovalsUnusable()).toBe(false);
   });
 
   it('writes 0o600 and round-trips a record', () => {
@@ -42,7 +44,7 @@ describe('selfHostedApprovals', () => {
 
   it.each([
     ['not json', 'xxxxx'],
-    ['wrong version', JSON.stringify({ version: 2, approvals: [] })],
+    ['wrong version', JSON.stringify({ version: 3, approvals: [] })],
     ['non-array approvals', JSON.stringify({ version: 1, approvals: {} })],
     [
       'origin mismatch',
@@ -52,6 +54,7 @@ describe('selfHostedApprovals', () => {
     fs.writeFileSync(path.join(dir, 'self-hosted-approvals.json'), contents);
     _resetApprovalsCacheForTesting();
     expect(readApprovalsFile()).toEqual([]);
+    expect(areApprovalsUnusable()).toBe(true);
   });
 
   it('never salvages the valid half of a partially malformed file', () => {

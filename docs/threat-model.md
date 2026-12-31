@@ -80,8 +80,9 @@ Ranked by value to an attacker.
    (`desktop/src/main/linuxUpdatePublicKey.ts`), the renderer-cache manifest key
    (`desktop/src/main/spaCache/spaManifestPublicKey.ts`), the Windows publisher list
    (`desktop/src/shared/allowedWindowsPublishers.ts`).
-8. **Personal data on the device.** Server list (`connections.json`), approvals, window
-   state, logs, cached media.
+8. **Personal data on the device.** Server list (`connections.json`), approvals, server
+   identities (`credential-realms.json`), hashed account names with public keys
+   (`account-memory.json`), window state, logs, cached media.
 9. **CI credentials and provenance.** The GitHub App key `PUBLIC_MIRROR_APP_PRIVATE_KEY`
    (repository secret, used by three workflows), `SONAR_TOKEN`, and the build attestation
    identity of `.github/workflows/release.yml`.
@@ -106,7 +107,7 @@ Ranked by value to an attacker.
 
 | # | Entry point | Code path | Who can reach it | Untrusted input | Reduction |
 |---|---|---|---|---|---|
-| S1 | IPC channels (100 classified, contract v50, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`, `desktop/src/main/ipc/connectionCatalogHandlers.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused; all six contract-v50 catalog channels are foreground-only (`app-global-mutate`) | Every argument; sender frame state | |
+| S1 | IPC channels (105 classified, contract v51, incl. the one raw listener `connection:whoAmI`) | `desktop/src/main/ipc/registry.ts`, `desktop/src/main/ipc/channelClassification.ts`, `desktop/src/main/ipc/connection.ts`, `desktop/src/main/ipc/connectionCatalogHandlers.ts`, `desktop/src/main/ipc/credential.ts`; privileged sinks in `desktop/src/main/ipc/saveImage.ts` (file write), `desktop/src/main/ipc/openExternal.ts` (OS browser), and the clipboard, capture-source, quit, relaunch and update-install handlers in `desktop/src/main/main.ts` | Any script in a bound view. A call pop-out is unbound, so every call that arrives from it is refused; all six contract-v50 catalog channels are foreground-only (`app-global-mutate`) | Every argument; sender frame state | |
 | S2 | Console capture for bug reports | `desktop/src/renderer/services/system/logBufferService.ts` | Any code that logs; server and peer strings that reach a log call | Log arguments, scrubbed at capture | |
 | S3 | Remote renderer load and reload | `desktop/src/main/spaLoader.ts` | Hosted service, renderer origin | Client config JSON; all renderer code | |
 | S4 | Signed renderer cache (`spa-cache:` scheme) | `desktop/src/main/spaCache/verifyManifest.ts`, `desktop/src/main/spaCache/cacheProtocol.ts` | Renderer origin; local file writer | Manifest, signature, cached files | |

@@ -640,14 +640,14 @@ describe('classifyFallbackReason (#2401)', () => {
   });
 });
 
-describe('authenticated PiP rollout safety', () => {
-  it('keeps released pre-contract-26 shells on the authenticated remote renderer', async () => {
+describe('split credential rollout safety', () => {
+  it('demands a shell with the credential channels', async () => {
     const actual = await vi.importActual<typeof IpcContractModule>('@/main/ipcContract');
 
     expect(
       actual.SPA_MIN_CONTRACT,
-      'raising the floor strands contract-25 shells on their legacy unauthenticated PiP bundle'
-    ).toBe(19);
+      'a renderer without the credential channels cannot sign in with a password'
+    ).toBe(51);
   });
 });
 

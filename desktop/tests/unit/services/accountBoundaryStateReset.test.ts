@@ -17,7 +17,7 @@ import {
 } from '@/renderer/services/system/runtimeServerBase';
 import { getWebSocketService } from '@/renderer/services/messaging/websocketService';
 import { API_BASE } from '@/renderer/config';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import fs from 'node:fs';
 import path from 'node:path';
 

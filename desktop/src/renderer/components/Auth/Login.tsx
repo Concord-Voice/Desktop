@@ -1,10 +1,19 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { z } from 'zod';
+import { isAesGcmFailure } from '../../utils/crypto/crypto';
 import {
-  unwrapLoginKeys,
-  generateRegistrationKeys,
-  exportPublicKey,
-} from '../../utils/crypto/crypto';
+  explainRefusal,
+  isUpgradeOffer,
+  nameText,
+  prepareSignIn,
+  rememberAccount,
+  requireSplitKeys,
+  signInFields,
+  upgradeAccount,
+  type SignInAttempt,
+} from '../../services/auth/credentialSession';
+import { SignInStoppedError, signInName } from '../../services/auth/credentialSettings';
+import { newKeyReplacement } from '../../services/auth/passwordProof';
 import {
   e2eeService,
   type E2EEInitializationGuard,
@@ -105,22 +114,11 @@ function validateLoginIdentifier(value: string, emailPolicy: EmailPolicy): strin
 }
 
 function buildLoginRequestInit(
-  formData: { email: string; password: string; rememberMe: boolean },
+  attempt: SignInAttempt,
+  rememberMe: boolean,
   machineId: string | null,
-  passkeyToken: string | null,
-  emailPolicy: EmailPolicy = 'required'
+  passkeyToken: string | null
 ): RequestInit {
-  const trimmed = formData.email.trim();
-  const isEmail = trimmed.includes('@');
-  let identityFields: Record<string, string>;
-  if (emailPolicy === 'disabled') {
-    identityFields = { identifier: trimmed };
-  } else if (emailPolicy === 'optional') {
-    identityFields = { identifier: trimmed, ...(isEmail ? { email: trimmed } : {}) };
-  } else {
-    identityFields = { email: formData.email };
-  }
-
   return {
     method: 'POST',
     headers: {
@@ -129,9 +127,8 @@ function buildLoginRequestInit(
     },
     credentials: 'include', // Include cookies for refresh token
     body: JSON.stringify({
-      ...identityFields,
-      password: formData.password,
-      remember_me: formData.rememberMe,
+      ...signInFields(attempt),
+      remember_me: rememberMe,
       ...(passkeyToken ? { passkey_token: passkeyToken } : {}),
     }),
   };
@@ -183,7 +180,8 @@ const LoginSuccessResponseSchema = z.object({
   e2ee_keys: z.object({
     wrapped_private_key: z.string().min(1),
     key_derivation_salt: z.string().min(1),
-    key_derivation_alg: z.enum(['argon2id', 'pbkdf2']).optional(),
+    // Compared with the credential of the attempt, in requireSplitKeys.
+    key_derivation_alg: z.string().optional(),
     key_version: z.number().int().positive().optional(),
   }),
 });
@@ -241,9 +239,10 @@ async function parseLoginResponseJson(response: Response, apiBase: string): Prom
 
 async function parseLoginSuccessResponse(
   data: unknown,
-  apiBase: string,
+  attempt: SignInAttempt,
   issuedSessionID: string | null
 ): Promise<LoginSuccessResponse> {
+  const { apiBase } = attempt.selection;
   const parsed = LoginSuccessResponseSchema.safeParse(data);
   if (!parsed.success) {
     // The backend commits the refresh cookie before serializing the success
@@ -252,6 +251,13 @@ async function parseLoginSuccessResponse(
     // initial MFA challenge, which did not replace the remembered cookie.
     await revokeMalformedLoginSession(data, apiBase, issuedSessionID);
     throw new Error('Server returned an invalid login response.');
+  }
+  try {
+    requireSplitKeys(attempt, parsed.data.e2ee_keys);
+  } catch (error) {
+    // An error of the server. It must never lead to the key reset.
+    await revokeMalformedLoginSession(data, apiBase, issuedSessionID);
+    throw error;
   }
   return parsed.data;
 }
@@ -291,6 +297,13 @@ const TEARDOWN_ABORT_NOTICE =
  */
 const KEY_RESET_REAUTH_NOTICE =
   'Your encryption keys were reset, but we could not keep you signed in. Sign in again to continue — your new keys are already active.';
+
+/** An upgrade can meet a change from another device once. Twice is not a race any more. */
+const MAX_UPGRADES_PER_SIGN_IN = 2;
+const UPGRADE_KEEPS_FAILING =
+  'Your account changed while the app updated it. Wait a moment, then sign in again.';
+const VERIFY_AFTER_UPGRADE =
+  'The app updated how your account signs in. Verify once more to finish. Each code works once, so use a new one.';
 
 const KEY_RESET_FAILED_NOTICE = 'Failed to reset encryption keys. Please try again.';
 
@@ -456,7 +469,6 @@ const Login: React.FC<LoginProps> = ({
   const { emailPolicy } = useRegistrationPolicy();
   const identifierMeta = loginIdentifierMeta(emailPolicy);
   const [passkeyToken, setPasskeyToken] = useState<string | null>(null);
-  const [passkeyEmail, setPasskeyEmail] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const authBusy = isSubmitting || ssoAuthenticating || passkeyBusy;
   const oauthProviders = useClientConfigStore(
@@ -480,6 +492,7 @@ const Login: React.FC<LoginProps> = ({
   // participate in pre-login delivery.
   const [mfaPhoneOffer, setMfaPhoneOffer] = useState<PhoneMfaOffer | undefined>(undefined);
   const [mfaError, setMfaError] = useState('');
+  const [mfaAfterUpgrade, setMfaAfterUpgrade] = useState(false);
   // Bumped when a sign-in code is refused, remounting the code input empty:
   // each code is accepted once, so a refused code is either wrong or spent.
   const [mfaInputKey, setMfaInputKey] = useState(0);
@@ -487,6 +500,9 @@ const Login: React.FC<LoginProps> = ({
   const [webauthnOptions, setWebauthnOptions] = useState<PublicKeyCredentialRequestOptions | null>(
     null
   );
+  // The sign-in that the open MFA challenge belongs to. It holds the password and the keys,
+  // so it goes as soon as the challenge is answered or left.
+  const attemptRef = useRef<SignInAttempt | null>(null);
 
   // Promise-deferred key-recovery prompt: the login catch awaits the user's
   // decision before resetting keys (consented data loss) or aborting (#1293).
@@ -602,10 +618,8 @@ const Login: React.FC<LoginProps> = ({
       }
       if (!runtimeServerSelectionIsCurrent(requestSelection)) return;
       setPasskeyToken(finishData.passkey_token);
-      if (finishData.email) {
-        setPasskeyEmail(finishData.email);
-        setFormData((prev) => ({ ...prev, email: finishData.email ?? prev.email }));
-      }
+      // The answer also names the account. The typed name finds what this device knows about
+      // it, so the server must not suggest one (ADR-0051).
     } catch (err) {
       if (runtimeServerSelectionIsCurrent(requestSelection)) {
         setErrors({
@@ -630,7 +644,6 @@ const Login: React.FC<LoginProps> = ({
     // await. Safe-storage permission checking is an IPC boundary too; a server
     // switch while it is pending must not retarget the credentials afterward.
     const requestSelection = captureRuntimeServerSelection();
-    const requestApiBase = requestSelection.apiBase;
 
     // Fail-closed safeStorage enforcement (#197)
     const storageError = await checkSafeStorage();
@@ -648,54 +661,12 @@ const Login: React.FC<LoginProps> = ({
     try {
       await requireSupportedVersion(requestSelection);
       console.debug('Logging in...');
-
-      const machineId = await ensureMachineId(requestApiBase);
-      if (!runtimeServerSelectionIsCurrent(requestSelection)) {
-        throw new LoginOriginChangedError();
-      }
-
-      // Login with backend
-      const response = await fetch(
-        `${requestApiBase}/api/v1/auth/login`,
-        buildLoginRequestInit(formData, machineId, passkeyToken, emailPolicy)
-      );
-
-      const data = await parseLoginResponseJson(response, requestApiBase);
-      if (!runtimeServerSelectionIsCurrent(requestSelection)) {
-        await revokeMalformedLoginSession(data, requestApiBase, responseIssuedSessionID(response));
-        throw new LoginOriginChangedError();
-      }
-
-      // SSO short-circuits — see helper closures below for the per-status
-      // routing (403 account_uses_sso, 500 sso_provider_lookup_failed,
-      // 500 sso_account_misconfigured). Extracted so handleSubmit stays under
-      // SonarQube's S3776 cognitive-complexity threshold.
-      if (tryApplyAccountUsesSSO(response, data)) return;
-      if (tryApplySSO500Error(response, data)) return;
-
-      if (!response.ok) {
-        throw new Error(responseError(data, 'Login failed'));
-      }
-
-      // Check if MFA is required
-      if (isRecord(data) && data.mfa_required === true) {
-        const mfaResponse = MFARequiredResponseSchema.safeParse(data);
-        if (!mfaResponse.success) {
-          await revokeMalformedLoginSession(
-            data,
-            requestApiBase,
-            responseIssuedSessionID(response)
-          );
-          throw new Error('Server returned an invalid MFA challenge.');
-        }
-        applyMfaRequiredFromResponse(mfaResponse.data, requestSelection);
-        return;
-      }
-
-      await completeLoginFromResponse(
-        await parseLoginSuccessResponse(data, requestApiBase, responseIssuedSessionID(response)),
+      const attempt = await prepareSignIn(
+        signInName(formData.email, emailPolicy),
+        formData.password,
         requestSelection
       );
+      await submitSignIn(attempt, passkeyToken);
     } catch (error) {
       console.error('Login error:', errorMessage(error));
       setErrors({
@@ -704,6 +675,73 @@ const Login: React.FC<LoginProps> = ({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const submitSignIn = async (
+    attempt: SignInAttempt,
+    onePasskeyToken: string | null,
+    upgrades = 0
+  ): Promise<void> => {
+    const { selection } = attempt;
+    const machineId = await ensureMachineId(selection.apiBase);
+    if (!runtimeServerSelectionIsCurrent(selection)) throw new LoginOriginChangedError();
+    const response = await fetch(
+      `${selection.apiBase}/api/v1/auth/login`,
+      buildLoginRequestInit(attempt, formData.rememberMe, machineId, onePasskeyToken)
+    );
+    const data = await parseLoginResponseJson(response, selection.apiBase);
+    if (!runtimeServerSelectionIsCurrent(selection)) {
+      await revokeMalformedLoginSession(data, selection.apiBase, responseIssuedSessionID(response));
+      throw new LoginOriginChangedError();
+    }
+
+    // SSO short-circuits — see helper closures below for the per-status
+    // routing (403 account_uses_sso, 500 sso_provider_lookup_failed,
+    // 500 sso_account_misconfigured).
+    if (tryApplyAccountUsesSSO(response, data)) return;
+    if (tryApplySSO500Error(response, data)) return;
+
+    if (!response.ok) {
+      const why = response.status === 401 ? await explainRefusal(attempt) : '';
+      const refusal = responseError(data, 'Login failed');
+      throw new Error(why ? refusal.replace(/\.?$/, '.') + why : refusal);
+    }
+
+    // Check if MFA is required
+    if (isRecord(data) && data.mfa_required === true) {
+      const mfaResponse = MFARequiredResponseSchema.safeParse(data);
+      if (!mfaResponse.success) {
+        await revokeMalformedLoginSession(
+          data,
+          selection.apiBase,
+          responseIssuedSessionID(response)
+        );
+        throw new Error('Server returned an invalid MFA challenge.');
+      }
+      applyMfaRequiredFromResponse(mfaResponse.data, attempt);
+      return;
+    }
+    await finishSignIn(attempt, response, data, upgrades);
+  };
+
+  // A session, or the upgrade that a legacy account needs before it can have one. The answer
+  // comes from the sign-in itself or from the MFA step.
+  const finishSignIn = async (
+    attempt: SignInAttempt,
+    response: Response,
+    data: unknown,
+    upgrades = 0
+  ): Promise<void> => {
+    attemptRef.current = null;
+    if (isUpgradeOffer(data)) {
+      if (upgrades >= MAX_UPGRADES_PER_SIGN_IN) throw new SignInStoppedError(UPGRADE_KEEPS_FAILING);
+      await submitSignIn(await upgradeAccount(data, attempt), null, upgrades + 1);
+      return;
+    }
+    await completeLoginFromResponse(
+      await parseLoginSuccessResponse(data, attempt, responseIssuedSessionID(response)),
+      attempt
+    );
   };
 
   // 403 account_uses_sso short-circuit: backend signals the account is SSO-only
@@ -751,10 +789,8 @@ const Login: React.FC<LoginProps> = ({
   // Surface MFA challenge to the user when the server returns mfa_required.
   // Extracted from handleSubmit so that handler stays under SonarQube's S3776
   // cognitive-complexity threshold; behavior is unchanged.
-  const applyMfaRequiredFromResponse = (
-    data: MFARequiredResponse,
-    requestSelection: RuntimeServerSelection
-  ) => {
+  const applyMfaRequiredFromResponse = (data: MFARequiredResponse, attempt: SignInAttempt) => {
+    const requestSelection = attempt.selection;
     const parsedWebAuthnOptions = webauthnOptionsOrNull(
       data.webauthn_options,
       requestSelection.apiBase
@@ -789,6 +825,10 @@ const Login: React.FC<LoginProps> = ({
     setEmailProofToken(null);
     setMfaPhoneOffer(parsedPhoneOffer);
     setMfaServerSelection(requestSelection);
+    attemptRef.current = attempt;
+    setMfaAfterUpgrade(attempt.upgraded);
+    setMfaError('');
+    setMfaInputKey((k) => k + 1);
     setMfaMode(
       offered.length === 0 || chooseDelivery
         ? 'method-select'
@@ -804,6 +844,7 @@ const Login: React.FC<LoginProps> = ({
   // The repo hit the same wall server-side on `users.NewHandler` and answered it
   // the same way — a deps object, not a shorter list.
   interface KeyRecoveryDeps {
+    attempt: SignInAttempt;
     teardownEpoch: number | undefined;
     abortedSession: AbortedSessionRef;
     requestSelection: RuntimeServerSelection;
@@ -833,6 +874,7 @@ const Login: React.FC<LoginProps> = ({
   // completeLoginFromResponse to keep that function under the cognitive-
   // complexity threshold (#1293).
   const handleKeyRecovery = async ({
+    attempt,
     teardownEpoch,
     abortedSession,
     requestSelection,
@@ -890,8 +932,7 @@ const Login: React.FC<LoginProps> = ({
     const performReset = async (
       resetDecision: Awaited<ReturnType<typeof promptKeyRecovery>>
     ): Promise<ContinuationPair | null | false> => {
-      const newKeys = await generateRegistrationKeys(formData.password);
-      const publicKeyB64 = await exportPublicKey(newKeys.publicKey);
+      const newKeys = await newKeyReplacement(attempt);
       const sendReset = (mfaCode?: string) => {
         if (!runtimeServerSelectionIsCurrent(requestSelection)) {
           return abortForOriginChange();
@@ -899,15 +940,7 @@ const Login: React.FC<LoginProps> = ({
         return apiFetch('/api/v1/users/me/keys', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            wrapped_private_key: newKeys.wrappedPrivateKey,
-            key_derivation_salt: newKeys.keyDerivationSalt,
-            key_derivation_alg: newKeys.keyDerivationAlg,
-            public_key: publicKeyB64,
-            current_password: formData.password,
-            mfa_code: mfaCode,
-            acknowledge_data_loss: true,
-          }),
+          body: JSON.stringify({ ...newKeys.body, mfa_code: mfaCode }),
         });
       };
 
@@ -962,11 +995,9 @@ const Login: React.FC<LoginProps> = ({
         await abortForOriginChange();
       }
       await requireFlowOwnership();
-      const recoveryReceipt = await e2eeService.initialize(
-        formData.password,
-        newKeys.wrappedPrivateKey,
-        newKeys.keyDerivationSalt,
-        newKeys.keyDerivationAlg,
+      const recoveryReceipt = await e2eeService.initializeFromDerivedKeys(
+        { ...newKeys.credential, descriptor: newKeys.descriptorText },
+        newKeys.wrapped,
         initializationGuard,
         teardownEpoch
       );
@@ -999,10 +1030,8 @@ const Login: React.FC<LoginProps> = ({
   };
 
   // Complete login after receiving tokens (shared between direct login and MFA verify)
-  const completeLoginFromResponse = async (
-    data: LoginSuccessResponse,
-    requestSelection: RuntimeServerSelection
-  ) => {
+  const completeLoginFromResponse = async (data: LoginSuccessResponse, attempt: SignInAttempt) => {
+    const requestSelection = attempt.selection;
     console.debug('Login successful, unwrapping private key...');
     const requestApiBase = requestSelection.apiBase;
 
@@ -1228,7 +1257,6 @@ const Login: React.FC<LoginProps> = ({
       isCurrent: () => runtimeServerSelectionIsCurrent(requestSelection) && flowOwnsAuthStore(),
     };
 
-    const kdAlg = data.e2ee_keys.key_derivation_alg || 'pbkdf2';
     // Unwrap + initialize the private key, falling back to the consented
     // key-reset prompt on a corrupt-key failure. Returns true to continue the
     // login, false if the user cancelled recovery (caller returns). Kept as its
@@ -1238,13 +1266,6 @@ const Login: React.FC<LoginProps> = ({
     // teardown/abort still rethrows to the outer login catch.
     const unwrapOrRecoverKeys = async (): Promise<boolean> => {
       try {
-        await unwrapLoginKeys(
-          formData.password,
-          data.e2ee_keys.wrapped_private_key,
-          data.e2ee_keys.key_derivation_salt,
-          kdAlg
-        );
-        await fenceOriginAndOwnership();
         // #2423: initialize() returns THIS invocation's commit receipt (null if
         // its guard declined the commit), captured BEFORE the origin/ownership
         // re-checks below. Otherwise, if ownership is lost in the microtask window
@@ -1253,11 +1274,9 @@ const Login: React.FC<LoginProps> = ({
         // and could not wipe the committed keyset (CWE-212). The returned receipt
         // is null when no keyset committed, and clearKeysIfInitializationCurrent is
         // identity+attempt-guarded, so it can never erase a successor's keys.
-        flowInitializationReceipt = await e2eeService.initialize(
-          formData.password,
+        flowInitializationReceipt = await e2eeService.initializeFromDerivedKeys(
+          { ...attempt.credential, descriptor: attempt.settings.descriptorText },
           data.e2ee_keys.wrapped_private_key,
-          data.e2ee_keys.key_derivation_salt,
-          kdAlg,
           initializationGuard,
           teardownEpoch
         );
@@ -1280,11 +1299,19 @@ const Login: React.FC<LoginProps> = ({
           throw unwrapError;
         }
         if (!runtimeServerSelectionIsCurrent(requestSelection)) await abortForOriginChange();
+        // The reset destroys the old key, so only a key that this password does not open
+        // may offer it. A malformed key is an error of the server.
+        if (!isAesGcmFailure(unwrapError)) {
+          stripAbortedToken();
+          await revokeAbortedSession(abortedSession);
+          throw unwrapError;
+        }
         console.warn(
           'Key unwrap failed; prompting for consented key reset',
           errorMessage(unwrapError)
         );
         const recovered = await handleKeyRecovery({
+          attempt,
           teardownEpoch,
           abortedSession,
           requestSelection,
@@ -1366,6 +1393,16 @@ const Login: React.FC<LoginProps> = ({
     };
     await persistRefreshTokenForDesktop();
     await fenceOriginAndOwnership();
+    const openedKeys = capturedSessionKeysForPersist();
+    if (openedKeys !== null) {
+      const { id, email, username } = data.user;
+      await rememberAccount(
+        [nameText(attempt.name), id, email, username],
+        openedKeys,
+        requestSelection
+      );
+      await fenceOriginAndOwnership();
+    }
     // Deliberately NO token re-publish here: the early set above already
     // installed it, and an unconditional re-set would resurrect a token that
     // a mid-await teardown just cleared — past the final abort check below
@@ -1448,7 +1485,10 @@ const Login: React.FC<LoginProps> = ({
     setIsSubmitting(true);
     setMfaError('');
     try {
-      if (mfaServerSelection === null) throw new Error('MFA challenge origin is unavailable.');
+      const attempt = attemptRef.current;
+      if (mfaServerSelection === null || attempt === null) {
+        throw new Error('This sign-in is over. Go back and sign in again.');
+      }
       const requestSelection = mfaServerSelection;
       const requestApiBase = requestSelection.apiBase;
       if (!runtimeServerSelectionIsCurrent(requestSelection)) {
@@ -1486,11 +1526,8 @@ const Login: React.FC<LoginProps> = ({
         return;
       }
 
-      // MFA verify returns full login response (tokens + user + keys)
-      await completeLoginFromResponse(
-        await parseLoginSuccessResponse(data, requestApiBase, responseIssuedSessionID(res)),
-        requestSelection
-      );
+      // MFA verify returns what the sign-in would: a session, or the upgrade
+      await finishSignIn(attempt, res, data);
     } catch (err) {
       setMfaError(describeLoginError(err, 'Verification failed'));
       setMfaInputKey((k) => k + 1);
@@ -1568,7 +1605,10 @@ const Login: React.FC<LoginProps> = ({
     setIsSubmitting(true);
     setMfaError('');
     try {
-      if (mfaServerSelection === null) throw new Error('MFA challenge origin is unavailable.');
+      const attempt = attemptRef.current;
+      if (mfaServerSelection === null || attempt === null) {
+        throw new Error('This sign-in is over. Go back and sign in again.');
+      }
       const requestSelection = mfaServerSelection;
       const requestApiBase = requestSelection.apiBase;
       if (!runtimeServerSelectionIsCurrent(requestSelection)) {
@@ -1597,10 +1637,7 @@ const Login: React.FC<LoginProps> = ({
         await revokeMalformedLoginSession(data, requestApiBase, responseIssuedSessionID(res));
         throw new LoginOriginChangedError();
       }
-      await completeLoginFromResponse(
-        await parseLoginSuccessResponse(data, requestApiBase, responseIssuedSessionID(res)),
-        requestSelection
-      );
+      await finishSignIn(attempt, res, data);
     } catch (err) {
       setMfaError(describeLoginError(err, 'Verification failed'));
     } finally {
@@ -1627,6 +1664,7 @@ const Login: React.FC<LoginProps> = ({
             <ConcordWordmark className="login-logo" />
             <h2 className="login-title">Two-Factor Authentication</h2>
             <p className="login-subtitle">{panel.subtitle}</p>
+            {mfaAfterUpgrade && <output className="form-success">{VERIFY_AFTER_UPGRADE}</output>}
           </div>
 
           <div className="login-form">
@@ -1768,6 +1806,7 @@ const Login: React.FC<LoginProps> = ({
                 setEmailProofToken(null);
                 setMfaPhoneOffer(undefined);
                 setMfaServerSelection(null);
+                attemptRef.current = null;
               }}
               disabled={isSubmitting}
             >
@@ -1860,8 +1899,8 @@ const Login: React.FC<LoginProps> = ({
         <form className="login-form" onSubmit={handleSubmit}>
           {passkeyToken && (
             <output className="form-success" style={{ display: 'block' }}>
-              Passkey verified{passkeyEmail ? ` for ${passkeyEmail}` : ''}. Enter your password to
-              unlock your encrypted messages.
+              Passkey verified. Enter your sign-in name and password to unlock your encrypted
+              messages.
             </output>
           )}
           {/* Email / Username */}

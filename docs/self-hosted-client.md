@@ -135,7 +135,7 @@ session restores refreshed against the saved service while `auth:restoreSession`
 [Security#17](https://github.com/Concord-Voice/Security/issues/17), VulnHunter
 `VULN-008`, `VULN-090`, and `VULN-091`, and Design of Record §§2.1, 3–4). Those
 historical findings are preserved for record; the current implementation enforces binding
-end to end without changing `IPC_CONTRACT_VERSION` (49) or `SPA_MIN_CONTRACT` (19):
+end to end:
 
 - **Main & preload:** `RestoreSessionResult` is shared from
   `desktop/src/main/ipcContract.ts` across main and preload. `tokenManager` re-checks
@@ -187,8 +187,8 @@ names the server the key is for. Three things must be true of a self-hosted serv
 
 **Settings > Connections** and the pre-login **Connect to Self-Hosted Server** screen
 share one accessible Connections manager (`desktop/src/renderer/components/Connections/ConnectionsManager.tsx`)
-backed by six foreground-only IPC channels (`app-global-mutate`, contract **v50**;
-`SPA_MIN_CONTRACT` stays **19** via renderer feature detection):
+backed by six foreground-only IPC channels (`app-global-mutate`, since
+contract **v50**):
 
 - **Concord Voice & self-host-only support:** Shows the CVNet identity card alongside
   every locally approved self-hosted profile. Self-host-only users can add, rename, check,

@@ -80,6 +80,11 @@ let original: OriginalConsole | null = null;
 // prevents catastrophic backtracking on adversarial inputs.
 const PATTERN_MAX = 4096;
 
+// How the name of a secret field ends. Besides the TURN and password fields these are the ones
+// of the split credential (ADR-0051): `auth`, `pending_auth`, `legacy_proof`, `upgrade_proof`,
+// the upgrade `ticket` and the credential descriptor.
+const SECRET_KEYS = 'credential|password|auth|_proof|ticket|descriptor'; // pragma: allowlist secret
+
 const PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string }> = [
   // JWT — three base64url segments separated by dots
   {
@@ -166,14 +171,14 @@ const PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string }> = [
   // see services/control-plane/internal/feedback/sanitize.go.
   {
     re: new RegExp(
-      String.raw`"([^"\\]{0,32}(?:credential|password))"\s{0,8}:\s{0,8}"[^"\\]{0,${PATTERN_MAX}}"`,
+      String.raw`"([^"\\]{0,32}(?:${SECRET_KEYS}))"\s{0,8}:\s{0,8}"(?:[^"\\]|\\.){0,${PATTERN_MAX}}"`,
       'gi'
     ),
     replacement: '"$1":"<redacted>"',
   },
   {
     re: new RegExp(
-      String.raw`([A-Za-z0-9_$]{0,32}(?:credential|password))\s{0,8}:\s{0,8}(?:'[^'\\]{0,${PATTERN_MAX}}'|"[^"\\]{0,${PATTERN_MAX}}")`,
+      String.raw`([A-Za-z0-9_$]{0,32}(?:${SECRET_KEYS}))\s{0,8}:\s{0,8}(?:'[^'\\]{0,${PATTERN_MAX}}'|"[^"\\]{0,${PATTERN_MAX}}")`,
       'gi'
     ),
     replacement: "$1: '<redacted>'",

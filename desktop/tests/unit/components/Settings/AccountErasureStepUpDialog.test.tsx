@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { act, render, screen, userEvent } from '../../../test-utils';
@@ -8,6 +9,11 @@ import { http, HttpResponse } from 'msw';
 import AccountErasureStepUpDialog from '@/renderer/components/Settings/AccountErasureStepUpDialog';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 const API_BASE = 'http://localhost:8080/api/v1';
 const onResult = vi.fn();
@@ -172,7 +178,7 @@ describe('AccountErasureStepUpDialog', () => {
     await submitErasure();
 
     await expect(received.promise).resolves.toEqual({
-      password: 'password',
+      password: proofOf('password'),
       mfa_code: '123456',
       confirmed_owned_server_ids: ['server-a'],
       email_confirmation: { request_id: 'request-1', token: 'secret-capability' },

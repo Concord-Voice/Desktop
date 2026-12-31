@@ -3,17 +3,17 @@
  *
  * Reached when the SSO callback returns `sso_registration_required`. This
  * component collects the user's chosen username + passphrase, generates an
- * RSA-4096 keypair, derives an Argon2id wrap-key from the passphrase, wraps
- * the private key with AES-256-GCM, and submits the wrapped key material to
+ * RSA-4096 keypair, derives the split credential (ADR-0051) from the passphrase,
+ * wraps the private key with AES-256-GCM, and submits the login secret and the
+ * wrapped key material, never the passphrase, to
  * `POST /api/v1/auth/sso/{provider}/complete-registration`.
  *
  * The user-facing copy uses the word **"passphrase"** (not "password") to
  * nudge the vault-unlock mental model: this string protects the encrypted
  * private key, distinct from the SSO identity provider's authentication.
  *
- * Crypto composition uses the same `generateRegistrationKeys` /
- * `exportPublicKey` primitives that traditional password-based registration
- * uses (see `Register.tsx`) — SSO and email registration produce identical
+ * Crypto composition uses the same `newAccountKey` that password-based
+ * registration uses (see `Register.tsx`) — SSO and email registration produce identical
  * E2EE key material; only the auth path differs.
  *
  * Defensive render: returns null when ssoStore phase !== 'register_required'
@@ -45,7 +45,17 @@ import { requireSupportedVersion } from '../../services/system/signInVersionChec
 import { VersionCheckError } from '../../utils/runtime/clientVersion';
 import { isHostedService } from '../../services/system/hostedService';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
-import { generateRegistrationKeys, exportPublicKey } from '../../utils/crypto/crypto';
+import {
+  SignInStoppedError,
+  fetchCredentialSettings,
+  signInName,
+} from '../../services/auth/credentialSettings';
+import { rememberAccount } from '../../services/auth/credentialSession';
+import {
+  newAccountKey,
+  passwordProblem,
+  type NewAccountKey,
+} from '../../services/auth/passwordProof';
 import { e2eeService, type E2EEInitializationReceipt } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { errorMessage } from '../../utils/runtime/redactError';
@@ -116,32 +126,16 @@ function applySSORegistrationError(
     if (err.status === 401 && body.error_code === 'sso_token_invalid') {
       setTokenExpired(true);
     }
-  } else if (err instanceof VersionCheckError) {
+  } else if (err instanceof VersionCheckError || err instanceof SignInStoppedError) {
     setError(err.message);
   } else if (keyMaterialPrepared) {
     // Registration failed after key material was successfully prepared.
     setError('Registration failed. Please try again.');
   } else {
-    // Key generation/export threw before any server call was made.
+    // Key generation/export threw before the registration was sent.
     setError('Could not prepare encryption keys. Please try again.');
   }
   setSubmitting(false);
-}
-
-/**
- * Generate the RSA-4096 keypair and export its public key for SSO registration.
- * Both are pure, side-effect-free crypto operations, so they collapse behind a
- * single stale-attempt checkpoint in `handleSubmit` (no server call happens
- * between them); split out to keep `handleSubmit` under the S3776
- * cognitive-complexity threshold.
- */
-async function prepareSSOKeyMaterial(passphrase: string): Promise<{
-  keys: Awaited<ReturnType<typeof generateRegistrationKeys>>;
-  publicKeyBase64: string;
-}> {
-  const keys = await generateRegistrationKeys(passphrase);
-  const publicKeyBase64 = await exportPublicKey(keys.publicKey);
-  return { keys, publicKeyBase64 };
 }
 
 const SSOPassphraseSetup: React.FC = () => {
@@ -164,8 +158,8 @@ const SSOPassphraseSetup: React.FC = () => {
     useState<NegativeCertificationResponse>('unanswered');
   const policy = useJurisdictionGateStore((s) => s.policy);
   const { termsUrl, privacyPolicyUrl } = useLegalUrls();
-
-  const agePolicyEnabled = useRegistrationPolicy().agePolicy === 'enabled';
+  const { emailPolicy, agePolicy } = useRegistrationPolicy();
+  const agePolicyEnabled = agePolicy === 'enabled';
 
   useEffect(() => {
     if (agePolicyEnabled) {
@@ -213,13 +207,13 @@ const SSOPassphraseSetup: React.FC = () => {
   // so the recovery/intro copy must not hardcode a provider (#2045 review).
   const providerName = state.provider === 'apple' ? 'Apple' : 'Google';
 
-  const passphraseStrong = passphrase.length >= 12;
+  const passphraseWeakness = passwordProblem(passphrase);
   const matches = passphrase === confirm && passphrase.length > 0;
   const usernameValid = username.length >= 3;
   const valid =
     !isLevel2Blocked &&
     !needsNegativeCertification &&
-    passphraseStrong &&
+    passphraseWeakness === null &&
     matches &&
     usernameValid &&
     (ageConfirmed || !agePolicyEnabled) &&
@@ -295,7 +289,7 @@ const SSOPassphraseSetup: React.FC = () => {
     // preserved exactly; an early `return` here simply ends the tail (nothing
     // follows its call), matching the original inline control flow.
     const finalizeAdmission = async (
-      keys: Awaited<ReturnType<typeof generateRegistrationKeys>>,
+      { credential, descriptorText, wrapped }: NewAccountKey,
       result: Awaited<ReturnType<typeof completeSSORegistration>>
     ): Promise<void> => {
       let staleCleanup: Promise<void> | null;
@@ -309,11 +303,9 @@ const SSOPassphraseSetup: React.FC = () => {
         // returned receipt is null when no keyset committed, and
         // clearKeysIfInitializationCurrent is identity+attempt-guarded, so it can
         // never erase a successor's keys.
-        flowInitializationReceipt = await e2eeService.initialize(
-          passphrase,
-          keys.wrappedPrivateKey,
-          keys.keyDerivationSalt,
-          keys.keyDerivationAlg,
+        flowInitializationReceipt = await e2eeService.initializeFromDerivedKeys(
+          { ...credential, descriptor: descriptorText },
+          wrapped,
           { signal: new AbortController().signal, isCurrent: requestIsCurrent },
           teardownEpoch
         );
@@ -369,15 +361,23 @@ const SSOPassphraseSetup: React.FC = () => {
         useAuthStore.getState().setSignupMfaPromptPending?.(true);
         useAuthStore.getState().setCommunityEntryPending(isHostedService());
         setSSOState({ phase: 'idle' });
+        if (flowInitializationReceipt) {
+          const names = [state.email, username];
+          void rememberAccount(names, flowInitializationReceipt.sessionKeys, requestSelection);
+        }
       } else {
         await cleanupIssuedSession();
       }
     };
 
     try {
-      const { keys, publicKeyBase64 } = await prepareSSOKeyMaterial(passphrase);
-      keyMaterialPrepared = true;
       await requireSupportedVersion(requestSelection);
+      const settings = await fetchCredentialSettings(
+        signInName(state.email, emailPolicy),
+        requestSelection
+      );
+      const keys = await newAccountKey(passphrase, settings.descriptor.realm, 1);
+      keyMaterialPrepared = true;
       let staleCleanup = staleAttemptCleanup();
       if (staleCleanup) {
         await staleCleanup;
@@ -389,10 +389,11 @@ const SSOPassphraseSetup: React.FC = () => {
           provider: state.provider,
           ssoToken: state.ssoToken,
           username,
-          passphrase,
-          wrappedPrivateKey: keys.wrappedPrivateKey,
-          keyDerivationSalt: keys.keyDerivationSalt,
-          publicKey: publicKeyBase64,
+          auth: keys.credential.auth,
+          credentialDescriptor: keys.descriptorText,
+          wrappedPrivateKey: keys.wrapped,
+          keyDerivationSalt: keys.fields.key_derivation_salt,
+          publicKey: keys.fields.public_key,
           termsAccepted,
           privacyAccepted,
         },
@@ -470,10 +471,16 @@ const SSOPassphraseSetup: React.FC = () => {
             value={passphrase}
             onChange={(ev) => setPassphrase(ev.target.value)}
             autoComplete="new-password"
+            aria-describedby={passphraseWeakness ? 'sso-passphrase-weakness' : undefined}
             disabled={submitting}
             placeholder="At least 12 characters"
           />
           <PasswordStrength password={passphrase} />
+          {passphrase && passphraseWeakness && (
+            <span id="sso-passphrase-weakness" className="sso-passphrase-setup__field-error">
+              {passphraseWeakness}
+            </span>
+          )}
         </div>
 
         <div className="sso-passphrase-setup__field">

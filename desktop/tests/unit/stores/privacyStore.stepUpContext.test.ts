@@ -12,6 +12,10 @@ import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 // "Mutant:" comments name the production change each test exists to turn red.
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
@@ -65,12 +69,12 @@ describe('privacyStore.disablePurgeFence — the run context', () => {
     expect(options.context).toBe(context);
   });
 
-  it('sends as its own operation, with no options, when given no context', async () => {
+  it('captures its own context when given none', async () => {
     mockApiFetch.mockResolvedValueOnce(accepted());
 
     await usePrivacyStore.getState().disablePurgeFence(CREDENTIALS);
 
-    expect(mockApiFetch.mock.calls[0]).toHaveLength(2);
+    expect(mockApiFetch.mock.calls[0][2].context).toEqual(captureApiRequestContext());
   });
 
   it('forwards the context from updatePrivacy too', async () => {

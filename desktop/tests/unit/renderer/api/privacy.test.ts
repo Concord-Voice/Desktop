@@ -2,9 +2,14 @@ import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
 import { eraseAccount, getProtectedOwnedServers, PrivacyApiError } from '@/renderer/api/privacy';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 const request = {
-  password: 'correct horse battery staple',
+  password: 'correct horse battery staple', // pragma: allowlist secret
   mfa_code: '123456',
   confirmed_owned_server_ids: [
     '00000000-0000-4000-8000-000000000001',
@@ -29,7 +34,7 @@ describe('eraseAccount', () => {
     );
 
     await expect(eraseAccount(request)).resolves.toEqual({ kind: 'erased' });
-    expect(received).toEqual(request);
+    expect(received).toEqual({ ...request, password: proofOf(request.password) });
   });
 
   it('throws PrivacyApiError on 502', async () => {

@@ -1,5 +1,5 @@
+import { fetchWithPassword } from '../../services/auth/confirmPassword';
 import {
-  apiFetchInContext,
   apiRequestContextIsCurrent,
   isAbortError,
   type ApiRequestContext,
@@ -16,19 +16,19 @@ export type TotpRequestResult =
 export const SESSION_CHANGED_TEXT = 'Your session changed. Close this window and try again.';
 export const NETWORK_ERROR_TEXT = "Couldn't reach the server. Check your connection and try again.";
 
-/** Sends one request under `context`. Never throws. */
+/**
+ * Sends one request under `context`, with the proof of `password` when one is given.
+ * Never throws.
+ */
 export async function totpRequest(
   path: string,
   method: 'POST' | 'PATCH',
   body: Record<string, unknown>,
-  context: ApiRequestContext
+  context: ApiRequestContext,
+  password = ''
 ): Promise<TotpRequestResult> {
   try {
-    const res = await apiFetchInContext(
-      path,
-      { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
-      context
-    );
+    const res = await fetchWithPassword(path, method, body, 'password', password, context);
     const data: unknown = await res.json().catch(() => null);
     if (!apiRequestContextIsCurrent(context)) return { kind: 'stale' };
     return {

@@ -3,6 +3,7 @@ import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { bootConnection, type BootConnection } from '../../services/system/bootConnection';
 import { clientConfigService } from '../../services/system/clientConfigService';
+import { settleRestoredSession } from '../../services/auth/credentialSession';
 import { hydratePostLogin } from '../../services/system/postLoginHydration';
 import {
   captureRuntimeServerSelection,
@@ -14,6 +15,11 @@ import {
 } from '../../services/system/runtimeServerBase';
 import { normalizeTokenOrigin, useAuthStore } from '../../stores/auth/authStore';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
+import { useUserStore } from '../../stores/auth/userStore';
+import {
+  selectEffectiveRegistrationPolicy,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
 import { errorMessage } from '../runtime/redactError';
 import { runRecoveryModule } from '../runtime/runRecoveryModule';
 
@@ -225,6 +231,40 @@ async function validateAndBindRestore(
   return { credentialOwner, apiBase: validatedApiBase, accessToken: result.accessToken };
 }
 
+/**
+ * Runs `settleRestoredSession` once, when the profile is loaded and this window is shown: the
+ * main process may ask about the server's identity, and only for the connection in front.
+ */
+function settleWhenShown(
+  keys: NonNullable<RestoreSessionResult['e2eeKeys']>,
+  admittedGen: number,
+  selection: RuntimeServerSelection
+): void {
+  const stop = (): void => {
+    document.removeEventListener('visibilitychange', check);
+    unsubUser();
+    unsubAuth();
+  };
+  const check = (): void => {
+    if (
+      useAuthStore.getState().authGeneration !== admittedGen ||
+      !runtimeServerSelectionIsCurrent(selection)
+    ) {
+      stop();
+      return;
+    }
+    const { user } = useUserStore.getState();
+    if (!user || document.visibilityState !== 'visible') return;
+    stop();
+    const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
+    void settleRestoredSession(user, keys, emailPolicy, selection);
+  };
+  const unsubUser = useUserStore.subscribe(check);
+  const unsubAuth = useAuthStore.subscribe(check);
+  document.addEventListener('visibilitychange', check);
+  check();
+}
+
 async function commitAndHydrateRestore(
   result: RestoreSessionResult,
   validated: ValidatedRestore,
@@ -264,6 +304,7 @@ async function commitAndHydrateRestore(
   } catch (err) {
     console.warn('Post-login hydration failed during session restore:', errorMessage(err));
   }
+  if (result.e2eeKeys) settleWhenShown(result.e2eeKeys, admittedGen, ctx.activeServerSelection);
 }
 
 /**

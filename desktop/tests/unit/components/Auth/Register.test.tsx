@@ -1,4 +1,4 @@
-import { render, screen, userEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
 import {
   resetRuntimeServerBase,
@@ -9,14 +9,24 @@ import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegis
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { newAccountKey, type NewAccountKey } from '@/renderer/services/auth/passwordProof';
 import { abandonSSOReservation } from '@/renderer/services/system/ssoService';
+import { authOf, newKey, newKeyFields } from '../../../helpers/fakeAccountKey';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
 import type * as SharedAgeModule from '@/shared/age';
 
 const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
+vi.mock('@/renderer/services/auth/credentialSettings', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeCredentialSettings(original)
+);
+vi.mock('@/renderer/utils/crypto/splitCredential', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeSplitCredential(original)
+);
 vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 const mockEstimateJurisdiction = vi.hoisted(() =>
@@ -58,17 +68,6 @@ vi.mock('@/shared/age', async (importOriginal) => {
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
-// Mock crypto
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock',
-    keyDerivationSalt: 'mock',
-    keyDerivationAlg: 'argon2id',
-    publicKey: {},
-  }),
-  exportPublicKey: vi.fn().mockResolvedValue('mock-public-key'),
-}));
-
 // Mock e2eeService — Register must initialize it with the generated keys on a
 // successful registration so a new user has E2EE ready at /app without a
 // separate login (otherwise channel creation hits "Setting up secure messaging"
@@ -82,7 +81,7 @@ vi.mock('@/renderer/utils/crypto/crypto', () => ({
 const e2eeState = vi.hoisted(() => ({ initialized: false }));
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn(async () => {
+    initializeFromDerivedKeys: vi.fn(async () => {
       e2eeState.initialized = true;
     }),
     getSessionKeys: vi.fn(() =>
@@ -192,7 +191,7 @@ describe('Register', () => {
     await user.type(screen.getByPlaceholderText('Create a strong password'), 'short');
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'short');
     await user.click(screen.getByText('Create Account'));
-    expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
   });
 
   it('shows password mismatch error', async () => {
@@ -324,11 +323,9 @@ describe('Register', () => {
     // password typed is 'MySecurePassword123!'. Initializing here is what lets a
     // freshly-registered user create channels / message without a re-login.
     await vi.waitFor(() => {
-      expect(e2eeService.initialize).toHaveBeenCalledWith(
-        'MySecurePassword123!',
-        'mock',
-        'mock',
-        'argon2id'
+      expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalledWith(
+        { ...newKey('MySecurePassword123!').credential, descriptor: 'new-descriptor' },
+        newKeyFields.wrapped_private_key
       );
     });
 
@@ -346,13 +343,13 @@ describe('Register', () => {
       pendingId: 'mock-pending-id',
       email: 'test@example.com',
     });
-    const initOrder = vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0];
+    const initOrder = vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0];
     const onSuccessOrder = onSuccess.mock.invocationCallOrder[0];
     expect(initOrder).toBeLessThan(onSuccessOrder);
   });
 
   it('completes registration even if e2eeService init fails (non-fatal)', async () => {
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new Error('init boom'));
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(new Error('init boom'));
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 201,
@@ -610,13 +607,6 @@ describe('Register', () => {
   // the same function.
 
   describe('SSO reservation release (#2394)', () => {
-    const REGISTRATION_KEYS = {
-      wrappedPrivateKey: 'mock',
-      keyDerivationSalt: 'mock',
-      keyDerivationAlg: 'argon2id',
-      publicKey: {},
-    };
-
     /** Resolve the register POST as a 201 with a well-formed pending body. */
     function mockRegistrationSuccess() {
       mockFetch.mockResolvedValueOnce({
@@ -632,20 +622,60 @@ describe('Register', () => {
     }
 
     /** Fill every field the validator requires so handleSubmit reaches its try. */
-    async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
-      await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    async function fillValidForm(
+      user: ReturnType<typeof userEvent.setup>,
+      email = 'test@example.com',
+      password = 'MySecurePassword123!' // pragma: allowlist secret
+    ) {
+      await user.type(screen.getByPlaceholderText('you@example.com'), email);
       await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
-      await user.type(
-        screen.getByPlaceholderText('Create a strong password'),
-        'MySecurePassword123!'
-      );
-      await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+      await user.type(screen.getByPlaceholderText('Create a strong password'), password);
+      await user.type(screen.getByPlaceholderText('Confirm your password'), password);
       await user.click(screen.getByText(/at least 16 years old/));
       await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
       await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     }
 
     const submitButton = () => screen.getByRole('button', { name: 'Create Account' });
+
+    // The first row keeps its username, so the server compares with the first secret.
+    it('proves a corrected address with the secret of the first attempt', async () => {
+      const sent = () =>
+        mockFetch.mock.calls.map(
+          ([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, string>
+        );
+      const attempt = async (email: string, password: string) => {
+        mockRegistrationSuccess();
+        const user = userEvent.setup();
+        const { unmount } = render(
+          <Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />
+        );
+        await fillValidForm(user, email, password);
+        // Another name than the other tests: the form remembers a waiting sign-up.
+        await user.type(screen.getByPlaceholderText('your_username'), '2');
+        const before = mockFetch.mock.calls.length;
+        await user.click(submitButton());
+        await waitFor(() => expect(mockFetch.mock.calls).toHaveLength(before + 1));
+        await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(before + 1));
+        unmount();
+      };
+      await attempt('typo@example.com', 'FirstPassword123!');
+      await attempt('right@example.com', 'SecondPassword123!');
+      // The same address again: a repeated sign-up, checked with its own descriptor.
+      await attempt('right@example.com', 'ThirdPassword123!');
+      // Signing in ends the wait, so the kept secret is gone.
+      act(() => useAuthStore.setState({ accessToken: 'signed-in' }));
+      act(() => useAuthStore.setState({ accessToken: null }));
+      await attempt('other@example.com', 'FourthPassword123!');
+
+      expect(sent().map((body) => [body.password, body.pending_auth])).toEqual([
+        [authOf('FirstPassword123!'), authOf('FirstPassword123!')],
+        [authOf('SecondPassword123!'), authOf('FirstPassword123!')],
+        [authOf('ThirdPassword123!'), authOf('ThirdPassword123!')],
+        [authOf('FourthPassword123!'), authOf('FourthPassword123!')],
+      ]);
+      expect(JSON.stringify(sent())).not.toMatch(/"(First|Second|Third|Fourth)Password123!"/);
+    }, 30_000);
 
     it('abandons an orphaned SSO reservation BEFORE generating registration keys', async () => {
       // The load-bearing assertion of #2394 is ORDER, not merely that the call
@@ -663,9 +693,9 @@ describe('Register', () => {
         order.push('abandon');
         return true;
       });
-      vi.mocked(generateRegistrationKeys).mockImplementationOnce(async () => {
+      vi.mocked(newAccountKey).mockImplementationOnce(async (password) => {
         order.push('generate');
-        return REGISTRATION_KEYS;
+        return newKey(password) as unknown as NewAccountKey;
       });
       mockRegistrationSuccess();
 

@@ -60,6 +60,7 @@ export type E2EEKeyMaterial = {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 };
 
 type E2EEPersistenceState = 'pending' | 'ready';
@@ -352,7 +353,8 @@ function sameE2EEKeys(a: E2EEKeyMaterial | null, b: E2EEKeyMaterial): boolean {
     a !== null &&
     a.wrappingKeyBase64 === b.wrappingKeyBase64 &&
     a.preferencesKeyBase64 === b.preferencesKeyBase64 &&
-    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64
+    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64 &&
+    a.credentialDescriptor === b.credentialDescriptor
   );
 }
 
@@ -365,7 +367,9 @@ function isE2EEKeyMaterial(value: unknown): value is E2EEKeyMaterial {
     typeof candidate.preferencesKeyBase64 === 'string' &&
     candidate.preferencesKeyBase64.length > 0 &&
     typeof candidate.wrappedPrivateKeyBase64 === 'string' && // pragma: allowlist secret
-    candidate.wrappedPrivateKeyBase64.length > 0
+    candidate.wrappedPrivateKeyBase64.length > 0 &&
+    (candidate.credentialDescriptor === undefined ||
+      typeof candidate.credentialDescriptor === 'string')
   );
 }
 

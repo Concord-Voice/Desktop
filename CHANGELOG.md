@@ -32,7 +32,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Server icons and profile photos are no longer cut off by their banners, and long text chat names under your voice channel now stay inside their box. Side panels collapse to icons at a narrower width, with icons that fit the space. Settings pages now group related options, Server Settings keeps all Mach perks under Server Boost, Auto Gain Control and Microphone Level sit under Input, and dropdowns, checkboxes and sliders match your Concord theme.
+## [0.7.0] - 2026-12-31
+
+Your password no longer leaves your device when you sign in. Update every device, because older versions cannot sign in to your account after that. Screen shares that some viewers saw as black now show their picture, and settings pages and side panels are easier to use.
 
 ### Added
 
@@ -40,7 +42,7 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Changed
 
-- **Security:** **Settings › Security › Multi-Factor Authentication** now shows three cards: **Passkeys & Security Keys**, **Authenticator App** and **Email / Phone**. You choose a passkey or a security key when you add one. You can reveal, rotate, rename or revoke your authenticator app, and if you have no passkey or security key, **Rotate** also accepts a backup code in place of a lost app. Once multi-factor authentication is on, you must keep at least one passkey, security key or authenticator app.
+- **Security:** **Settings › Security › Multi-Factor Authentication** now shows three cards: **Passkeys & Security Keys**, **Authenticator App** and **Email / Phone**. You choose a passkey or a security key when you add one. On servers that support it, you can also reveal, rotate and rename your authenticator app, and if you have no passkey or security key, **Rotate** accepts a backup code in place of a lost app. Once multi-factor authentication is on, you must keep at least one passkey, security key or authenticator app.
 - **Server Settings:** Regrouped the page. **Server Boost** now holds the Mach perks (Server Tag, Custom Invite Link, and animated icon and banner), and each locked perk is one line that names the plan it needs. Members and Roles are tabs under **User Management**. Invites and Safety have their own sections, and one save bar covers server edits in Overview, Server Boost and Safety.
 - **Interface:** Dropdowns, checkboxes, radio buttons, sliders, time and number fields and progress bars now match your Concord theme instead of your operating system.
 - **Settings:** Divider lines now separate unrelated settings, and related settings sit together with no line between them. Auto Gain Control and Microphone Level moved under **Audio Configuration › Input**, to match Output Volume. Auto-Accept Friend Requests from Codes moved to the friend request setting, and Congestion Priority moved to **Video Configuration › Transport**. The second Activity History heading is now **Timeline**. Privacy settings stay unavailable until your saved choices load, and screen readers now announce each setting switch by name.
@@ -76,8 +78,10 @@ Server icons and profile photos are no longer cut off by their banners, and long
 
 ### Security
 
+- **Auth:** Your password no longer leaves your device. The app derives two separate secrets from it: one signs you in, and the other unlocks your messages and is never sent. Your account is updated at your next sign-in with a password, or when you next unlock your messages if you sign in with Google or Apple. After that, app versions from before this one cannot sign in to it, so update Concord Voice on every device.
+- **Auth:** The app remembers the identity of each server, and asks you to confirm before it signs in when a server answers with a different one, or when a known server answers at a new address.
+- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before you continue.
 - **Dependencies:** Updated `ws` to 8.23.4 to close two published advisories.
-- **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before they send your password.
 
 ## [0.6.4] - 2026-12-30
 

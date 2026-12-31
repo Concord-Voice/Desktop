@@ -2,10 +2,10 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
   arrayBufferToBase64,
-  generateRegistrationKeys,
   generateChannelKey,
   wrapChannelKey,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
 

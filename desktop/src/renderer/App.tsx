@@ -409,6 +409,8 @@ function AuthenticatedLayout() {
           // Never leave a half-reset session signed in.
           useAuthStore.getState().clearAccessToken();
           useE2EEStore.getState().reset();
+          // The next account must not be remembered under the names of this one.
+          useUserStore.getState().clearUser();
         });
     };
     return (

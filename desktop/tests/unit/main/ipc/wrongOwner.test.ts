@@ -193,14 +193,15 @@ describe('wrong-owner: a sender bound to A supplying B apiBase', () => {
           provider: 'apple',
           ssoToken: 'x',
           username: 'u',
-          passphrase: 'p',
+          auth: 'A'.repeat(43),
+          credentialDescriptor: 'd',
           wrappedPrivateKey: 'w',
           keyDerivationSalt: 's',
           publicKey: 'k',
         },
       ],
     ],
-    ['sso:completeLink', [ORIGIN_B, { provider: 'apple', ssoToken: 'x', password: 'p' }]],
+    ['sso:completeLink', [ORIGIN_B, { provider: 'apple', ssoToken: 'x', auth: 'A'.repeat(43) }]],
     ['sso:completeMFA', [ORIGIN_B, { ...MFA, credentialOwner: 101 }]],
   ])('%s is refused and dials nothing, writes nothing', async (channel, args) => {
     const out = await call(channel, A.wc, ...args);

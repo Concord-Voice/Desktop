@@ -1,4 +1,5 @@
 /// <reference types="vitest/jsdom" />
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -22,6 +23,10 @@ import {
 const mockApiFetch = vi.fn();
 const mockRefreshAccessToken = vi.fn(() => Promise.resolve<string | null>(null));
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
   refreshAccessToken: () => mockRefreshAccessToken(),
@@ -456,7 +461,7 @@ describe('MFASetup', () => {
       await waitFor(() => expect(callsTo(PATHS.totpSetup)).toHaveLength(1));
       const [body] = bodiesTo(mockApiFetch, PATHS.totpSetup);
       expect(body).toEqual({
-        password: FIXTURE_PW,
+        password: proofOf(FIXTURE_PW),
         authenticator_name: 'Authenticator App',
       });
       expect(callsTo(PATHS.totpSetup)[0][1]).toMatchObject({ method: 'POST' });
@@ -472,7 +477,7 @@ describe('MFASetup', () => {
 
       await waitFor(() => expect(callsTo(PATHS.totpSetup)).toHaveLength(1));
       expect(bodiesTo(mockApiFetch, PATHS.totpSetup)[0]).toEqual({
-        password: FIXTURE_PW,
+        password: proofOf(FIXTURE_PW),
         mfa_code: FIXTURE_OTP,
         authenticator_name: 'Authenticator App',
       });
@@ -870,7 +875,7 @@ describe('MFASetup', () => {
       expect(screen.getByText('AAAA-BBBB-CCCC-DDDD')).toBeInTheDocument();
       const [, body] = bodiesTo(mockApiFetch, PATHS.recoveryKey);
       expect(body).toMatchObject({
-        password: 'freshpw', // pragma: allowlist secret
+        password: proofOf('freshpw'),
         mfa_code: FIXTURE_OTP,
         recovery_wrapped_private_key: 'mock-wrapped-key', // pragma: allowlist secret
       });
@@ -888,7 +893,7 @@ describe('MFASetup', () => {
       click(REPLACE_LABEL);
       await screen.findByTestId('recovery-key-display');
       const [, body] = bodiesTo(mockApiFetch, PATHS.recoveryKey);
-      expect(body).toHaveProperty('password', 'freshpw');
+      expect(body).toHaveProperty('password', proofOf('freshpw'));
       expect(body).not.toHaveProperty('mfa_code');
     });
 
@@ -1455,7 +1460,7 @@ describe('MFASetup', () => {
         credential_name: 'My Touch ID',
         credential_type: 'passkey',
         allow_passkey_login: true,
-        password: FIXTURE_PW,
+        password: proofOf(FIXTURE_PW),
         mfa_code: FIXTURE_OTP,
       });
       expect(bodiesTo(mockApiFetch, PATHS.keyFinish)[0]).toMatchObject({

@@ -1026,6 +1026,21 @@ describe.each([
       expect(fsWriteCalls).toHaveLength(0);
     });
 
+    it('keeps the credential descriptor with the keys', async () => {
+      const owner = storeRefreshToken({ refreshToken: 'tk', rememberMe: false, apiBase: origin });
+      const keys = {
+        wrappingKeyBase64: 'wk',
+        preferencesKeyBase64: 'pk',
+        wrappedPrivateKeyBase64: 'wpk',
+        credentialDescriptor: 'descriptor-1',
+      };
+      await storeE2EEKeysIfOwner(keys, owner);
+      expect(await restoreE2EEKeys()).toEqual(keys);
+      const changed = { ...keys, credentialDescriptor: 'descriptor-2' };
+      await storeE2EEKeysIfOwner(changed, owner);
+      expect(await restoreE2EEKeys()).toEqual(changed);
+    });
+
     it('storeE2EEKeys keeps keys in main-process memory (never disk) when rememberMe=false', async () => {
       const owner = storeRefreshToken({
         refreshToken: 'tk',

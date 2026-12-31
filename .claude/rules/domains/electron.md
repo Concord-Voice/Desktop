@@ -41,6 +41,10 @@ paths:
   - `updateLogger.ts` escapes `\r`/`\n`/`\t`, strips ANSI and control characters, caps each line at `4096` UTF-8 bytes, and caps daily log files at `4 MiB` (emitting one truncation notice). It keeps the 10 newest daily files, none past 45 days.
   - `updater.ts` sanitizes displayed version strings, throttles `download-progress` file logs (≥ 10% step or ≥ 1 s), maps renderer `update:error` payloads and thrown `runUpdateCheck` errors to fixed first-party copy (raw sanitized diagnostics stay in local logs), and verifies `sha512` (timing-safe) of the downloaded macOS archive before `quitAndInstall`.
   - `updateSafety.ts` deletes `backupPath` only on Linux when it is a non-symlink regular file whose realpath equals `${realpath(APPIMAGE)}.backup`; `runDeferredCleanup` ignores `manifest.logDir` and always prunes `logger.getLogDir()`, refusing symlinked directories or entries.
+- **Server identity and account memory (contract v51, ADR-0051 in Self-Hosted):**
+  - `credential-realms.json` and `account-memory.json` sit at the root of `userData` and go through `strictJsonFile.ts`. Only a missing file means "nothing known". An unreadable or damaged file must never answer "new server" or "not a split account": the app would then trust a copied identity or send a legacy proof.
+  - `credential:*` handlers take the address from the sender's service. The renderer's `apiBase` is required and only cross-checked.
+  - The realm questions and the reset question use the shared modal slot, and their safe button is the default and the cancel button. "Forget connection" keeps the realm entry and drops the remembered accounts.
 - **Connections Manager catalog & teardown (`Desktop#88`):**
   - All six catalog channels (`connection:list`, `connection:open`, `connection:checkReachability`, `connection:setLabel`, `connection:clearSignIn`, `connection:forget`) MUST remain classified `'app-global-mutate'` (foreground primary only) to prevent cross-service existence or activity oracles and background LAN/VPN egress.
   - Per-profile local labels live in `profiles/<dirKey>/profile-meta.json` (`mode 0o600`, sanitized, never sent as telemetry). Keep `connections.json` v1 and `self-hosted-approvals.json` v2 unchanged for ADR-0051 downgrade safety.
@@ -1563,7 +1567,7 @@ It does not raise `SPA_MIN_CONTRACT`: the renderer feature-detects
 ### Call pop-out window (ADR-0053)
 
 The call pop-out is a display-only child window of the connection's own renderer. It does not
-raise `SPA_MIN_CONTRACT`, which stays 19 while `IPC_CONTRACT_VERSION` is 44: the renderer
+raise `SPA_MIN_CONTRACT` (19 at the time, with `IPC_CONTRACT_VERSION` 44): the renderer
 feature-detects `typeof globalThis.electron?.pip?.setAlwaysOnTop === 'function'`, and an older
 shell denies the `window.open` anyway. Capability, not demand. Decision record:
 `docs/adr/0053-call-popout-child-window.md`. Spec:

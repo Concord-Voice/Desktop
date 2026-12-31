@@ -10,8 +10,8 @@
  *    queries and pointer coordinates stay consistent. `--ui-scale` is then pinned
  *    to 1, or text would be scaled twice.
  *  - An older shell keeps the pre-#2367 behaviour exactly: `--ui-scale` carries the
- *    choice, clamped to the legacy 0.85–1.3 band. `SPA_MIN_CONTRACT` stays 19
- *    because this degrades rather than demands.
+ *    choice, clamped to the legacy 0.85–1.3 band. This
+ *    degrades, so it did not raise `SPA_MIN_CONTRACT`.
  */
 
 /** Narrowest window, in unzoomed CSS px, the layout is known to survive. It is

@@ -9,8 +9,8 @@ import {
   type StepUpSubmit,
   type StepUpSubmitOutcome,
 } from '../../hooks/auth/useStepUpFactor';
+import { fetchWithPassword } from '../../services/auth/confirmPassword';
 import {
-  apiFetchInContext,
   apiRequestContextIsCurrent,
   isAbortError,
   type ApiRequestContext,
@@ -161,7 +161,7 @@ function specFor(action: SessionStepUpAction): ActionSpec {
         failure: 'Failed to update SSO security',
         path: '/api/v1/users/me/security',
         method: 'PATCH',
-        passwordField: 'current_passphrase',
+        passwordField: 'current_passphrase', // pragma: allowlist secret
         body: { trust_sso_security: true },
       };
   }
@@ -222,16 +222,14 @@ async function sendSessionRequest(
   context: ApiRequestContext
 ): Promise<SessionResult> {
   const payload: Record<string, unknown> = { ...spec.body };
-  if (password) payload[spec.passwordField ?? 'password'] = password;
   if (mfa) payload.mfa_code = mfa;
   try {
-    const res = await apiFetchInContext(
+    const res = await fetchWithPassword(
       spec.path,
-      {
-        method: spec.method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
+      spec.method,
+      payload,
+      spec.passwordField ?? 'password',
+      password,
       context
     );
     if (res.ok) return { kind: 'accepted' };

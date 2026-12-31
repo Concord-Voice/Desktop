@@ -267,12 +267,13 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
   const run = async (
     kind: 'sending' | 'submitting',
     path: string,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    confirmPassword?: string
   ) => {
     setBusy(kind);
     onBusy(true);
     setError('');
-    const result = await totpRequest(path, 'POST', body, context);
+    const result = await totpRequest(path, 'POST', body, context, confirmPassword);
     setBusy(null);
     onBusy(false);
     if (result.kind === 'answered') return result;
@@ -327,12 +328,12 @@ const SoleVerifyForm: React.FC<SoleVerifyFormProps> = ({
       showProblem(problem);
       return;
     }
-    const answer = await run('submitting', BEGIN_PATH, {
-      password,
-      method,
-      code: cleanCode,
-      ...(challengeId && { challenge_id: challengeId }),
-    });
+    const answer = await run(
+      'submitting',
+      BEGIN_PATH,
+      { method, code: cleanCode, ...(challengeId && { challenge_id: challengeId }) },
+      password
+    );
     if (!answer) return;
     if (answer.ok) {
       if (method === 'backup_code') onStatusStale();

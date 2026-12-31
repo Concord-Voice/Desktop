@@ -4,6 +4,8 @@ import './pinUserDataPath';
 import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { registerOpenExternalHandler } from './ipc/openExternal';
 import { registerSaveImageHandler } from './ipc/saveImage';
+import { registerCredentialIpc } from './ipc/credential';
+import { forgetAccounts, rememberSavedKey } from './accountMemory';
 import { registerLinkPreviewIpc } from './ipc/linkPreview';
 import { registerSSOIPC } from './ipc/sso';
 import { cancelActiveAppleFlow } from './oauth/apple/appleFlow';
@@ -247,7 +249,7 @@ import {
   showSaasForDeepLink,
 } from './shellWindow';
 import { runConnectionMigration } from './connectionMigration';
-import { readApprovalsFile } from './selfHostedApprovals';
+import { areApprovalsUnusable, readApprovalsFile } from './selfHostedApprovals';
 import { SAAS_SERVICE_ID, type ConnectionRef, type ServiceId } from '../shared/connectionIdentity';
 import {
   IPC_CONTRACT_VERSION,
@@ -2192,6 +2194,14 @@ function initStartupUpdateSafety(updateLogger: ReturnType<typeof getUpdateLogger
   };
 }
 
+/** Every address the app keeps a connection for: Hosted and signed-out servers count. */
+function savedServerOrigins(): string[] {
+  const approved = readApprovalsFile()
+    .map((record) => record.origin)
+    .filter(isValidatedSelfHostedApiBase);
+  return [...new Set([firstPartyApiOrigin(), ...approved])];
+}
+
 function showPackagedStartupSplash(rollback: SentinelResult | null, isCrashLoop: boolean): void {
   if (!app.isPackaged) return;
   const iconPath = path.join(app.getAppPath(), 'build', 'icon.png');
@@ -2304,6 +2314,12 @@ app.whenReady().then(async () => {
           // Best effort: Windows may hold Chromium session lockfiles transiently.
         }
       },
+      forgetAccounts: (origin) => {
+        // Runs after the approval is revoked, so `origin` is no longer a saved one.
+        if (!forgetAccounts(origin, savedServerOrigins())) {
+          console.warn('[main] the remembered accounts of a forgotten server were kept');
+        }
+      },
       disposeConnectionView,
       activateConnection,
       confirmForget: async (origin, displayLabel) => {
@@ -2341,6 +2357,10 @@ app.whenReady().then(async () => {
       getCachedReachability,
       clearReachability,
     },
+  });
+  registerCredentialIpc({
+    window: shellWindow,
+    savedOrigins: () => (areApprovalsUnusable() ? null : savedServerOrigins()),
   });
   // A LIVE per-process capture ended without the user asking (#3394 PR 2, contract 30):
   // the tap faulted mid-share, the child crashed, or it broke protocol after `started`.
@@ -4170,6 +4190,7 @@ function isValidApiBase(value: unknown): value is string {
 const MAX_TOKEN_LENGTH = 8192;
 const MAX_SYMMETRIC_KEY_LENGTH = 1024;
 const MAX_WRAPPED_KEY_LENGTH = 16_384;
+const MAX_CREDENTIAL_DESCRIPTOR_LENGTH = 256;
 
 function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
@@ -4204,12 +4225,15 @@ function isStoreE2EEKeysPayload(data: unknown): data is {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 } {
   return (
     isRecord(data) &&
     isBoundedString(data.wrappingKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
     isBoundedString(data.preferencesKeyBase64, MAX_SYMMETRIC_KEY_LENGTH) &&
-    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH)
+    isBoundedString(data.wrappedPrivateKeyBase64, MAX_WRAPPED_KEY_LENGTH) &&
+    (data.credentialDescriptor === undefined ||
+      isBoundedString(data.credentialDescriptor, MAX_CREDENTIAL_DESCRIPTOR_LENGTH))
   );
 }
 
@@ -4306,6 +4330,11 @@ registerIpc('auth:restoreSession', 'connection-bound', (sender) => {
     // Same order as the login path: fence a previous owner's retained codes, then
     // claim what remains.
     if (isSaas) noteSaasRestoreDeepLinks(custody, restoreOwner);
+    // Before the first request: the server may refuse the session.
+    await rememberSavedKey(custody, expectedOrigin);
+    if (ownerIfActive() !== restoreOwner) {
+      return { status: 'refresh_failed' };
+    }
     // Token restored from disk or main-process memory — refresh it to get a
     // fresh access token.
     const refreshResult = await custody.performRefresh();

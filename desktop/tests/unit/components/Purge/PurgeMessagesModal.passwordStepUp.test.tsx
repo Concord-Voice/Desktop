@@ -12,6 +12,11 @@ import {
   type Wire,
 } from '../../../helpers/stepUpTokenWire';
 import PurgeMessagesModal from '@/renderer/components/Purge/PurgeMessagesModal';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Reproduction for #3509 (Codex security P1), desktop half, self-purge. Design
 // spec "Developer decisions, 2026-10-01", T-2, T-4, T-5: the account password
@@ -147,7 +152,7 @@ describe('PurgeMessagesModal password step-up (#3509)', () => {
       const mints = wire.filter((r) => r.path === MINT_PATH);
       expect.soft(mints, 'the password must be sent once, to the mint endpoint').toHaveLength(1);
       expect.soft(mints[0]?.method).toBe('POST');
-      expect.soft(mints[0]?.body).toEqual({ current_password: FIXTURE_PW, purpose });
+      expect.soft(mints[0]?.body).toEqual({ current_password: proofOf(FIXTURE_PW), purpose });
       expect.soft(purges().at(-1)?.body, 'the route is retried with the minted token').toEqual({
         range: '7d',
         include_pinned: false,

@@ -5,7 +5,7 @@ import { useAuthStore } from './authStore';
 import { apiFetch, ensureMachineId } from '../../services/system/apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { getWebSocketService } from '../../services/messaging/websocketService';
-import { e2eeService } from '../../services/e2ee/e2eeService';
+import { e2eeService, type E2EEInitializationGuard } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { clientConfigService } from '../../services/system/clientConfigService';
 import {
@@ -29,17 +29,23 @@ import { rehydrateEncryptedDrafts, repersistDraftsUnderLiveKey } from '../chat/d
 import { fetchBlobRowForRotation } from '../../services/e2ee/e2eeBlobTransport';
 import { setSyncSuppressed } from '../ui/colorSyncSuppression';
 import {
-  deriveKeyFromPassword,
-  deriveKeyArgon2id,
-  derivePreferencesKeyArgon2id,
   encryptBlob,
   exportRecoveryAccountKey,
-  rewrapRecoveryAccountKey,
-  generateSalt,
-  base64ToArrayBuffer,
-  arrayBufferToBase64,
-  type KeyDerivationAlgorithm,
+  publicKeyOfAccountKey,
 } from '../../utils/crypto/crypto';
+import {
+  deriveSplitCredential,
+  type AuthText,
+  type SplitCredential,
+} from '../../utils/crypto/splitCredential';
+import { sessionDescriptor } from '../../services/auth/confirmPassword';
+import { rememberAccount } from '../../services/auth/credentialSession';
+import {
+  nextCredential,
+  passwordProblem,
+  rewrapAccountKey,
+  type WrappedAccountKey,
+} from '../../services/auth/passwordProof';
 import { parsePresenceOverrides } from '../../utils/policy/presenceOverrides';
 import {
   captureAuthLifecycle,
@@ -52,6 +58,10 @@ import {
 import { parseContinuationPair, type ContinuationPair } from '../../utils/crypto/continuationPair';
 import { adoptContinuationPair } from '../../utils/auth/adoptContinuation';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
 import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
@@ -350,44 +360,56 @@ function keyRevealError(body: { error?: unknown } | null): string {
   return typeof body?.error === 'string' ? body.error : 'Failed to fetch encryption keys';
 }
 
-/** Open the private key with the current password and wrap it under the new one (always Argon2id). */
-async function rewrapPrivateKeyForNewPassword(
-  keys: {
-    wrapped_private_key: string;
-    key_derivation_salt: string;
-    key_derivation_alg?: KeyDerivationAlgorithm;
-  },
-  currentPassword: string,
+/** Opens the account key with the current credential and wraps it under one for `newPassword`. */
+async function rewrapForNewPassword(
+  answer: unknown,
+  current: SplitCredential,
   newPassword: string,
   assertCurrent: () => void
-): Promise<{ newSalt: Uint8Array; newWrappedKeyBase64: string }> {
-  const currentAlg = keys.key_derivation_alg || 'pbkdf2';
-  const currentSalt = new Uint8Array(base64ToArrayBuffer(keys.key_derivation_salt));
-  const currentWrappingKey =
-    currentAlg === 'argon2id'
-      ? await deriveKeyArgon2id(currentPassword, currentSalt)
-      : await deriveKeyFromPassword(currentPassword, currentSalt);
-  assertCurrent();
-
-  // unwrapPrivateKey returns a key that cannot be exported, so it cannot be
-  // wrapped again. Hold the raw key only for the re-wrap itself.
-  const newSalt = generateSalt();
-  const newWrappingKey = await deriveKeyArgon2id(newPassword, newSalt);
-  const rawPrivateKey = await exportRecoveryAccountKey(
-    keys.wrapped_private_key,
-    currentWrappingKey,
-    assertCurrent
-  );
+): Promise<{ next: WrappedAccountKey; accountKeyGeneration: number }> {
+  const place = nextCredential(answer, e2eeService.getSessionKeys()?.credentialDescriptor);
+  const wrapped = asRecord(asRecord(answer).e2ee_keys).wrapped_private_key;
+  if (typeof wrapped !== 'string') throw new Error('Failed to fetch encryption keys');
+  const pkcs8 = await exportRecoveryAccountKey(wrapped, current.wrap, assertCurrent);
   try {
-    const newWrappedKeyBase64 = await rewrapRecoveryAccountKey(
-      rawPrivateKey,
-      newWrappingKey,
-      assertCurrent
-    );
-    return { newSalt, newWrappedKeyBase64 };
+    const publicKey = await publicKeyOfAccountKey(pkcs8);
+    const next = await rewrapAccountKey(pkcs8, publicKey, newPassword, place, assertCurrent);
+    return { next, accountKeyGeneration: place.accountKeyGeneration };
   } finally {
-    new Uint8Array(rawPrivateKey).fill(0);
+    new Uint8Array(pkcs8).fill(0);
   }
+}
+
+/** Everything that a password change needs from the server and the passwords before it submits. */
+async function prepareNewWrap(
+  currentPassword: string,
+  newPassword: string,
+  context: ApiRequestContext,
+  { signal, isCurrent }: E2EEInitializationGuard
+) {
+  const problem =
+    newPassword === currentPassword
+      ? 'The new password must be different from the current one.'
+      : passwordProblem(newPassword);
+  if (problem) return { error: problem };
+  const assertCurrent = () => assertPasswordChangeCurrent(isCurrent);
+  const current = await deriveSplitCredential(currentPassword, await sessionDescriptor(context));
+  assertCurrent();
+  const response = await revealMyKeys(current.auth, signal);
+  assertCurrent();
+  const answer = await response.json();
+  assertCurrent();
+  if (!response.ok) return { error: keyRevealError(answer) };
+  const wrap = await rewrapForNewPassword(answer, current, newPassword, assertCurrent);
+  return { currentAuth: current.auth, ...wrap };
+}
+
+async function rememberChangedAccount(
+  user: UserProfile | null,
+  selection: RuntimeServerSelection
+): Promise<void> {
+  const keys = e2eeService.getSessionKeys();
+  if (keys) await rememberAccount([user?.id, user?.email, user?.username], keys, selection);
 }
 
 /**
@@ -415,19 +437,15 @@ async function rewrapPrivateKeyForNewPassword(
  * Any non-teardown error propagates unchanged.
  */
 async function reinitE2EEOrFailClosed(
-  newPassword: string,
-  wrappedPrivateKeyBase64: string,
-  saltBase64: string,
+  next: WrappedAccountKey,
   lifecycleGuard: HydrationLifecycleGuard,
   isCurrent: () => boolean,
   nuclearReset: () => void
 ): Promise<PasswordChangeResult | null> {
   try {
-    await e2eeService.initialize(
-      newPassword,
-      wrappedPrivateKeyBase64,
-      saltBase64,
-      'argon2id',
+    await e2eeService.initializeFromDerivedKeys(
+      { ...next.credential, descriptor: next.descriptorText },
+      next.wrapped,
       lifecycleGuard
     );
     return null;
@@ -618,11 +636,11 @@ async function assembleSyncDomainRotations(
  * /users/me/keys only serves a fresh sign-in, and a mid-session token has
  * usually been renewed by refresh.
  */
-function revealMyKeys(currentPassword: string, signal: AbortSignal): Promise<Response> {
+function revealMyKeys(currentAuth: AuthText, signal: AbortSignal): Promise<Response> {
   return apiFetch('/api/v1/users/me/keys/reveal', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ current_password: currentPassword }),
+    body: JSON.stringify({ current_password: currentAuth }),
     signal,
   });
 }
@@ -648,17 +666,17 @@ async function isInvalidCurrentPassword(res: Response): Promise<boolean> {
  */
 async function reconcileAmbiguousPasswordCommit(
   submittedSaltBase64: string,
-  currentPassword: string,
-  newPassword: string,
+  currentAuth: AuthText,
+  newAuth: AuthText,
   signal: AbortSignal
 ): Promise<'committed' | 'not-committed' | 'unknown'> {
   try {
-    let res = await revealMyKeys(currentPassword, signal);
+    let res = await revealMyKeys(currentAuth, signal);
     // A committed change makes the old password wrong (403
     // invalid_current_password), so the reveal can only see the new salt by
     // proving the new password. Any other 403 sends no second credential.
     if (res.status === 403 && (await isInvalidCurrentPassword(res))) {
-      res = await revealMyKeys(newPassword, signal);
+      res = await revealMyKeys(newAuth, signal);
     }
     if (!res.ok) return 'unknown';
     const raw: unknown = await res.json();
@@ -709,14 +727,12 @@ type PasswordResponseClassification =
   | { kind: 'terminal'; result: PasswordChangeResult };
 
 interface PasswordSubmitContext {
-  currentPassword: string;
-  newPassword: string;
+  currentAuth: AuthText;
+  next: WrappedAccountKey;
+  accountKeyGeneration: number;
   mfaCode?: string;
-  newWrappedKeyBase64: string;
-  newSaltBase64: string;
   presenceOverrideEncryptedData: string;
   presenceOverrideExpectedVersion: number;
-  newPreferencesKey: CryptoKey;
   signal: AbortSignal;
   isCurrent: () => boolean;
   onSessionExpired: () => void;
@@ -730,9 +746,9 @@ async function reconcileAfterTransportFailure(
   // path; anything else is a genuinely ambiguous commit.
   assertPasswordChangeCurrent(ctx.isCurrent);
   const outcome = await reconcileAmbiguousPasswordCommit(
-    ctx.newSaltBase64,
-    ctx.currentPassword,
-    ctx.newPassword,
+    ctx.next.fields.key_derivation_salt,
+    ctx.currentAuth,
+    ctx.next.credential.auth,
     ctx.signal
   );
   assertPasswordChangeCurrent(ctx.isCurrent);
@@ -875,7 +891,7 @@ async function submitAtomicPasswordChange(
 ): Promise<PasswordSubmitOutcome> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     const assembled = await assembleSyncDomainRotations(
-      ctx.newPreferencesKey,
+      ctx.next.credential.prefs,
       ctx.signal,
       ctx.isCurrent
     );
@@ -897,12 +913,11 @@ async function submitAtomicPasswordChange(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          current_password: ctx.currentPassword,
-          new_password: ctx.newPassword,
+          ...ctx.next.fields,
+          current_password: ctx.currentAuth,
+          new_password: ctx.next.credential.auth,
+          account_key_generation: ctx.accountKeyGeneration,
           mfa_code: ctx.mfaCode,
-          wrapped_private_key: ctx.newWrappedKeyBase64,
-          key_derivation_salt: ctx.newSaltBase64,
-          key_derivation_alg: 'argon2id',
           presence_override: {
             encrypted_data: ctx.presenceOverrideEncryptedData,
             expected_version: ctx.presenceOverrideExpectedVersion,
@@ -1217,7 +1232,8 @@ export const useUserStore = wrapStore(
           const adoptionGeneration = useAuthStore.getState().authGeneration;
           // Pin the origin for the whole flow so the continuation credentials can
           // only ever be persisted under the server that minted them.
-          const serverSelection = captureRuntimeServerSelection();
+          const context = captureApiRequestContext();
+          const { serverSelection } = context;
           await warmMachineId(serverSelection.apiBase);
 
           // The wait above is long enough for another sign-in to finish.
@@ -1239,26 +1255,16 @@ export const useUserStore = wrapStore(
             isCurrent,
           };
           try {
-            // Step 1: Fetch current E2EE keys from the server
-            const keysRes = await revealMyKeys(currentPassword, lifecycle.controller.signal);
-            assertPasswordChangeCurrent(isCurrent);
-
-            if (!keysRes.ok) {
-              const keysData = await keysRes.json();
-              assertPasswordChangeCurrent(isCurrent);
-              return { success: false, error: keyRevealError(keysData) };
-            }
-
-            const keysData = await keysRes.json();
-            assertPasswordChangeCurrent(isCurrent);
-
-            // Step 2: Re-wrap the private key under the new password
-            const { newSalt, newWrappedKeyBase64 } = await rewrapPrivateKeyForNewPassword(
-              keysData.e2ee_keys,
+            // Steps 1 and 2: Fetch current E2EE keys from the server,
+            // and re-wrap the private key under the new password
+            const opened = await prepareNewWrap(
               currentPassword,
               newPassword,
-              () => assertPasswordChangeCurrent(isCurrent)
+              context,
+              lifecycleGuard
             );
+            if ('error' in opened) return { success: false, error: opened.error };
+            const { currentAuth, next, accountKeyGeneration } = opened;
 
             // Build the replacement override ciphertext with the NEW
             // password-derived preferences key without mutating the live E2EE
@@ -1270,11 +1276,9 @@ export const useUserStore = wrapStore(
               v: 1,
               excludedUserIds: [...overrideState.excludedUserIds],
             });
-            const newPreferencesKey = await derivePreferencesKeyArgon2id(newPassword, newSalt);
-            assertPasswordChangeCurrent(isCurrent);
             const presenceOverrideEncryptedData = await encryptBlob(
               presenceOverrideSnapshot,
-              newPreferencesKey
+              next.credential.prefs
             );
             assertPasswordChangeCurrent(isCurrent);
 
@@ -1286,8 +1290,6 @@ export const useUserStore = wrapStore(
             // would otherwise get its notice clobbered). The dynamic import is required —
             // resetService imports userStore, so a static import would cycle (coderabbit).
             const { nuclearReset } = await import('../../services/system/resetService');
-
-            const newSaltBase64 = arrayBufferToBase64(newSalt.buffer as ArrayBuffer);
 
             // Quiesce the domain sync watchers for the rotation window (#2200
             // review, Codex P2): a debounced old-key push landing after the
@@ -1311,14 +1313,12 @@ export const useUserStore = wrapStore(
             // Step 3: atomic submission with retry-once + ambiguity
             // reconciliation lives in submitAtomicPasswordChange (#2200).
             const submit = await submitAtomicPasswordChange({
-              currentPassword,
-              newPassword,
+              currentAuth,
+              next,
+              accountKeyGeneration,
               mfaCode,
-              newWrappedKeyBase64,
-              newSaltBase64,
               presenceOverrideEncryptedData,
               presenceOverrideExpectedVersion: overrideState.appliedVersion,
-              newPreferencesKey,
               signal: lifecycle.controller.signal,
               isCurrent,
               onSessionExpired: () => {
@@ -1363,9 +1363,7 @@ export const useUserStore = wrapStore(
             // notice rather than the misleading "Password change was cancelled" (#2333
             // salvage). Returns non-null only on that fail-closed path.
             const failClosed = await reinitE2EEOrFailClosed(
-              newPassword,
-              newWrappedKeyBase64,
-              newSaltBase64,
+              next,
               lifecycleGuard,
               isCurrent,
               nuclearReset
@@ -1378,6 +1376,8 @@ export const useUserStore = wrapStore(
             // adoption's storeRefreshToken — AFTER reinit, because the new keys do
             // not exist until it runs.
             await persistAdoptedSessionKeys(adoption.owner);
+            assertPasswordChangeCurrent(isCurrent);
+            await rememberChangedAccount(get().user, serverSelection);
             assertPasswordChangeCurrent(isCurrent);
             await repersistDraftsUnderLiveKey();
             assertPasswordChangeCurrent(isCurrent);

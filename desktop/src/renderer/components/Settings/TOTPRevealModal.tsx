@@ -99,8 +99,9 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
     const result = await totpRequest(
       '/api/v1/mfa/totp/reveal',
       'POST',
-      { password, code },
-      context
+      { code },
+      context,
+      password
     );
     setSubmitting(false);
     if (result.kind === 'stale') {
@@ -110,7 +111,8 @@ export const TOTPRevealModal: React.FC<TOTPRevealModalProps> = ({
     }
     if (result.kind === 'lost') return setError(NETWORK_ERROR_TEXT);
     if (!result.ok) {
-      clearCode();
+      // 422: nothing was sent (`fetchWithPassword`), so the code is still good.
+      if (result.status !== 422) clearCode();
       return setError(serverText(result.data, 'Unable to reveal the authenticator setup key.'));
     }
     const key = readSetupKey(result.data);

@@ -299,7 +299,8 @@ describe('completeSSORegistration', () => {
       provider: 'google' as const,
       ssoToken: 'tok',
       username: 'newuser',
-      passphrase: 'StrongPassphrase123!', // pragma: allowlist secret
+      auth: 'login-secret',
+      credentialDescriptor: 'descriptor',
       wrappedPrivateKey: 'd3JhcHBlZA==', // pragma: allowlist secret
       keyDerivationSalt: 'c2FsdA==',
       publicKey: 'cHViLWtleQ==',
@@ -329,7 +330,8 @@ describe('completeSSORegistration', () => {
           provider: 'google',
           ssoToken: 'tok',
           username: 'taken',
-          passphrase: 'StrongPassphrase123!', // pragma: allowlist secret
+          auth: 'login-secret',
+          credentialDescriptor: 'descriptor',
           wrappedPrivateKey: 'd3JhcHBlZA==', // pragma: allowlist secret
           keyDerivationSalt: 'c2FsdA==',
           publicKey: 'cHViLWtleQ==',
@@ -350,7 +352,8 @@ describe('completeSSORegistration', () => {
           provider: 'google',
           ssoToken: 'tok',
           username: 'newuser',
-          passphrase: 'StrongPassphrase123!', // pragma: allowlist secret
+          auth: 'login-secret',
+          credentialDescriptor: 'descriptor',
           wrappedPrivateKey: 'd3JhcHBlZA==', // pragma: allowlist secret
           keyDerivationSalt: 'c2FsdA==',
           publicKey: 'cHViLWtleQ==',
@@ -371,7 +374,7 @@ describe('completeSSOLink', () => {
       credentialOwner: 44,
     });
     const result = await completeSSOLink(
-      { provider: 'google', ssoToken: 'link-tok', password: 'CorrectPW!' }, // pragma: allowlist secret
+      { provider: 'google', ssoToken: 'link-tok', auth: 'login-secret' },
       { apiBase: API_BASE, epoch: 0 }
     );
     expect(result).toEqual({
@@ -398,7 +401,7 @@ describe('completeSSOLink', () => {
 
     await expect(
       completeSSOLink(
-        { provider: 'google', ssoToken: 'link-tok', password: 'CorrectPW!' }, // pragma: allowlist secret
+        { provider: 'google', ssoToken: 'link-tok', auth: 'login-secret' },
         { apiBase: API_BASE, epoch: 0 }
       )
     ).resolves.toEqual({
@@ -420,7 +423,7 @@ describe('completeSSOLink', () => {
     const params = {
       provider: 'google' as const,
       ssoToken: 'link-tok',
-      password: 'CorrectPW!', // pragma: allowlist secret
+      auth: 'login-secret',
     };
     const result = await completeSSOLink(params, { apiBase: API_BASE, epoch: 0 });
 
@@ -446,7 +449,7 @@ describe('completeSSOLink', () => {
         {
           provider: 'google',
           ssoToken: 'link-tok',
-          password: 'wrong', // pragma: allowlist secret
+          auth: 'login-secret',
         },
         { apiBase: API_BASE, epoch: 0 }
       )

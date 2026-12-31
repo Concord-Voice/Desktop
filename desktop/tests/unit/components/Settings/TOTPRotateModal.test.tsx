@@ -1,3 +1,4 @@
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, fireEvent, render, screen, waitFor } from '../../../test-utils';
 import { vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -8,6 +9,10 @@ import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import TOTPRotateModal from '@/renderer/components/Settings/TOTPRotateModal';
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
   refreshAccessToken: vi.fn(async () => true),
@@ -98,6 +103,7 @@ describe('TOTPRotateModal', () => {
     });
   });
   afterEach(() => {
+    confirmation.stopped = null;
     vi.useRealTimers();
   });
 
@@ -105,7 +111,7 @@ describe('TOTPRotateModal', () => {
     it('replaces the app with the password and the current code', async () => {
       await openEnroll();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'totp', code: '123456' },
       ]);
       expect(screen.getByText(/^Scan the new QR code/)).toHaveFocus();
 
@@ -175,7 +181,7 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'backup_code', code: 'ABCD1234' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'backup_code', code: 'ABCD1234' },
       ]);
       expect(onStatusStale, 'one backup code fewer').toHaveBeenCalledOnce();
     });
@@ -191,6 +197,20 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByText(/That backup code may be used up/)).toBeInTheDocument();
       expect(onStatusStale).toHaveBeenCalledOnce();
+    });
+
+    it('says why nothing was sent and keeps the backup code usable', async () => {
+      confirmation.stopped = 'Sign in again.';
+      open({ backupCodesRemaining: 3 });
+      choose('Backup code');
+      typePassword();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Backup code' }), {
+        target: { value: 'abcd1234' },
+      });
+      click('Verify & Continue');
+      expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+      expect(mockApiFetch).not.toHaveBeenCalled();
+      expect(onStatusStale).not.toHaveBeenCalled();
     });
 
     it('keeps focus in the code while a request runs', async () => {
@@ -228,7 +248,7 @@ describe('TOTPRotateModal', () => {
       click('Verify & Continue');
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'email', code: '123456', challenge_id: 'ch-1' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'email', code: '123456', challenge_id: 'ch-1' },
       ]);
     });
 
@@ -270,7 +290,7 @@ describe('TOTPRotateModal', () => {
       beginWithApp();
       await screen.findByTestId('totp-setup-key');
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { password: 'fixture-pw', method: 'totp', code: '123456' }, // pragma: allowlist secret
+        { password: proofOf('fixture-pw'), method: 'totp', code: '123456' },
       ]);
     });
 
@@ -524,7 +544,7 @@ describe('TOTPRotateModal', () => {
       expect(await screen.findByTestId('totp-setup-key')).toBeInTheDocument();
       expect(bodiesTo(mockApiFetch, KEY_BEGIN)).toEqual([{ purpose: 'mfa_settings.totp_rotate' }]);
       expect(bodiesTo(mockApiFetch, BEGIN)).toEqual([
-        { method: 'webauthn', password: 'fixture-pw', mfa_code: 'inline-token' }, // pragma: allowlist secret
+        { method: 'webauthn', password: proofOf('fixture-pw'), mfa_code: 'inline-token' },
       ]);
     });
 

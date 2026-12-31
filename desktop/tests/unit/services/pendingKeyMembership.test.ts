@@ -4,9 +4,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import {
   exportPublicKey,
   generateChannelKey,
-  generateRegistrationKeys,
   wrapChannelKey,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { checkPendingKeyMembership } from '@/renderer/services/e2ee/pendingKeyMembership';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
