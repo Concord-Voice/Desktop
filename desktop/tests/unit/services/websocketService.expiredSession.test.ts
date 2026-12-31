@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketService } from '@/renderer/services/messaging/websocketService';
 import {
   _resetRefreshState,
+  apiFetch,
   configureRefreshFailureReset,
   refreshAccessToken,
 } from '@/renderer/services/system/apiClient';
@@ -194,6 +195,59 @@ describe('WebSocketService with an expired or revoked session', () => {
     release();
 
     expect(useAuthStore.getState().accessToken).toBe('stale-token');
+  });
+
+  it('holds only for the session that started the change', async () => {
+    refreshToken.mockResolvedValue({ status: 'refresh_failed', rejected: true });
+    const release = holdForCredentialChange(); // the request does not settle in time
+
+    useAuthStore.getState().beginAuthLifecycle('other-account', 'session-2');
+    await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+    release();
+
+    expect(useAuthStore.getState().accessToken).toBeNull();
+  });
+
+  it('leaves the next API request its own refresh after a failed one', async () => {
+    refreshToken.mockResolvedValueOnce({ status: 'refresh_failed' });
+    refreshToken.mockResolvedValue({ status: 'ok', accessToken: 'fresh-token' });
+    fetchMock.mockImplementation(
+      async (_url, init: RequestInit) =>
+        new Response('{}', {
+          status:
+            new Headers(init.headers).get('Authorization') === 'Bearer fresh-token' ? 200 : 401,
+        })
+    );
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refreshToken).toHaveBeenCalledOnce();
+
+    const response = await apiFetch('/api/v1/channels/1/messages');
+
+    expect(response.status).toBe(200);
+    expect(useAuthStore.getState().accessToken).toBe('fresh-token');
+  });
+
+  it('accepts a refresh that continues from a session main pushed meanwhile', async () => {
+    let answer: (result: object) => void = () => {};
+    refreshToken.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    service.connect('stale-token');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const { authGeneration, rotateAuthCredentials } = useAuthStore.getState();
+    rotateAuthCredentials(authGeneration, 'pushed-token', 'session-2');
+    answer({
+      status: 'ok',
+      accessToken: 'newest-token',
+      sessionId: 'session-3',
+      previousSessionId: 'session-2',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(useAuthStore.getState()).toMatchObject({
+      accessToken: 'newest-token',
+      sessionId: 'session-3',
+    });
   });
 
   it('stays signed in through a failed refresh and connects with the next token', async () => {

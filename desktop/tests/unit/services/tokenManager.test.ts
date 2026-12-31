@@ -2009,12 +2009,36 @@ describe.each([
       setProactiveRefreshCallback(cb);
 
       // A revoked token: the proactive refresh is refused and must not loop.
-      mockNetFetch.mockResolvedValue(new Response('Unauthorized', { status }));
+      mockNetFetch.mockResolvedValue(jsonResponse({ error: 'unauthorized' }, status));
       await vi.advanceTimersByTimeAsync(61_000);
       const callsAfterRejection = mockNetFetch.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(mockNetFetch.mock.calls).toHaveLength(callsAfterRejection);
       expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('stops proactive retries when the refresh needs MFA', async () => {
+      vi.useFakeTimers();
+      storeRefreshToken({ refreshToken: 'rt-abc', rememberMe: true, apiBase: origin });
+      const exp = Math.floor(Date.now() / 1000) + 120;
+      mockNetFetch.mockResolvedValueOnce(jsonResponse({ access_token: makeJwt(exp) }));
+      await performRefresh();
+      setProactiveRefreshCallback(vi.fn());
+
+      mockNetFetch.mockImplementation(async () =>
+        jsonResponse({ error: 'suspicious_session_mfa', mfa_challenge_token: 'challenge' }, 403)
+      );
+      await vi.advanceTimersByTimeAsync(61_000);
+      const callsAfterChallenge = mockNetFetch.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockNetFetch.mock.calls).toHaveLength(callsAfterChallenge);
+    });
+
+    it('does not take an unreadable 403 for a refusal of the session', async () => {
+      storeRefreshToken({ refreshToken: 'rt-abc', rememberMe: true, apiBase: origin });
+      mockNetFetch.mockResolvedValueOnce(new Response('<html>Blocked</html>', { status: 403 }));
+
+      expect(await performRefresh()).toEqual({ status: 'refresh_failed' });
     });
 
     it('rate-limits immediate refresh for near-expiry tokens', async () => {

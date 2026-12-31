@@ -488,8 +488,8 @@ import type {
  *        `SPA_MIN_CONTRACT` stays 51.
  * - v53: `auth:refreshToken`'s `RefreshResult` gains optional `rejected`: the
  *        server refused the refresh token (401/403), so a retry cannot succeed.
- *        Without it the renderer keeps retrying a refused chat connection, as
- *        before, so `SPA_MIN_CONTRACT` stays 51.
+ *        Without it the renderer keeps retrying a refused chat connection, now
+ *        with a refresh at most every 10 s, so `SPA_MIN_CONTRACT` stays 51.
  */
 export const IPC_CONTRACT_VERSION = 53;
 

@@ -431,7 +431,8 @@ async function tryParseMfaChallenge(
     }
   } catch (err) {
     if (signal.aborted) throw err;
-    // Not JSON or no MFA data — fall through to generic failure
+    // Cut off, or a proxy's error page: the API said nothing about the refresh token.
+    return { status: 'refresh_failed' };
   }
 
   return null;
@@ -769,6 +770,9 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
       // A revoked token stays revoked: stop until the next login or restore
       // schedules a fresh timer. The renderer's next 401 runs its normal logout.
       console.warn('[TokenManager] Proactive refresh rejected by the server; not retrying');
+    } else if (result.status === 'mfa_required') {
+      // Only the user can answer it. The renderer's next refresh shows the prompt.
+      console.warn('[TokenManager] Proactive refresh needs MFA; not retrying');
     } else if (inMemoryRefreshToken && inMemoryApiBase) {
       // Refresh failed but we still have credentials — schedule a retry
       console.warn(`[TokenManager] Proactive refresh failed (${result.status}), retrying in 10s`);

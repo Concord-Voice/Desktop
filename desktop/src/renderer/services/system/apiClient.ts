@@ -90,6 +90,8 @@ let refreshCooldown: RefreshCooldown | null = null;
  * error is not a refusal. Any rotation, main's own included, makes it stale.
  */
 let refusedRefreshToken: string | null = null;
+/** When a refresh for the socket last failed without an answer about the session. */
+let socketRefreshFailedAt = 0;
 
 /**
  * Decode the `exp` claim from a JWT access token without a library.
@@ -184,6 +186,7 @@ export function stopProactiveRefresh(): void {
 export function _resetRefreshState(): void {
   refreshCooldown = null;
   refusedRefreshToken = null;
+  socketRefreshFailedAt = 0;
   cachedMachineIds.clear();
   stopProactiveRefresh();
 }
@@ -294,7 +297,8 @@ interface RefreshedCredentials {
 /**
  * Atomically install a refresh result if it still belongs to the captured
  * client lifecycle. A server-side S1 -> S2 rotation is accepted only when the
- * response proves the edge with previous_session_id=S1; arbitrary replacement
+ * response proves the edge with previous_session_id=S1, or with the session that
+ * main pushed into this generation since; arbitrary replacement
  * session IDs are rejected even when the renderer generation is still live.
  */
 function applyRefreshedCredentials(
@@ -307,13 +311,13 @@ function applyRefreshedCredentials(
   ) {
     return false;
   }
-  const nextSessionId = result.sessionId ?? lifecycle.sessionId;
-  if (result.previousSessionId !== undefined && result.previousSessionId !== lifecycle.sessionId) {
-    return false;
-  }
-  if (nextSessionId !== lifecycle.sessionId && result.previousSessionId !== lifecycle.sessionId) {
-    return false;
-  }
+  // Main can push S1 -> S2 while a renderer refresh is out. That refresh then answers
+  // S2 -> S3, so the edge may also start at the session installed since.
+  const { sessionId: installed } = useAuthStore.getState();
+  const from = result.previousSessionId === installed ? installed : lifecycle.sessionId;
+  const nextSessionId = result.sessionId ?? from;
+  if (result.previousSessionId !== undefined && result.previousSessionId !== from) return false;
+  if (nextSessionId !== from && result.previousSessionId !== from) return false;
   return useAuthStore
     .getState()
     .rotateAuthCredentials(lifecycle.authGeneration, result.accessToken, nextSessionId);
@@ -935,8 +939,16 @@ export async function recoverFromSocketTicket401(token: string): Promise<void> {
   const lifecycle = captureAuthLifecycle();
   // The token rotated while the ticket request was out. The next attempt uses the new one.
   if (lifecycle.accessToken !== token || credentialChangeInFlight()) return;
+  const failedJustNow = Date.now() - socketRefreshFailedAt < MIN_REFRESH_INTERVAL_MS;
+  if (failedJustNow && refusedRefreshToken !== token) return;
   const serverSelection = captureRuntimeServerSelection();
-  await attempt401TokenRefresh(lifecycle);
+  const attempt = await attempt401TokenRefresh(lifecycle);
+  // apiFetch reads the cooldown as "just refreshed, so this 401 is a revocation" and signs
+  // out. A failed attempt does not show that, so it limits only the socket's next try.
+  if (attempt.token === null && !attempt.rateLimited && refusedRefreshToken !== token) {
+    refreshCooldown = null;
+    socketRefreshFailedAt = Date.now();
+  }
   if (!runtimeServerSelectionIsCurrent(serverSelection) || credentialChangeInFlight()) return;
   if (refusedRefreshToken === token) handleRefreshFailure(lifecycle);
 }
