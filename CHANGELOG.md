@@ -32,7 +32,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-## [0.7.0] - 2026-12-30
+## [0.7.0] - 2026-12-31
 
 Your password no longer leaves your device when you sign in. Update every device, because older versions cannot sign in to your account after that. Screen shares that some viewers saw as black now show their picture, and settings pages and side panels are easier to use.
 
@@ -52,6 +52,7 @@ Your password no longer leaves your device when you sign in. Update every device
 
 ### Fixed
 
+- **Updates:** The app still keeps its 10 newest update log files, but now deletes each one after 45 days. Before, they had no age limit.
 - **Screen share:** Sharing one of Concord Voice's own windows with sound now says that the app can't share its own sound, instead of a general capture error.
 - **Servers:** A server icon no longer keeps its unread dot after you open the server and have read every channel, including channels you read on another device. A server whose only unread channels are muted no longer shows a dot. A voice channel you are not in now shows how many unread messages its text chat has ([#13](https://github.com/Concord-Voice/Desktop/issues/13)).
 - **Account:** Improved how the app clears the previous account's data when you return to the sign-in screen.
@@ -80,6 +81,7 @@ Your password no longer leaves your device when you sign in. Update every device
 - **Auth:** Your password no longer leaves your device. The app derives two separate secrets from it: one signs you in, and the other unlocks your messages and is never sent. Your account is updated at your next sign-in with a password, or when you next unlock your messages if you sign in with Google or Apple. After that, app versions from before this one cannot sign in to it, so update Concord Voice on every device.
 - **Auth:** The app remembers the identity of each server, and asks you to confirm before it signs in when a server answers with a different one, or when a known server answers at a new address.
 - **Auth:** When a server needs a newer app, sign-in, sign-up, account recovery and the first Google or Apple sign-in now ask you to update before you continue.
+- **Dependencies:** Updated `ws` to 8.23.4 to close two published advisories.
 
 ## [0.6.4] - 2026-12-30
 

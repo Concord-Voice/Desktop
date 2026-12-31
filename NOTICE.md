@@ -371,7 +371,7 @@ bundle (desktop):
 | vfile | 6.0.3 | MIT | https://github.com/vfile/vfile |
 | which-module | 2.0.1 | ISC | https://github.com/nexdrew/which-module |
 | wrap-ansi | 6.2.0 | MIT | https://github.com/chalk/wrap-ansi |
-| ws | 8.23.2 | MIT | https://github.com/websockets/ws |
+| ws | 8.23.4 | MIT | https://github.com/websockets/ws |
 | xmlhttprequest-ssl | 2.1.3 | MIT | https://github.com/mjwwit/node-XMLHttpRequest |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | yargs-parser | 18.1.3 | ISC | https://github.com/yargs/yargs-parser |

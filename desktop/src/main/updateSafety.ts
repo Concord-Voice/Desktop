@@ -5,7 +5,7 @@ import os from 'node:os';
 import { UPDATER_CACHE_DIR_NAME } from '../shared/updaterCache';
 import { maxUpdateVersion, parseUpdateVersion } from '../shared/updateVersion';
 import { app } from 'electron';
-import type { UpdateLogger } from './updateLogger';
+import { UPDATE_LOG_FILENAME_RE, type UpdateLogger } from './updateLogger';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
@@ -691,8 +691,6 @@ export async function runDeferredCleanup(logger: UpdateLogger): Promise<void> {
 }
 
 // ─── Internal helpers ────────────────────────────────────────────────────
-
-const UPDATE_LOG_FILENAME_RE = /^update-\d{4}-\d{2}-\d{2}\.log$/;
 
 /**
  * Validate a Linux AppImage backup path before deletion:

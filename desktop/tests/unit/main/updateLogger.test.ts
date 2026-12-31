@@ -276,12 +276,79 @@ describe('updateLogger', () => {
   });
 
   describe('log rotation', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(2026, 0, 12, 12), toFake: ['Date'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('deletes files at 45 days, at start and on each new day', async () => {
+      const { resolveLogDir, createUpdateLogger } = await loadModule();
+      const logDir = resolveLogDir();
+      fs.mkdirSync(logDir, { recursive: true });
+      for (const day of ['2025-11-28', '2025-11-29', '2025-11-30', '2025-12-01']) {
+        fs.writeFileSync(path.join(logDir, `update-${day}.log`), 'data');
+      }
+
+      vi.setSystemTime(new Date(2026, 0, 13, 12));
+      const logger = createUpdateLogger();
+      expect(fs.readdirSync(logDir).sort()).toEqual([
+        'update-2025-11-30.log',
+        'update-2025-12-01.log',
+      ]);
+
+      logger.info('first day');
+      vi.setSystemTime(new Date(2026, 0, 14, 12));
+      logger.info('second day');
+      expect(fs.readdirSync(logDir).sort()).toEqual([
+        'update-2025-12-01.log',
+        'update-2026-01-13.log',
+        'update-2026-01-14.log',
+      ]);
+    });
+
+    it('keeps 10 files in an app that stays open, and leaves other names alone', async () => {
+      const { resolveLogDir, createUpdateLogger } = await loadModule();
+      const logDir = resolveLogDir();
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(path.join(logDir, 'update-1.log'), 'not ours');
+
+      const logger = createUpdateLogger();
+      for (let day = 1; day <= 12; day++) {
+        vi.setSystemTime(new Date(2026, 1, day, 12));
+        logger.info('line');
+      }
+
+      const files = fs.readdirSync(logDir).sort();
+      expect(files).toHaveLength(11);
+      expect(files).toContain('update-1.log');
+      expect(files).toContain('update-2026-02-03.log');
+      expect(files).not.toContain('update-2026-02-02.log');
+    });
+
+    it('counts calendar days across a clock change', async () => {
+      vi.stubEnv('TZ', 'America/New_York');
+      const { resolveLogDir, createUpdateLogger } = await loadModule();
+      const logDir = resolveLogDir();
+      fs.mkdirSync(logDir, { recursive: true });
+      for (const day of ['2027-02-15', '2027-02-16']) {
+        fs.writeFileSync(path.join(logDir, `update-${day}.log`), 'data');
+      }
+
+      vi.setSystemTime(new Date(2027, 3, 1, 0, 30));
+      createUpdateLogger();
+      expect(fs.readdirSync(logDir)).toEqual(['update-2027-02-16.log']);
+      vi.unstubAllEnvs();
+    });
+
     it('keeps 10 files when exactly 10 exist', async () => {
       const { resolveLogDir, createUpdateLogger } = await loadModule();
       const logDir = resolveLogDir();
       fs.mkdirSync(logDir, { recursive: true });
 
-      // Create 10 log files
+      // Create 10 log files, the last one today's
+      vi.setSystemTime(new Date(2026, 0, 10, 12));
       for (let i = 1; i <= 10; i++) {
         const d = String(i).padStart(2, '0');
         fs.writeFileSync(path.join(logDir, `update-2026-01-${d}.log`), 'data');
