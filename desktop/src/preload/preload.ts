@@ -366,6 +366,7 @@ contextBridge.exposeInMainWorld('electron', {
   refreshToken: () =>
     ipcRenderer.invoke('auth:refreshToken') as Promise<{
       status: string;
+      rejected?: boolean;
       accessToken?: string;
       sessionId?: string;
       previousSessionId?: string;
@@ -1185,6 +1186,7 @@ export interface ElectronAPI {
   restoreSession: () => Promise<RestoreSessionResult>;
   refreshToken: () => Promise<{
     status: string;
+    rejected?: boolean;
     accessToken?: string;
     sessionId?: string;
     previousSessionId?: string;

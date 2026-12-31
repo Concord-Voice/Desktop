@@ -20,6 +20,7 @@ import {
   type RuntimeServerSelection,
 } from './runtimeServerBase';
 import { recordChallengeIssuer } from './challengeIssuer';
+import { credentialChangeInFlight } from './credentialChangeHold';
 import { getAttestationTokenSafe } from './attestationToken';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
@@ -83,6 +84,14 @@ interface RefreshCooldown {
 }
 
 let refreshCooldown: RefreshCooldown | null = null;
+/**
+ * The access token whose latest refresh was refused: the server rejected the refresh
+ * token, none is left, or the user cancelled the MFA challenge. A network or server
+ * error is not a refusal. Any rotation, main's own included, makes it stale.
+ */
+let refusedRefreshToken: string | null = null;
+/** When a refresh for the socket last failed without an answer about the session. */
+let socketRefreshFailedAt = 0;
 
 /**
  * Decode the `exp` claim from a JWT access token without a library.
@@ -176,6 +185,8 @@ export function stopProactiveRefresh(): void {
 /** Reset rate limiter state (for tests only). */
 export function _resetRefreshState(): void {
   refreshCooldown = null;
+  refusedRefreshToken = null;
+  socketRefreshFailedAt = 0;
   cachedMachineIds.clear();
   stopProactiveRefresh();
 }
@@ -286,7 +297,8 @@ interface RefreshedCredentials {
 /**
  * Atomically install a refresh result if it still belongs to the captured
  * client lifecycle. A server-side S1 -> S2 rotation is accepted only when the
- * response proves the edge with previous_session_id=S1; arbitrary replacement
+ * response proves the edge with previous_session_id=S1, or with the session that
+ * main pushed into this generation since; arbitrary replacement
  * session IDs are rejected even when the renderer generation is still live.
  */
 function applyRefreshedCredentials(
@@ -299,13 +311,13 @@ function applyRefreshedCredentials(
   ) {
     return false;
   }
-  const nextSessionId = result.sessionId ?? lifecycle.sessionId;
-  if (result.previousSessionId !== undefined && result.previousSessionId !== lifecycle.sessionId) {
-    return false;
-  }
-  if (nextSessionId !== lifecycle.sessionId && result.previousSessionId !== lifecycle.sessionId) {
-    return false;
-  }
+  // Main can push S1 -> S2 while a renderer refresh is out. That refresh then answers
+  // S2 -> S3, so the edge may also start at the session installed since.
+  const { sessionId: installed } = useAuthStore.getState();
+  const from = result.previousSessionId === installed ? installed : lifecycle.sessionId;
+  const nextSessionId = result.sessionId ?? from;
+  if (result.previousSessionId !== undefined && result.previousSessionId !== from) return false;
+  if (nextSessionId !== from && result.previousSessionId !== from) return false;
   return useAuthStore
     .getState()
     .rotateAuthCredentials(lifecycle.authGeneration, result.accessToken, nextSessionId);
@@ -390,7 +402,11 @@ async function handleMfaChallengeIfNeeded(
       webauthnOptions,
       { defaultMethod: result.mfaDefaultMethod }
     );
-  if (!mfaResult.verified || !authLifecycleIsCurrent(lifecycle)) return null;
+  if (!authLifecycleIsCurrent(lifecycle)) return null;
+  if (!mfaResult.verified) {
+    refusedRefreshToken = lifecycle.accessToken;
+    return null;
+  }
 
   // MFA verified — retry the refresh. The cookie-path token from
   // electron.refreshToken() is authoritative (see spec §6.3 / §9). The
@@ -431,6 +447,7 @@ async function handleMfaChallengeIfNeeded(
 async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<string | null> {
   if (!globalThis.electron?.refreshToken) return null;
 
+  refusedRefreshToken = null;
   // Taken before the request leaves. The selection can move while it is out,
   // and a challenge it returns belongs to the server it was sent under.
   const refreshSelection = captureRuntimeServerSelection();
@@ -441,6 +458,10 @@ async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<st
       return null;
     }
     return result.accessToken;
+  }
+  if (result.rejected || result.status === 'no_token') {
+    refusedRefreshToken = lifecycle.accessToken;
+    return null;
   }
 
   // Handle suspicious session MFA challenge
@@ -905,6 +926,31 @@ async function attempt401TokenRefresh(
   }
 
   return { token: await refreshAccessToken(), rateLimited: false };
+}
+
+/**
+ * Recover from a 401 on the ws-ticket request, which does not go through apiFetch.
+ * A new token reaches the socket through the auth store. The socket retries on a
+ * timer with no user action, so unlike apiFetch it signs out only when the refresh
+ * was refused, never because the network or the server failed during the refresh, and
+ * never while a password or email change is about to replace the session.
+ */
+export async function recoverFromSocketTicket401(token: string): Promise<void> {
+  const lifecycle = captureAuthLifecycle();
+  // The token rotated while the ticket request was out. The next attempt uses the new one.
+  if (lifecycle.accessToken !== token || credentialChangeInFlight()) return;
+  const failedJustNow = Date.now() - socketRefreshFailedAt < MIN_REFRESH_INTERVAL_MS;
+  if (failedJustNow && refusedRefreshToken !== token) return;
+  const serverSelection = captureRuntimeServerSelection();
+  const attempt = await attempt401TokenRefresh(lifecycle);
+  // apiFetch reads the cooldown as "just refreshed, so this 401 is a revocation" and signs
+  // out. A failed attempt does not show that, so it limits only the socket's next try.
+  if (attempt.token === null && !attempt.rateLimited && refusedRefreshToken !== token) {
+    refreshCooldown = null;
+    socketRefreshFailedAt = Date.now();
+  }
+  if (!runtimeServerSelectionIsCurrent(serverSelection) || credentialChangeInFlight()) return;
+  if (refusedRefreshToken === token) handleRefreshFailure(lifecycle);
 }
 
 async function build401RetryHeaders(

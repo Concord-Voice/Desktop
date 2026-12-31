@@ -41,6 +41,7 @@ Google and Apple signup now works on self-hosted servers that need an invite cod
 ### Fixed
 
 - **Self-hosting:** Signing up with Google or Apple now works on servers that need an invite code. The app sends the code you enter, and tells you when it is missing, wrong or already used.
+- **Connection:** The app now signs you out when your session has ended, instead of retrying the chat connection forever behind a connection error. If only the access token had expired, it renews it and reconnects.
 
 ### Security
 

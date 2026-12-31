@@ -241,6 +241,9 @@ async function runPreflightDiagnostics(wsService: ReturnType<typeof getWebSocket
     () => import('../../services/system/recoveryService'),
     async ({ runPreflight }) => {
       const diag = await runPreflight();
+      // A sign-out or a reconnect during the diagnostics has reset the phase.
+      // Acting on them now would leave the connection screen up for no reason.
+      if (useConnectionStore.getState().phase !== 'preflight') return;
       store.setDiagnostics(diag);
 
       if (diag.sessionRevoked) {

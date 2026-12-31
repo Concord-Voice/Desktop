@@ -20,6 +20,7 @@ import { useChatStore } from '../../stores/chat/chatStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
+import { useConnectionStore } from '../../stores/ui/connectionStore';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
 import {
   getWebSocketService,
@@ -472,6 +473,9 @@ export function useWebSocket() {
   useEffect(() => {
     return () => {
       wsService.disconnect();
+      // Sign-out unmounts this hook. A leftover phase would show the connection
+      // screen over the next sign-in.
+      useConnectionStore.getState().reset();
     };
   }, [wsService]);
 
