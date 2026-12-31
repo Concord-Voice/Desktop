@@ -18,6 +18,8 @@ const SOCKS_ADDRESS_NOT_SUPPORTED = 0x08;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const DEFAULT_TUNNEL_IDLE_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_TUNNELS = 16;
+/** The control plane advertises TURN over TCP and TURN over TLS on exactly these ports. */
+const RELAY_PORTS = [3478, 5349] as const;
 const MAX_TUNNEL_LIMIT = 64;
 const MAX_HANDSHAKE_BYTES = 512;
 const DEFAULT_LOOKUP_MAX_ACTIVE = 2;
@@ -29,6 +31,7 @@ type BrokerAuthority = Readonly<{
   origin: string;
   hostname: string;
   port: number;
+  relay: boolean;
 }>;
 
 type NumericPeer = { host: string; port: number; family: 4 | 6 };
@@ -52,6 +55,12 @@ export type SelfHostedConnectBrokerDial = (options: {
 export interface SelfHostedConnectBrokerOptions {
   /** Exact canonical http(s) origins admitted to this service's proxy. */
   authorities: readonly string[];
+  /**
+   * The TURN host this service advertises. It opens raw tunnels to the two fixed relay
+   * ports only, under the grant of the first authority (the API origin), so the relay
+   * can never reach an address class the API itself was not approved for.
+   */
+  relayHost?: string | null;
   /**
    * Main-owned exact authority and address-class state. Calls without a decision
    * validate only that the exact authority is current; calls with a decision must
@@ -99,7 +108,18 @@ function parseAuthority(raw: string): BrokerAuthority {
   }
   const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (hostname === '') throw new Error('invalid broker authority');
-  return Object.freeze({ origin: url.origin, hostname, port });
+  return Object.freeze({ origin: url.origin, hostname, port, relay: false });
+}
+
+/** One bare DNS name or IP literal, or null. A relay host never carries a port or a path. */
+export function parseSelfHostedRelayHost(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 253) return null;
+  try {
+    const { hostname } = new URL(`https://${value}`);
+    return hostname === value.toLowerCase() ? hostname : null;
+  } catch {
+    return null;
+  }
 }
 
 function positiveInteger(
@@ -369,6 +389,17 @@ export async function startSelfHostedConnectBroker(
     if (authorities.has(key)) throw new Error('duplicate broker authority');
     authorities.set(key, authority);
   }
+  const relayHost = parseSelfHostedRelayHost(options.relayHost);
+  if (relayHost !== null) {
+    const hostname = relayHost.replace(/^\[|\]$/g, '');
+    for (const port of RELAY_PORTS) {
+      const key = `${hostname}:${port}`;
+      if (!authorities.has(key)) {
+        const { origin } = parsedAuthorities[0];
+        authorities.set(key, Object.freeze({ origin, hostname, port, relay: true }));
+      }
+    }
+  }
   const handshakeTimeoutMs = positiveInteger(
     options.handshakeTimeoutMs,
     DEFAULT_HANDSHAKE_TIMEOUT_MS,
@@ -390,8 +421,10 @@ export async function startSelfHostedConnectBroker(
   const clients = new Set<net.Socket>();
   const upstreams = new Set<net.Socket>();
   let retired = false;
-  let activeTunnels = 0;
-  const maxClients = maxTunnels * 2;
+  // Relay tunnels have their own limit: a call opens one per transport and network
+  // interface, and must not take the slots that API and signaling requests need.
+  const activeTunnels = { origin: 0, relay: 0 };
+  const maxClients = maxTunnels * 4;
 
   const server = net.createServer((client) => {
     if (retired || clients.size >= maxClients) {
@@ -402,7 +435,7 @@ export async function startSelfHostedConnectBroker(
     let phase: 'greeting' | 'request' | 'connecting' | 'tunnel' | 'closed' = 'greeting';
     let buffered = Buffer.alloc(0);
     let upstream: net.Socket | undefined;
-    let slotHeld = false;
+    let slotHeld: keyof typeof activeTunnels | null = null;
     let handshakeDeadline: ReturnType<typeof setTimeout> | undefined;
     const handshakeAbort = new AbortController();
     const handshakeExpiresAt = performance.now() + handshakeTimeoutMs;
@@ -414,9 +447,9 @@ export async function startSelfHostedConnectBroker(
     };
 
     const releaseSlot = () => {
-      if (!slotHeld) return;
-      slotHeld = false;
-      activeTunnels--;
+      if (slotHeld === null) return;
+      activeTunnels[slotHeld]--;
+      slotHeld = null;
     };
     const close = () => {
       clearHandshakeDeadline();
@@ -635,7 +668,8 @@ export async function startSelfHostedConnectBroker(
         return;
       }
       const authority = authorities.get(`${request.hostname}:${request.port}`);
-      if (!authority || activeTunnels >= maxTunnels || !current(authority)) {
+      const slot = authority?.relay ? 'relay' : 'origin';
+      if (!authority || activeTunnels[slot] >= maxTunnels || !current(authority)) {
         fail(SOCKS_CONNECTION_NOT_ALLOWED);
         return;
       }
@@ -643,8 +677,8 @@ export async function startSelfHostedConnectBroker(
       const trailing = buffered;
       buffered = Buffer.alloc(0);
       phase = 'connecting';
-      slotHeld = true;
-      activeTunnels++;
+      slotHeld = slot;
+      activeTunnels[slot]++;
       client.pause();
       void admitAndDial(authority, request.hostname, request.port, trailing);
     };

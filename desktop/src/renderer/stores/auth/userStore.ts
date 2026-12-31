@@ -1022,9 +1022,19 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
-function syncUserAuthFlags(user: UserProfile | undefined): void {
-  if (!user) return;
-  const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
+// Capabilities load on their own and can arrive first, but only the descriptor says that a
+// server is self-hosted. Without it, every policy reads as 'required'.
+function isEmailPolicyKnown(state: ReturnType<typeof useClientConfigStore.getState>): boolean {
+  return state.serviceDescriptor !== null;
+}
+
+function syncEmailVerified(user: UserProfile): void {
+  const config = useClientConfigStore.getState();
+  // The profile can load before the server's email policy. Until the policy is known it
+  // reads as 'required', which would send an account without an email address to a
+  // verification step it can never finish. The subscription below decides instead.
+  if (user.has_email === false && !isEmailPolicyKnown(config)) return;
+  const { emailPolicy } = selectEffectiveRegistrationPolicy(config);
   if (
     typeof user.email_verified === 'boolean' ||
     user.has_email === false ||
@@ -1032,6 +1042,11 @@ function syncUserAuthFlags(user: UserProfile | undefined): void {
   ) {
     useAuthStore.getState().setEmailVerified(isEmailVerificationGateSatisfied(user, emailPolicy));
   }
+}
+
+function syncUserAuthFlags(user: UserProfile | undefined): void {
+  if (!user) return;
+  syncEmailVerified(user);
   if (typeof user.mfa_setup_required === 'boolean') {
     useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);
   }
@@ -1444,3 +1459,17 @@ export const useUserStore = wrapStore(
     )
   )
 );
+
+// Apply the email gate again when the server's policy arrives or changes after the profile.
+useClientConfigStore.subscribe((state, previous) => {
+  if (
+    !isEmailPolicyKnown(state) ||
+    (isEmailPolicyKnown(previous) &&
+      selectEffectiveRegistrationPolicy(state).emailPolicy ===
+        selectEffectiveRegistrationPolicy(previous).emailPolicy)
+  ) {
+    return;
+  }
+  const { user } = useUserStore.getState();
+  if (user && useAuthStore.getState().accessToken) syncEmailVerified(user);
+});

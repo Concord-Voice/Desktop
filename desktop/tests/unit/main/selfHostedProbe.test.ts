@@ -14,6 +14,7 @@ import {
 } from '@/main/selfHostedProfile';
 import {
   normalizeSelfHostedUrl,
+  discoverSelfHostedMedia,
   parseAdvertisedMediaOrigin,
   parseCapabilities,
   parseClientConfig,
@@ -431,6 +432,28 @@ describe('selfHostedProbe', () => {
       expect(parseAdvertisedMediaOrigin(res.clientConfig)).toBe('https://media.homelab.lan');
       expect(res.descriptor?.service.id).toBe('8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071');
     }
+
+    const discover = (turn: object) =>
+      discoverSelfHostedMedia(
+        'https://homelab.lan',
+        vi.fn().mockResolvedValueOnce(
+          jsonResponse({
+            ...descriptor,
+            compatibility: { protocolVersion: 1, supportedProtocolVersions: [1] },
+            media: { ...descriptor.media, turn },
+          })
+        )
+      );
+    const mediaOrigin = 'https://media.homelab.lan';
+    await expect(discover({ host: 'turn.homelab.lan' })).resolves.toEqual({
+      mediaOrigin,
+      relayHost: 'turn.homelab.lan',
+    });
+    await expect(discover({ host: 'turn.homelab.lan:22' })).resolves.toEqual({
+      mediaOrigin,
+      relayHost: null,
+    });
+    await expect(discover({})).resolves.toEqual({ mediaOrigin, relayHost: null });
   });
 
   it('fails closed without legacy fallback on malformed 200, unsupported schemaVersion, or 500', async () => {
