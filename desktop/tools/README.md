@@ -2,7 +2,7 @@
 
 These private adapters preserve the small legacy API used by the dependency
 versions in Desktop's lockfile. Matching and filesystem traversal are delegated
-to upstream glob 14 and minimatch 11. They contain no matcher implementation and
+to upstream glob 15 and minimatch 11. They contain no matcher implementation and
 must not recreate minimatch's removed regular-expression internals.
 
 - `glob-compat`: ASAR 3 and electron-installer-common promisify callback glob;
