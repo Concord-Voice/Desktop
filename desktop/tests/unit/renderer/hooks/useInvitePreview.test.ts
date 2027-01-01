@@ -24,7 +24,7 @@ describe('useInvitePreview', () => {
 
   it('resolves a valid invite to ready', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () =>
+      http.post(`${API_BASE}/api/v1/invites/preview`, () =>
         HttpResponse.json({
           server_name: 'Acme',
           server_icon: '/api/v1/media/server-icons/abc',
@@ -48,10 +48,11 @@ describe('useInvitePreview', () => {
       resolveB = resolve;
     });
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, async ({ params }) => {
-        if (params.code === 'BBBBMNPQ') await bPending;
+      http.post(`${API_BASE}/api/v1/invites/preview`, async ({ request }) => {
+        const body = (await request.json()) as { code: string };
+        if (body.code === 'BBBBMNPQ') await bPending;
         return HttpResponse.json({
-          server_name: params.code === 'AAAAMNPQ' ? 'A' : 'B',
+          server_name: body.code === 'AAAAMNPQ' ? 'A' : 'B',
           server_icon: null,
           server_banner: null,
           member_count: 1,
@@ -78,7 +79,7 @@ describe('useInvitePreview', () => {
 
   it('marks valid:false invites as invalid', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () =>
+      http.post(`${API_BASE}/api/v1/invites/preview`, () =>
         HttpResponse.json({
           server_name: '',
           server_icon: null,
@@ -94,6 +95,9 @@ describe('useInvitePreview', () => {
 
   it('marks a request error as invalid', async () => {
     server.use(
+      http.post(`${API_BASE}/api/v1/invites/preview`, () =>
+        HttpResponse.json({ error: 'not found' }, { status: 404 })
+      ),
       http.get(`${API_BASE}/api/v1/invites/:code`, () =>
         HttpResponse.json({ error: 'not found' }, { status: 404 })
       )
@@ -105,7 +109,7 @@ describe('useInvitePreview', () => {
   it('does not permanently cache a transient failure — retries on next mount', async () => {
     let calls = 0;
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => {
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => {
         calls++;
         if (calls === 1) return HttpResponse.json({ error: 'blip' }, { status: 503 });
         return HttpResponse.json({
@@ -128,7 +132,7 @@ describe('useInvitePreview', () => {
   it('deduplicates concurrent requests for the same code', async () => {
     let requestCount = 0;
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, async () => {
+      http.post(`${API_BASE}/api/v1/invites/preview`, async () => {
         requestCount++;
         // small delay so both hooks mount and share the in-flight promise
         await new Promise((r) => setTimeout(r, 30));
