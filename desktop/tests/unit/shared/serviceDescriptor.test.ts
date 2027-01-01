@@ -100,7 +100,42 @@ describe('serviceDescriptor', () => {
     expect(legacy.capabilities.media).toBe(true);
     expect(legacy.capabilities.gifsEnabled).toBe(true);
     expect(legacy.auth.oauthProviders).toEqual([]);
+    expect(legacy.auth.passkeysSupported).toBeUndefined();
     expect(legacy.media.turn).toEqual({ host: '', realm: '' });
+  });
+
+  it('preserves auth.passkeysSupported on parsed and legacy descriptors', () => {
+    const enabled = parseServiceDescriptor({
+      ...VALID_DESCRIPTOR,
+      auth: { ...VALID_DESCRIPTOR.auth, passkeysSupported: true },
+    });
+    expect(enabled.ok).toBe(true);
+    if (enabled.ok) {
+      expect(enabled.descriptor.auth.passkeysSupported).toBe(true);
+    }
+
+    const disabled = parseServiceDescriptor({
+      ...VALID_DESCRIPTOR,
+      auth: { ...VALID_DESCRIPTOR.auth, passkeysSupported: false },
+    });
+    expect(disabled.ok).toBe(true);
+    if (disabled.ok) {
+      expect(disabled.descriptor.auth.passkeysSupported).toBe(false);
+    }
+
+    const legacy = synthesizeLegacyServiceDescriptor(
+      { minVersion: '0.4.0' },
+      { auth: { passkeysSupported: true } },
+      false
+    );
+    expect(legacy.auth.passkeysSupported).toBe(true);
+
+    const legacyFalse = synthesizeLegacyServiceDescriptor(
+      { minVersion: '0.4.0' },
+      { auth: { passkeysSupported: false } },
+      false
+    );
+    expect(legacyFalse.auth.passkeysSupported).toBe(false);
   });
 
   it('preserves auth.oauthProviders and media.turn on parsed descriptors', () => {

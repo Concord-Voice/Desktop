@@ -2318,4 +2318,60 @@ describe('refreshServiceDescriptor', () => {
     expect(state.turn).toEqual({ host: 'turn.home.example', realm: 'home' });
     expect(state.lastFetchedAt).toBeNull();
   });
+
+  it('preserves auth.passkeysSupported when syncing service descriptor into capabilities', async () => {
+    mockApiFetch.mockReset();
+    useClientConfigStore.getState().resetForRuntimeServer();
+    useClientConfigStore.getState().setServerCapabilities({
+      auth: { oauthProviders: ['google'], passkeysSupported: true },
+      features: {},
+    });
+
+    mockApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        schemaVersion: 1,
+        protocolVersion: 1,
+        service: {
+          id: '11111111-1111-4111-8111-111111111111',
+          displayName: 'Concord Voice',
+          version: '0.7.0',
+          instanceType: 'saas',
+        },
+        compatibility: {
+          protocolVersion: 1,
+          supportedProtocolVersions: [1],
+        },
+        registration: {
+          mode: 'open',
+          emailVerificationRequired: true,
+          mfaRequiredAtSignup: true,
+        },
+        auth: {
+          mfaMethods: ['totp', 'webauthn'],
+          passkeysSupported: true,
+          oauthProviders: ['google', 'apple'],
+        },
+        capabilities: {
+          media: true,
+          gifsEnabled: true,
+          e2eeEnforcedEverywhere: true,
+          voiceTiersSupported: true,
+          entitlementMode: 'saas',
+          chunkedAttachmentUpload: true,
+          mfaEnforcedDangerousActions: true,
+          purgeKeepsPinned: true,
+          expirationPinnedPolicySupported: true,
+          serverTagsSupported: true,
+          vanityInvitesSupported: true,
+          airspaceSupported: true,
+          linkPreviewPolicySync: true,
+        },
+        media: { turn: {} },
+      })
+    );
+
+    await clientConfigService.refreshServiceDescriptor();
+
+    expect(useClientConfigStore.getState().serverCapabilities?.auth.passkeysSupported).toBe(true);
+  });
 });

@@ -220,6 +220,7 @@ export class ClientConfigService {
           agePolicy: descriptor.registration.agePolicy,
           localRecoveryModes: [...descriptor.registration.localRecoveryModes],
           mfaRequiredAtSignup: descriptor.registration.mfaRequiredAtSignup,
+          passkeysSupported: descriptor.auth.passkeysSupported,
           ...(descriptor.registration.termsUrl
             ? { termsUrl: descriptor.registration.termsUrl }
             : {}),

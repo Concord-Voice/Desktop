@@ -226,6 +226,7 @@ export interface ServiceDescriptorSnapshot {
   };
   readonly auth: {
     readonly oauthProviders: readonly string[];
+    readonly passkeysSupported?: boolean;
     readonly phoneMfa?: unknown;
   };
   readonly capabilities: {
@@ -324,6 +325,7 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
       })(),
       auth: {
         oauthProviders: [...d.auth.oauthProviders],
+        passkeysSupported: d.auth.passkeysSupported,
         ...(d.auth.phoneMfa !== undefined ? { phoneMfa: d.auth.phoneMfa } : {}),
       },
       capabilities: {
@@ -377,6 +379,19 @@ function extractLegacyDisplayName(server: Record<string, unknown>): string {
 function extractLegacyEnvelopeVersions(features: Record<string, unknown>): (2 | 3)[] | undefined {
   if (!Array.isArray(features.attachmentEnvelopeVersions)) return undefined;
   return features.attachmentEnvelopeVersions.filter((v): v is 2 | 3 => v === 2 || v === 3);
+}
+
+function extractLegacyAuth(auth: Record<string, unknown>): ServiceDescriptorSnapshot['auth'] {
+  const oauthProviders = Array.isArray(auth.oauthProviders)
+    ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
+    : [];
+  return {
+    oauthProviders,
+    ...(typeof auth.passkeysSupported === 'boolean'
+      ? { passkeysSupported: auth.passkeysSupported }
+      : {}),
+    ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
+  };
 }
 
 /**
@@ -450,12 +465,7 @@ export function synthesizeLegacyServiceDescriptor(
         privacyPolicyUrl: parseOptionalHttpUrl(auth.privacyPolicyUrl),
       };
     })(),
-    auth: {
-      oauthProviders: Array.isArray(auth.oauthProviders)
-        ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
-        : [],
-      ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
-    },
+    auth: extractLegacyAuth(auth),
     capabilities: {
       media: hasMediaPlaneUrl,
       gifsEnabled: featureFlags.gifsEnabled === true,
