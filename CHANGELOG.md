@@ -35,6 +35,13 @@ belongs in it, and write it if the section has none. Do not edit the
 ### Added
 
 - **Account:** Added Settings primary email update and hardened password update flows with risky-device secondary MFA, inline forgot-password fallback, `In Recovery` client lockdown with browser recovery portal handoff, and 72-hour `Post-Recovery` cooldown notices (`#606`).
+
+## [1.0.1] - 2027-01-01
+
+Restores Explore Airspace and server directory settings after reload by keeping `airspaceSupported` when syncing service descriptor capabilities. This patch release also includes the recent self-hosting updates for Concord Voice sign-in, cross-service navigation, and service-bound invite and friend codes.
+
+### Added
+
 - **Self-hosting:** Added service-bound community invites (`cvci1.`) and friend codes (`cvfc1.`) with owning-service selectors in **Create Server**, **Join Server**, and **Add Friend**, local wrong-kind refusal, links to add an unapproved server in Connections, cross-service modal handoff, and keeping codes out of request URLs.
 - **Self-hosting:** Added unified cross-service navigation for communities and direct messages across Concord Voice and self-hosted connections, with owning-service badges, offline indicators, and click-to-switch notifications.
 - **Self-hosting:** Added **Sign in with Concord Voice** and **Create account with Concord Voice** on self-hosted servers that enable Concord Voice sign-in, with a consent screen explaining what is shared. First-time SSO passphrase setup also now has a **Cancel** button so you can leave without reloading the app.
