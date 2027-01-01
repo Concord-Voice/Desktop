@@ -29,7 +29,14 @@ vi.stubGlobal('fetch', mockFetch);
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initializeFromDerivedKeys: vi.fn().mockResolvedValue(undefined),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue({
+      sessionKeys: {
+        wrappingKeyBase64: 'own-wk',
+        preferencesKeyBase64: 'own-pk',
+        wrappedPrivateKeyBase64: 'own-wpk', // pragma: allowlist secret
+      },
+    }),
+    // Another flow can replace the service's current keys, so a signup must save its own.
     getSessionKeys: vi.fn(() => ({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
@@ -54,6 +61,7 @@ vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => (
 }));
 
 describe('Register self-hosted policies', () => {
+  const originalElectron = globalThis.electron;
   let timeZoneSpy: { mockRestore: () => void } | undefined;
 
   beforeEach(() => {
@@ -63,6 +71,7 @@ describe('Register self-hosted policies', () => {
 
   afterEach(() => {
     timeZoneSpy?.mockRestore();
+    globalThis.electron = originalElectron;
   });
 
   function setSelfHostedDescriptor(overrides: {
@@ -190,6 +199,63 @@ describe('Register self-hosted policies', () => {
     expect(body.service_invite_code).toBe('INV-123');
     expect(useAuthStore.getState().emailVerified).toBe(true);
     expect(useUserStore.getState().user?.username).toBe('alice_local');
+  });
+
+  it.each([
+    ['saves the encryption keys under the credential it just stored', 7],
+    ['names no owner for the encryption keys when no credential was stored', undefined],
+  ])('%s', async (_name, owner) => {
+    const electron = globalThis.electron!;
+    globalThis.electron = {
+      ...electron,
+      storeRefreshToken: owner && vi.fn().mockResolvedValue(owner),
+    } as unknown as typeof globalThis.electron;
+    setSelfHostedDescriptor({
+      emailPolicy: 'disabled',
+      agePolicy: 'disabled',
+      serviceInviteRequired: false,
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        pending_verification: false,
+        access_token: 'access-tok-1',
+        refresh_token: 'refresh-tok-1',
+        session_id: 'sess-1',
+        mfa_setup_required: false,
+        user: {
+          id: '00000000-0000-0000-0000-000000000099',
+          username: 'alice_local',
+          has_email: false,
+          email_verified: false,
+          mfa_setup_required: false,
+        },
+      }),
+    });
+    const onDirectSuccess = vi.fn();
+    render(
+      <Register
+        onBack={vi.fn()}
+        onSuccess={vi.fn()}
+        onDirectSuccess={onDirectSuccess}
+        onSwitchToLogin={vi.fn()}
+      />
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/username/i), 'alice_local');
+    await user.type(screen.getByLabelText(/^password$/i), 'Str0ng!Passphrase#2026');
+    await user.type(screen.getByLabelText(/confirm password/i), 'Str0ng!Passphrase#2026');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    await waitFor(() => expect(onDirectSuccess).toHaveBeenCalled());
+    // The main process refuses keys that name no owner, so the restart would ask for a new sign-in.
+    const ownKeys = expect.objectContaining({ wrappingKeyBase64: 'own-wk' });
+    if (owner) {
+      expect(electron.storeE2EEKeysIfOwner).toHaveBeenCalledWith(ownKeys, owner);
+    } else {
+      expect(electron.storeE2EEKeysIfOwner).not.toHaveBeenCalled();
+      expect(electron.storeE2EEKeys).toHaveBeenCalledWith(ownKeys);
+    }
   });
 
   it('requires service invite code when serviceInviteRequired is true', async () => {

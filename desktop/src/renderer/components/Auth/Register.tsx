@@ -20,7 +20,7 @@ import {
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
 import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
-import { e2eeService } from '../../services/e2ee/e2eeService';
+import { e2eeService, type E2EESessionKeys } from '../../services/e2ee/e2eeService';
 import { errorMessage } from '../../utils/runtime/redactError';
 import {
   persistE2EESessionKeys,
@@ -103,9 +103,11 @@ async function admitDirectRegistrationSession(params: {
   data: z.infer<typeof DirectRegistrationResponseSchema>;
   emailPolicy: EmailPolicy;
   requestSelection: ReturnType<typeof captureRuntimeServerSelection>;
+  /** From this signup's own receipt: another flow can replace the service's keys during an await. */
+  sessionKeys: E2EESessionKeys | null;
   onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void;
 }): Promise<boolean> {
-  const { data, emailPolicy, requestSelection, onDirectSuccess } = params;
+  const { data, emailPolicy, requestSelection, sessionKeys, onDirectSuccess } = params;
   const requestApiBase = requestSelection.apiBase;
   const issuedSession = {
     accessToken: data.access_token,
@@ -155,7 +157,7 @@ async function admitDirectRegistrationSession(params: {
     );
   }
   try {
-    await persistE2EESessionKeys(e2eeService.getSessionKeys());
+    await persistE2EESessionKeys(sessionKeys, credentialOwner ?? undefined);
   } catch {
     await abortDirectSession(
       issuedSession,
@@ -199,6 +201,7 @@ async function handleDirectRegistrationResponse(
   data: unknown,
   emailPolicy: EmailPolicy,
   requestSelection: ReturnType<typeof captureRuntimeServerSelection>,
+  sessionKeys: E2EESessionKeys | null,
   onDirectSuccess?: (data: { mfaSetupRequired: boolean }) => void
 ): Promise<void> {
   const directParsed = DirectRegistrationResponseSchema.safeParse(data);
@@ -210,6 +213,7 @@ async function handleDirectRegistrationResponse(
     data: directParsed.data,
     emailPolicy,
     requestSelection,
+    sessionKeys,
     onDirectSuccess,
   });
 }
@@ -432,11 +436,13 @@ const Register: React.FC<RegisterProps> = ({
       //      === true on a half-initialized service; rolling back makes it
       //      honestly false. Non-fatal: registration already succeeded
       //      server-side; secure messaging falls back to a manual logout→login.
+      let sessionKeys: E2EESessionKeys | null = null;
       try {
-        await e2eeService.initializeFromDerivedKeys(
+        const receipt = await e2eeService.initializeFromDerivedKeys(
           { ...credential, descriptor: descriptorText },
           wrapped
         );
+        sessionKeys = receipt?.sessionKeys ?? null;
       } catch (initError) {
         e2eeService.clearKeys();
         console.warn(
@@ -468,6 +474,7 @@ const Register: React.FC<RegisterProps> = ({
           data,
           registrationPolicy.emailPolicy,
           requestSelection,
+          sessionKeys,
           onDirectSuccess
         );
         return;

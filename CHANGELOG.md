@@ -32,7 +32,9 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Google and Apple signup now works on self-hosted servers that need an invite code. Replacing an authenticator app with an emailed or phoned code, and switching from a passkey to a security key during setup, now work with the stricter checks of the next server release.
+## [1.0.0] - 2027-01-01
+
+Concord Voice 1.0 is here: private text, voice, video and screen sharing for Windows, macOS and Linux, on our service or on a server you run yourself. Messages, files and calls are end-to-end encrypted, and your password stays on your device when you sign in. Update every device, because versions before 0.7.0 cannot sign in to an account that has moved to the new sign-in.
 
 ### Added
 
@@ -40,12 +42,13 @@ Google and Apple signup now works on self-hosted servers that need an invite cod
 
 ### Changed
 
-- **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what the next server release needs, and still work with older servers.
+- **Security:** Sending an email or phone code to replace an authenticator app now asks for the account password first. This and the switch from a passkey to a security key send what Self-Hosted 1.0.0 needs, and still work with older servers.
 
 ### Fixed
 
-- **Auth & MFA:** Preserved `auth.passkeysSupported` when syncing `/api/v1/service/descriptor` into renderer capabilities so passkey enrollment and login remain enabled on servers that advertise passkey support.
+- **Self-hosting:** Passkey setup and passkey sign-in now stay available on servers that support them.
 - **Self-hosting:** An account without an email address no longer lands on "Verify your email" after the app restarts. The app now waits for the server's email rule before it decides.
+- **Self-hosting:** After you create an account on a server that does not verify email addresses, the first restart no longer asks you to sign in again to unlock your messages.
 - **Voice:** Calls on self-hosted servers now connect on networks that block UDP. The app reaches the server's own relay over TCP and TLS, on the two fixed relay ports only.
 - **Sign up:** "Create Account" now reacts to the first click. The "Passwords match" line appears while you type, so it no longer moves the button as you press it.
 - **Self-hosting:** Signing up with Google or Apple now works on servers that need an invite code. The app sends the code you enter, and tells you when it is missing, wrong or already used.
