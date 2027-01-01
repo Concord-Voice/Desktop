@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 57 and demands 51', () => {
+  it('ships contract 58 and demands 51', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.

@@ -313,6 +313,7 @@ describe('usePresentationSync', () => {
 
   it('cancels a pending debounced publish on credential-end generation event', () => {
     useAuthStore.setState({ accessToken: 'test-access-token' });
+    useConnectionStore.setState({ phase: 'stable' });
     let onGenCb: ((event: { reason: string }) => void) | null = null;
     const publish = vi.fn().mockResolvedValue(true);
 
@@ -352,7 +353,15 @@ describe('usePresentationSync', () => {
 
     act(() => {
       useConnectionStore.setState({ phase: 'fatal' });
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    act(() => {
       onGenCb?.({ reason: 'credential-end' });
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
       vi.advanceTimersByTime(200);
     });
 
