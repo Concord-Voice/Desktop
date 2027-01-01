@@ -68,7 +68,9 @@ export async function mapMfaStepUpResponse(res: Response): Promise<MfaStepUpResu
   }
   const body: unknown = await res.json().catch(() => ({}));
   const refusal = classifyStepUpRefusal(res.status, body);
-  return res.status === 403 && isRecoveryRefusalBody(body) ? { ...refusal, rawBody: body } : refusal;
+  return res.status === 403 && isRecoveryRefusalBody(body)
+    ? { ...refusal, rawBody: body }
+    : refusal;
 }
 
 export interface SubmitMfaStepUpOptions {

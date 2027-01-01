@@ -875,10 +875,14 @@ export class WebSocketService {
     if (ticketRes.status === 403) {
       let body: unknown = null;
       try {
-        const clone = ticketRes.clone();
-        const raw = await clone.text();
-        if (raw.length <= 64 * 1024) {
-          body = JSON.parse(raw) as unknown;
+        const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
+        if (typeof clone.text === 'function') {
+          const raw = await clone.text();
+          if (raw.length <= 64 * 1024) {
+            body = JSON.parse(raw) as unknown;
+          }
+        } else {
+          body = await clone.json();
         }
       } catch {
         // Non-JSON ticket failures remain ordinary reconnectable failures.
