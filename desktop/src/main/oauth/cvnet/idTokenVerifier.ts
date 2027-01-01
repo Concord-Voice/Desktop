@@ -53,7 +53,9 @@ export async function verifyCVNetIDToken(opts: {
     if (
       err instanceof jose.errors.JWKSNoMatchingKey ||
       err instanceof jose.errors.JWKSTimeout ||
-      err instanceof TypeError
+      err instanceof jose.errors.JWKSInvalid ||
+      err instanceof TypeError ||
+      (err instanceof jose.errors.JOSEError && err.code === 'ERR_JOSE_GENERIC')
     ) {
       throw new CVNetFlowError('cvnet_verification_unavailable', 'verify');
     }

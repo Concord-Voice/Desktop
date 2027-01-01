@@ -254,17 +254,46 @@ describe('runCVNetSignIn', () => {
   });
 
   it('returns sso_initiate_failed on HTTP 200 null body from /initiate', async () => {
-    const { deps, cancelCalls } = makeDeps();
-    deps.controlPlaneFetch = vi
+    const { deps } = makeDeps();
+    const fetchMock = vi
       .fn()
       .mockResolvedValue(
         new Response('null', { status: 200, headers: { 'content-type': 'application/json' } })
-      ) as unknown as typeof fetch;
+      );
+    deps.controlPlaneFetch = fetchMock as unknown as typeof fetch;
     expect(await runCVNetSignIn(deps)).toEqual({
       kind: 'error',
       code: 'sso_initiate_failed',
     });
-    expect(cancelCalls).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/initiate$/);
+  });
+
+  it('releases state when /initiate returns malformed 2xx body that includes state', async () => {
+    const { deps } = makeDeps();
+    const cancelCalls: Array<{ binding: string | null; body: unknown }> = [];
+    deps.controlPlaneFetch = vi.fn(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/initiate')) {
+          return new Response(JSON.stringify({ state: 'partial-state-1' }), { status: 200 });
+        }
+        if (url.endsWith('/cancel')) {
+          cancelCalls.push({
+            binding: new Headers(init?.headers).get('X-Concord-SSO-Client-Binding'),
+            body: init?.body ? JSON.parse(String(init.body)) : null,
+          });
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      }
+    ) as unknown as typeof fetch;
+    expect(await runCVNetSignIn(deps)).toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(cancelCalls).toHaveLength(1);
+    expect(cancelCalls[0].body).toEqual({ state: 'partial-state-1' });
   });
 
   it('still calls /cancel when cancelled while /initiate is in flight', async () => {

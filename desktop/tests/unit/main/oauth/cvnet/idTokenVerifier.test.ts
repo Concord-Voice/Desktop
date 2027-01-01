@@ -168,6 +168,20 @@ describe('verifyCVNetIDToken', () => {
       })
     ).rejects.toMatchObject({ code: 'cvnet_verification_unavailable' });
 
+    const invalidJwks: jose.JWTVerifyGetKey = () => {
+      throw new jose.errors.JWKSInvalid('malformed jwks');
+    };
+    await expect(
+      verifyCVNetIDToken({
+        idToken: token,
+        clientId: CLIENT_ID,
+        expectedIssuer: ISSUER,
+        expectedNonce: NONCE,
+        jwksUrl: JWKS_URL,
+        jwks: invalidJwks,
+      })
+    ).rejects.toMatchObject({ code: 'cvnet_verification_unavailable' });
+
     const ac = new AbortController();
     ac.abort();
     await expect(

@@ -144,6 +144,9 @@ async function postInitiate(
     typeof body.client_id !== 'string' ||
     typeof body.scope !== 'string'
   ) {
+    if (body && typeof body === 'object' && typeof body.state === 'string' && body.state) {
+      await releasePendingState(ceremony, body.state);
+    }
     throw new CVNetFlowError('sso_initiate_failed', 'initiate-shape');
   }
   return body as CVNetInitiateResponse;
