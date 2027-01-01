@@ -226,6 +226,7 @@ export interface ServiceDescriptorSnapshot {
   };
   readonly auth: {
     readonly oauthProviders: readonly string[];
+    readonly passkeysSupported?: boolean;
     readonly phoneMfa?: unknown;
   };
   readonly capabilities: {
@@ -324,6 +325,7 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
       })(),
       auth: {
         oauthProviders: [...d.auth.oauthProviders],
+        passkeysSupported: d.auth.passkeysSupported,
         ...(d.auth.phoneMfa !== undefined ? { phoneMfa: d.auth.phoneMfa } : {}),
       },
       capabilities: {
@@ -454,6 +456,7 @@ export function synthesizeLegacyServiceDescriptor(
       oauthProviders: Array.isArray(auth.oauthProviders)
         ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
         : [],
+      passkeysSupported: auth.passkeysSupported === true,
       ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
     },
     capabilities: {
