@@ -292,7 +292,7 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
   },
 
-  // Desktop #89 (contract v55/v57). Display-only cross-service presentation index.
+  // Desktop #89 (contract v55/v58). Display-only cross-service presentation index.
   presentation: {
     publish: (payload: PresentationPublishPayload) =>
       ipcRenderer.invoke(PRESENTATION_PUBLISH, payload) as Promise<boolean>,
@@ -1199,7 +1199,7 @@ export interface ElectronAPI {
     forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
   };
 
-  /** Desktop #89 (contract v55/v57) & Self-Hosted#114 (contract v56): optional presentation bridge. */
+  /** Desktop #89 (contract v55/v58) & Self-Hosted#114 (contract v56): optional presentation bridge. */
   presentation?: {
     publish: (payload: PresentationPublishPayload) => Promise<boolean>;
     clear?: () => Promise<boolean>;

@@ -142,6 +142,22 @@ describe('usePresentationSync', () => {
       serverId: 'srv-local',
     });
 
+    // Matching serviceId schedules local navigation (community with channelId)
+    act(() => {
+      onNavigateCb?.({
+        serviceId: SAAS,
+        kind: 'community',
+        entityId: 'srv-local',
+        channelId: 'ch-42',
+      });
+    });
+    expect(useServerStore.getState().activeServerId).toBe('srv-local');
+    expect(useNotificationNavigationStore.getState().pendingNavigation).toEqual({
+      type: 'channel',
+      targetId: 'ch-42',
+      serverId: 'srv-local',
+    });
+
     // Matching serviceId schedules local navigation (dm)
     act(() => {
       onNavigateCb?.({ serviceId: SAAS, kind: 'dm', entityId: 'dm-local' });
@@ -254,7 +270,7 @@ describe('usePresentationSync', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('unmounts cleanly without throwing when bridge.clear is absent (pre-v57 shell)', () => {
+  it('unmounts cleanly without throwing when bridge.clear is absent (pre-v58 shell)', () => {
     useAuthStore.setState({ accessToken: null });
     const unsubUpdated = vi.fn();
     const unsubNavigate = vi.fn();

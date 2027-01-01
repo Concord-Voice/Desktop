@@ -92,7 +92,7 @@ describe('IPC channel classification audit', () => {
     ]);
   });
 
-  it('classifies the Desktop#89 presentation index channels (contract v55–v57)', () => {
+  it('classifies the Desktop#89 presentation index channels (contract v55–v58)', () => {
     expect(CHANNEL_CLASSES['presentation:publish']).toBe('connection-bound');
     expect(CHANNEL_CLASSES['presentation:clear']).toBe('connection-bound');
     expect(CHANNEL_CLASSES['presentation:getSnapshot']).toBe('connection-bound');

@@ -1,15 +1,15 @@
-// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55–v57).
+// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55–v58).
 //
 //   presentation:publish        connection-bound  -> boolean (rate-limited, exact-key validated)
 //   presentation:clear          connection-bound  -> boolean (zero-arg sign-out cleanup for sender)
 //   presentation:getSnapshot    connection-bound  -> PresentationSnapshot
 //   presentation:activateTarget app-global-mutate -> boolean (foreground-only, switches + navigates)
 //   presentation:routeAction    app-global-mutate -> boolean (foreground-only, modal action handoff)
-//   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate)
+//   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate, optional community channelId)
 //
 // Pushes:
 //   presentation:updated  -> PresentationSnapshot (broadcast to live primaries)
-//   presentation:navigate -> PresentationNavigateEvent (to the owning connection only, generation-fenced)
+//   presentation:navigate -> PresentationNavigateEvent (to the owning connection only, generation-fenced; optional channelId from presentation:notify)
 //   presentation:action   -> PresentationActionEvent (to the owning connection only, generation-fenced)
 
 import { Notification, type IpcMainInvokeEvent } from 'electron';
@@ -37,6 +37,7 @@ import {
   validatePresentationRouteAction,
   type PresentationActionEvent,
   type PresentationNavigateEvent,
+  type PresentationNotifyTarget,
   type PresentationSnapshot,
 } from '../../shared/presentationIndex';
 import { bindOwner, isOwnerCurrent } from '../connectionCapability';
@@ -148,7 +149,7 @@ function wireNotificationClick(
   notification: Notification,
   deps: PresentationIpcDeps,
   sender: ConnectionSender,
-  target: { readonly kind: 'community' | 'dm'; readonly entityId: string } | undefined
+  target: PresentationNotifyTarget | undefined
 ): void {
   const owner = bindOwner('notification', sender.ref);
   const cleanup = (): void => {
@@ -168,6 +169,7 @@ function wireNotificationClick(
         serviceId: sender.service.serviceId,
         kind: target.kind,
         entityId: target.entityId,
+        ...(target.channelId !== undefined ? { channelId: target.channelId } : {}),
       };
       deps.sendToConnection(owner.ref, PRESENTATION_NAVIGATE, payload);
     }

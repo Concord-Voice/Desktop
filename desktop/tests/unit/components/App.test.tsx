@@ -3,6 +3,7 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useMFAChallengeStore } from '@/renderer/stores/auth/mfaChallengeStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
+import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import { useNotificationNavigationStore } from '@/renderer/stores/ui/notificationNavigationStore';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
@@ -781,6 +782,24 @@ describe('App', () => {
 
   it('navigates to channel on notification click', () => {
     authenticateUser();
+    render(<App />);
+
+    act(() => {
+      useNotificationNavigationStore.getState().setPendingNavigation({
+        type: 'channel',
+        targetId: 'channel-1',
+        serverId: 'server-1',
+      });
+    });
+
+    expect(useServerStore.getState().activeServerId).toBe('server-1');
+    expect(useChannelStore.getState().lastChannelByServer['server-1']).toBe('channel-1');
+    expect(useNotificationNavigationStore.getState().pendingNavigation).toBeNull();
+  });
+
+  it('selects channel immediately on notification click when target server is already loaded', () => {
+    authenticateUser();
+    useChannelStore.setState({ currentServerId: 'server-1' });
     render(<App />);
 
     act(() => {

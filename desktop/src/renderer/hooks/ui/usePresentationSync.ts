@@ -150,7 +150,11 @@ export function usePresentationSync(): void {
       const navStore = useNotificationNavigationStore.getState();
       if (nav.kind === 'community') {
         useServerStore.getState().setActiveServer(nav.entityId);
-        navStore.setPendingNavigation({ type: 'channel', targetId: '', serverId: nav.entityId });
+        navStore.setPendingNavigation({
+          type: 'channel',
+          targetId: nav.channelId ?? '',
+          serverId: nav.entityId,
+        });
       } else {
         navStore.setPendingNavigation({ type: 'dm', targetId: nav.entityId });
       }

@@ -262,6 +262,56 @@ describe('main/ipc/presentation', () => {
     expect(sendToConnection).not.toHaveBeenCalled();
   });
 
+  it('forwards optional channelId for community notification clicks and refuses dm channelId', () => {
+    const { hostWc, hostSvc, hostConn } = setupTwoConnections();
+    const notify = mocks.handlers.get(PRESENTATION_NOTIFY)!;
+
+    // Community notification with channelId forwards it on OS click.
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: '#general',
+        body: 'Hi',
+        tag: 'channel:ch-1',
+        target: { kind: 'community', entityId: 'srv-9', channelId: 'ch-1' },
+      })
+    ).toBe(true);
+    mocks.notificationInstances[0].emit('click');
+    expect(sendToConnection).toHaveBeenCalledWith(
+      { connectionId: hostConn.connectionId, generation: hostConn.generation },
+      PRESENTATION_NAVIGATE,
+      { serviceId: hostSvc.serviceId, kind: 'community', entityId: 'srv-9', channelId: 'ch-1' }
+    );
+
+    // Community notification without channelId omits channelId.
+    sendToConnection.mockClear();
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: 'Guild',
+        body: 'Ping',
+        tag: 'channel:srv-9',
+        target: { kind: 'community', entityId: 'srv-9' },
+      })
+    ).toBe(true);
+    mocks.notificationInstances[1].emit('click');
+    const emitted = sendToConnection.mock.calls[0][2] as Record<string, unknown>;
+    expect(emitted).toEqual({ serviceId: hostSvc.serviceId, kind: 'community', entityId: 'srv-9' });
+    expect('channelId' in emitted).toBe(false);
+
+    // DM notification with channelId is refused with no Notification created.
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: 'Alice',
+        body: 'Bad',
+        tag: 'dm:42',
+        target: { kind: 'dm', entityId: '42', channelId: 'ch-1' },
+      })
+    ).toBe(false);
+    expect(mocks.notificationInstances).toHaveLength(2);
+  });
+
   it('routes presentation:routeAction from foreground to a live target with optional code', () => {
     const { saasWc, hostWc, hostSvc, hostConn } = setupTwoConnections();
     const routeAction = mocks.handlers.get(PRESENTATION_ROUTE_ACTION)!;
