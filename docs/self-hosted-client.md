@@ -267,6 +267,39 @@ cross-origin media fetches:
   connections show per-item indicators and a shared `<output>` (implicit
   `role="status"`) pill in the `ServerBar`.
 
+## Service-Bound Community Invites & Friend Codes
+
+Since IPC contract **v56** ([Self-Hosted#114](https://github.com/Concord-Voice/Self-Hosted/issues/114),
+server PR [Self-Hosted#999](https://github.com/Concord-Voice/Self-Hosted/pull/999)),
+Desktop parses and displays versioned, typed, service-bound code envelopes via
+`desktop/src/shared/serviceCodes.ts` (parity with Go `internal/servicecodes`):
+
+- **Service admission invite:** `cvsi1.<m|o>.<serviceUUID>.<b64url(24B)>`
+- **Community invite:** `cvci1.<serviceUUID>.<8-char-or-vanity>`
+- **Friend code:** `cvfc1.<serviceUUID>.<8-char>`
+- **Legacy bare codes:** Accepted only on the explicitly selected owning service;
+  Desktop never fans out a lookup across multiple services.
+
+Behavior across modals and IPC:
+
+- **Owning-service selector:** **Create Server**, **Join Server**, and **Add Friend**
+  show an owning-service selector whenever at least one self-hosted connection is
+  configured (hidden for CVNet-only users).
+- **Local refusal and mismatch routing:** Pasting the wrong envelope kind (for example,
+  a `cvfc1.` friend code in **Join Server** or a `cvci1.` invite in **Add Friend**) is
+  refused locally with zero network calls and no cross-route probing. Approved issuers
+  match locally via `ConnectionCatalogEntry.advertisedServiceId`; mismatched selections
+  offer a one-click switch, and unapproved issuers offer **Open Connections** to
+  onboard the server first.
+- **Cross-service action handoff (IPC v56):** `presentation:routeAction`
+  (`app-global-mutate`, foreground-only) activates the target live connection and sends
+  `presentation:action` (`create-server`, `join-server`, or `add-friend` with optional
+  code prefill) so the owning view opens the modal directly.
+- **Secrets out of URLs:** Invite preview (`POST /api/v1/invites/preview`), friend code
+  preview (`POST /api/v1/friends/codes/preview`), and friend code claim
+  (`POST /api/v1/friends/codes/claim`) send the code in the JSON body first, falling
+  back to legacy path routes only on HTTP `404` or `405`.
+
 ## Local Email, Age, and Recovery Policies
 
 Self-hosted control planes advertise their admission and account policies in

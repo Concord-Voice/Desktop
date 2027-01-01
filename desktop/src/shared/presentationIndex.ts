@@ -15,6 +15,8 @@ export const PRESENTATION_ACTIVATE_TARGET = 'presentation:activateTarget';
 export const PRESENTATION_NOTIFY = 'presentation:notify';
 export const PRESENTATION_UPDATED = 'presentation:updated';
 export const PRESENTATION_NAVIGATE = 'presentation:navigate';
+export const PRESENTATION_ROUTE_ACTION = 'presentation:routeAction';
+export const PRESENTATION_ACTION = 'presentation:action';
 
 export const MAX_PRESENTATION_COMMUNITIES = 100;
 export const MAX_PRESENTATION_DMS = 200;
@@ -106,6 +108,20 @@ export interface PresentationNavigateEvent {
   readonly serviceId: ServiceId;
   readonly kind: PresentationTargetKind;
   readonly entityId: string;
+}
+
+export type PresentationActionKind = 'create-server' | 'join-server' | 'add-friend';
+
+export interface PresentationRouteActionPayload {
+  readonly serviceId: ServiceId;
+  readonly action: PresentationActionKind;
+  readonly code?: string;
+}
+
+export interface PresentationActionEvent {
+  readonly serviceId: ServiceId;
+  readonly action: PresentationActionKind;
+  readonly code?: string;
 }
 
 export interface PresentationNotifyTarget {
@@ -346,6 +362,36 @@ export function validatePresentationNavigateEvent(
   value: unknown
 ): PresentationNavigateEvent | null {
   return validateTargetRecord(value);
+}
+
+const ACTION_REQUIRED_KEYS = ['serviceId', 'action'] as const;
+const ACTION_ALL_KEYS = new Set<string>([...ACTION_REQUIRED_KEYS, 'code']);
+
+function isActionKind(value: unknown): value is PresentationActionKind {
+  return value === 'create-server' || value === 'join-server' || value === 'add-friend';
+}
+
+function validateActionRecord(value: unknown): PresentationActionEvent | null {
+  if (!isPlainRecord(value) || !hasAllowedDataKeys(value, ACTION_REQUIRED_KEYS, ACTION_ALL_KEYS)) {
+    return null;
+  }
+  if (!isServiceIdLocal(value.serviceId) || !isActionKind(value.action)) return null;
+  if (!Object.hasOwn(value, 'code') || value.code === undefined) {
+    return { serviceId: value.serviceId, action: value.action };
+  }
+  const code = readSafeId(value.code);
+  if (code === null) return null;
+  return { serviceId: value.serviceId, action: value.action, code };
+}
+
+export function validatePresentationRouteAction(
+  value: unknown
+): PresentationRouteActionPayload | null {
+  return validateActionRecord(value);
+}
+
+export function validatePresentationActionEvent(value: unknown): PresentationActionEvent | null {
+  return validateActionRecord(value);
 }
 
 function validateNotifyTarget(value: unknown): PresentationNotifyTarget | null {

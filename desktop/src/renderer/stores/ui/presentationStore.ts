@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { ServiceId } from '../../../shared/connectionIdentity';
 import type {
+  PresentationActionEvent,
   PresentationCommunityEntry,
   PresentationDmEntry,
   PresentationServiceSummary,
@@ -18,7 +19,10 @@ export const EMPTY_PRESENTATION_SNAPSHOT: PresentationSnapshot = Object.freeze({
 
 interface PresentationState {
   snapshot: PresentationSnapshot;
+  pendingAction: PresentationActionEvent | null;
   setSnapshot: (snapshot: PresentationSnapshot) => void;
+  setPendingAction: (action: PresentationActionEvent | null) => void;
+  clearPendingAction: () => void;
   reset: () => void;
 }
 
@@ -27,8 +31,11 @@ export const usePresentationStore = wrapStore(
     devtools(
       (set) => ({
         snapshot: EMPTY_PRESENTATION_SNAPSHOT,
+        pendingAction: null,
         setSnapshot: (snapshot) => set({ snapshot }),
-        reset: () => set({ snapshot: EMPTY_PRESENTATION_SNAPSHOT }),
+        setPendingAction: (pendingAction) => set({ pendingAction }),
+        clearPendingAction: () => set({ pendingAction: null }),
+        reset: () => set({ snapshot: EMPTY_PRESENTATION_SNAPSHOT, pendingAction: null }),
       }),
       { name: 'PresentationStore' }
     )

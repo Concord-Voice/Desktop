@@ -11,6 +11,19 @@ import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
 import Modal from '../ui/Modal';
 import { errorMessage } from '../../utils/runtime/redactError';
+import {
+  MAX_SERVICE_CODE_LENGTH,
+  parseServiceCode,
+  serviceCodeKindLabel,
+} from '../../../shared/serviceCodes';
+import type { ServiceId } from '../../../shared/connectionIdentity';
+import {
+  OwningServiceSelector,
+  connectionDisplayLabel,
+  openConnectionsOnboarding,
+  routeActionToService,
+  useOwningServicesCatalog,
+} from '../Connections/OwningServiceSelector';
 import CustomSelect from '../ui/CustomSelect';
 import ToggleSwitch from '../Settings/ToggleSwitch';
 import './DirectMessages.css';
@@ -45,6 +58,26 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
   const [codePreview, setCodePreview] = useState<FriendCodePreview | null>(null);
   const [codeError, setCodeError] = useState('');
   const [revokeError, setRevokeError] = useState('');
+  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
+  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
+  const effectiveServiceId = selectedServiceId ?? localServiceId;
+  const parsedCode = parseServiceCode(codeInput, 'friend_code');
+  const issuerEntry =
+    parsedCode.status === 'structured'
+      ? (entries.find((e) => e.advertisedServiceId === parsedCode.serviceUuid) ?? null)
+      : null;
+  const unapprovedIssuer = parsedCode.status === 'structured' && issuerEntry === null;
+  const issuerMismatch =
+    parsedCode.status === 'structured' &&
+    issuerEntry !== null &&
+    effectiveServiceId !== null &&
+    issuerEntry.serviceId !== effectiveServiceId;
+  const targetServiceId =
+    parsedCode.status === 'structured' && issuerEntry !== null
+      ? issuerEntry.serviceId
+      : effectiveServiceId;
+  const switchingService =
+    hasSelfHosted && targetServiceId !== null && targetServiceId !== localServiceId;
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const [claimStatus, setClaimStatus] = useState('');
   const [isClaiming, setIsClaiming] = useState(false);
@@ -114,10 +147,37 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
       setClaimStatus('');
 
       const trimmed = value.trim();
-      if (trimmed.length !== 8) return;
-      if (!FRIEND_CODE_RE.test(trimmed)) {
-        setCodeError('Invalid code');
+      if (trimmed.length === 0) return;
+
+      const parsed = parseServiceCode(trimmed, 'friend_code');
+      if (parsed.status === 'kind-mismatch') {
+        setCodeError(`This is a ${serviceCodeKindLabel(parsed.actualKind)}, not a friend code.`);
         return;
+      }
+      if (parsed.status === 'structured') {
+        const matched = entries.find((e) => e.advertisedServiceId === parsed.serviceUuid) ?? null;
+        if (!matched) {
+          setCodeError(
+            'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.'
+          );
+          return;
+        }
+        if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
+          setCodeError(
+            `Selected service does not match this friend code's owner (${connectionDisplayLabel(matched)}).`
+          );
+          return;
+        }
+        if (localServiceId !== null && matched.serviceId !== localServiceId) {
+          return;
+        }
+      } else {
+        if (trimmed.length !== 8) return;
+        if (!FRIEND_CODE_RE.test(trimmed)) {
+          setCodeError('Invalid code');
+          return;
+        }
+        if (switchingService) return;
       }
 
       try {
@@ -125,17 +185,26 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
         setCodePreview(preview);
         if (!preview.valid) setCodeError('This code is expired or has been used');
       } catch (err) {
-        const isServerInvite = await checkIfServerInvite(trimmed);
-        if (isServerInvite) {
-          setCodeError(
-            'This looks like a server invite code, not a friend code. Use the Join Server button to use it.'
-          );
-        } else {
-          setCodeError(err instanceof Error ? err.message : 'Invalid code');
+        if (parsed.status === 'legacy') {
+          const isServerInvite = await checkIfServerInvite(trimmed);
+          if (isServerInvite) {
+            setCodeError(
+              'This looks like a server invite code, not a friend code. Use the Join Server button to use it.'
+            );
+            return;
+          }
         }
+        setCodeError(err instanceof Error ? err.message : 'Invalid code');
       }
     },
-    [previewFriendCode, checkIfServerInvite]
+    [
+      previewFriendCode,
+      checkIfServerInvite,
+      entries,
+      effectiveServiceId,
+      localServiceId,
+      switchingService,
+    ]
   );
 
   // Prefill from a deep link. Never auto-claims: the user still clicks
@@ -223,7 +292,7 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
     setIsGenerating(true);
     try {
       const code = await generateFriendCode({ maxUses, expiresIn, autoAccept });
-      setGeneratedCode(code.code);
+      setGeneratedCode(code.structuredCode ?? code.code);
     } catch (err) {
       console.error('Failed to generate code:', errorMessage(err));
     } finally {
@@ -252,6 +321,12 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
     },
     [generatedCode]
   );
+
+  const handleSelectService = useCallback((nextId: ServiceId) => {
+    setSelectedServiceId(nextId);
+    setCodeError('');
+    setCodePreview(null);
+  }, []);
 
   // Revoke code
   const handleRevoke = useCallback(
@@ -290,12 +365,89 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
               ref={codeInputRef}
               type="text"
               className="add-friend-input"
-              placeholder="Enter 8-character code..."
+              placeholder="Enter friend code..."
               value={codeInput}
               onChange={(e) => handleCodeInput(e.target.value)}
-              maxLength={8}
+              maxLength={MAX_SERVICE_CODE_LENGTH}
             />
           </div>
+
+          <OwningServiceSelector
+            id="add-friend-service"
+            label="Add friend on"
+            entries={entries}
+            selectedServiceId={effectiveServiceId}
+            onSelect={handleSelectService}
+            disabled={isClaiming}
+          />
+
+          {parsedCode.status === 'structured' && issuerEntry && (
+            <div className="owning-service-notice">
+              <span>
+                Owning service: <strong>{connectionDisplayLabel(issuerEntry)}</strong> (
+                {issuerEntry.origin})
+              </span>
+              {issuerMismatch && (
+                <div className="owning-service-notice-actions">
+                  <button
+                    type="button"
+                    className="owning-service-action-btn"
+                    onClick={() => handleSelectService(issuerEntry.serviceId)}
+                  >
+                    Use {connectionDisplayLabel(issuerEntry)}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {unapprovedIssuer && (
+            <div className="owning-service-notice">
+              <span>Add and approve this service in Connections before claiming this code.</span>
+              <div className="owning-service-notice-actions">
+                <button
+                  type="button"
+                  className="owning-service-action-btn"
+                  onClick={() => {
+                    onClose();
+                    openConnectionsOnboarding();
+                  }}
+                >
+                  Open Connections
+                </button>
+              </div>
+            </div>
+          )}
+
+          {switchingService && targetServiceId && !unapprovedIssuer && !issuerMismatch && (
+            <div className="owning-service-notice">
+              <div className="owning-service-notice-actions">
+                <button
+                  type="button"
+                  className="owning-service-action-btn"
+                  onClick={async () => {
+                    const routed = await routeActionToService(
+                      targetServiceId,
+                      'add-friend',
+                      codeInput.trim() || undefined
+                    );
+                    if (routed) {
+                      onClose();
+                    } else {
+                      setCodeError(
+                        'Could not switch to the owning service. Open Connections to sign in first.'
+                      );
+                    }
+                  }}
+                >
+                  Continue on{' '}
+                  {connectionDisplayLabel(
+                    entries.find((e) => e.serviceId === targetServiceId) ?? entries[0]
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
 
           {codeError && (
             <div className="add-friend-error" role="alert">

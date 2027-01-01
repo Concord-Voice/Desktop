@@ -508,10 +508,19 @@ import type {
  *        display metadata and handles OS-click-only background notification
  *        activation. Additive and feature-detected in the renderer, so
  *        `SPA_MIN_CONTRACT` stays 51.
+ * - v56: Service-bound community invite and friend code handoff
+ *        (Self-Hosted#114). Adds `presentation:routeAction`
+ *        (`app-global-mutate`, foreground-only) and the `presentation:action`
+ *        push for Create Server / Join Server / Add Friend handoff to another
+ *        approved connection; adds optional `advertisedServiceId` on
+ *        `ConnectionCatalogEntry`. Additive and feature-detected, so
+ *        `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 55;
+export const IPC_CONTRACT_VERSION = 56;
 
 export type {
+  PresentationActionEvent,
+  PresentationActionKind,
   PresentationActivateTarget,
   PresentationCommunityEntry,
   PresentationDmEntry,
@@ -521,6 +530,7 @@ export type {
   PresentationPublishCommunity,
   PresentationPublishDm,
   PresentationPublishPayload,
+  PresentationRouteActionPayload,
   PresentationServiceState,
   PresentationServiceSummary,
   PresentationSnapshot,

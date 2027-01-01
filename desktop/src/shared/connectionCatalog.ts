@@ -32,6 +32,8 @@ export interface ConnectionCatalogEntry {
   readonly origin: string;
   readonly displayName: string | null;
   readonly label: string | null;
+  /** Stable control-plane service UUID advertised by `/api/v1/service/descriptor` (Self-Hosted#114). */
+  readonly advertisedServiceId?: string | null;
   readonly isLive: boolean;
   readonly isForeground: boolean;
   readonly persistence: ConnectionPersistence;

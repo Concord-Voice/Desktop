@@ -62,7 +62,10 @@ describe('IPC contract numbers', () => {
     // `presentation:activateTarget`, `presentation:notify`, and the
     // `presentation:updated` / `presentation:navigate` pushes for unified
     // owner-tagged cross-service navigation; `SPA_MIN_CONTRACT` stays 51.
-    expect(IPC_CONTRACT_VERSION).toBe(55);
+    // v56 (Self-Hosted#114) adds `presentation:routeAction` and the
+    // `presentation:action` push for cross-service modal action handoff;
+    // `SPA_MIN_CONTRACT` stays 51.
+    expect(IPC_CONTRACT_VERSION).toBe(56);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

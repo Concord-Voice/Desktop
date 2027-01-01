@@ -953,7 +953,7 @@ describe('friendStore', () => {
   describe('previewFriendCode', () => {
     it('returns a preview of the friend code owner', async () => {
       server.use(
-        http.get(`${API_BASE}/api/v1/friends/codes/:code`, () => {
+        http.post(`${API_BASE}/api/v1/friends/codes/preview`, () => {
           return HttpResponse.json({
             user_id: 'user-5',
             username: 'eve',
@@ -973,6 +973,9 @@ describe('friendStore', () => {
 
     it('throws on invalid code', async () => {
       server.use(
+        http.post(`${API_BASE}/api/v1/friends/codes/preview`, () => {
+          return HttpResponse.json({ error: 'Code expired' }, { status: 404 });
+        }),
         http.get(`${API_BASE}/api/v1/friends/codes/:code`, () => {
           return HttpResponse.json({ error: 'Code expired' }, { status: 404 });
         })
@@ -985,7 +988,7 @@ describe('friendStore', () => {
 
     it('uses generic error when none provided', async () => {
       server.use(
-        http.get(`${API_BASE}/api/v1/friends/codes/:code`, () => {
+        http.post(`${API_BASE}/api/v1/friends/codes/preview`, () => {
           return HttpResponse.json({}, { status: 400 });
         })
       );
@@ -999,7 +1002,7 @@ describe('friendStore', () => {
   describe('claimFriendCode', () => {
     it('claims a friend code and returns result', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/friends/codes/:code/claim`, () => {
+        http.post(`${API_BASE}/api/v1/friends/codes/claim`, () => {
           return HttpResponse.json({
             status: 'accepted',
             friendship_id: 'fs-99',
@@ -1022,7 +1025,7 @@ describe('friendStore', () => {
 
     it('throws on API error', async () => {
       server.use(
-        http.post(`${API_BASE}/api/v1/friends/codes/:code/claim`, () => {
+        http.post(`${API_BASE}/api/v1/friends/codes/claim`, () => {
           return HttpResponse.json({ error: 'Already friends' }, { status: 409 });
         })
       );

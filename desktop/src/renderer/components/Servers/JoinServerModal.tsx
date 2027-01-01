@@ -10,9 +10,21 @@ import { apiFetch } from '../../services/system/apiClient';
 import {
   isValidInviteCode,
   isValidServerInviteIdentifier,
-  VANITY_SLUG_MAX_LENGTH,
   VANITY_SLUG_MIN_LENGTH,
 } from '../../utils/messaging/inviteUrl';
+import {
+  MAX_SERVICE_CODE_LENGTH,
+  parseServiceCode,
+  serviceCodeKindLabel,
+} from '../../../shared/serviceCodes';
+import type { ServiceId } from '../../../shared/connectionIdentity';
+import {
+  OwningServiceSelector,
+  connectionDisplayLabel,
+  openConnectionsOnboarding,
+  routeActionToService,
+  useOwningServicesCatalog,
+} from '../Connections/OwningServiceSelector';
 import { ServerWithRole, InviteInfoResponse } from '../../types/server';
 import './JoinServerModal.css';
 
@@ -23,7 +35,7 @@ interface JoinServerModalProps {
   initialCode?: string | null;
 }
 
-const MAX_IDENTIFIER_LENGTH = VANITY_SLUG_MAX_LENGTH;
+const MAX_IDENTIFIER_LENGTH = MAX_SERVICE_CODE_LENGTH;
 
 /**
  * A code that is not a valid invite may still be a FRIEND code — a different
@@ -63,6 +75,28 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
   const [isJoining, setIsJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
+  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
+  const effectiveServiceId = selectedServiceId ?? localServiceId;
+  const parsedCode = parseServiceCode(code, 'community_invite');
+  const kindMismatchLabel =
+    parsedCode.status === 'kind-mismatch' ? serviceCodeKindLabel(parsedCode.actualKind) : null;
+  const issuerEntry =
+    parsedCode.status === 'structured'
+      ? (entries.find((e) => e.advertisedServiceId === parsedCode.serviceUuid) ?? null)
+      : null;
+  const issuerMismatch =
+    parsedCode.status === 'structured' &&
+    issuerEntry !== null &&
+    effectiveServiceId !== null &&
+    issuerEntry.serviceId !== effectiveServiceId;
+  const unapprovedIssuer = parsedCode.status === 'structured' && issuerEntry === null;
+  const targetServiceId =
+    parsedCode.status === 'structured' && issuerEntry !== null
+      ? issuerEntry.serviceId
+      : effectiveServiceId;
+  const switchingService =
+    hasSelfHosted && targetServiceId !== null && targetServiceId !== localServiceId;
   const inputRef = useRef<HTMLInputElement>(null);
   const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Monotonic preview generation. Clearing the timer below only stops a request
@@ -99,7 +133,7 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
     // positional, so prose between it and `setCode` silently disarms it and
     // ESLint reports that only as a warning.
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: seeds the modal from a deep-link invite code when opened; not a render loop
-    setCode(initialCode.replaceAll(/[^a-zA-Z0-9-]/g, '').slice(0, MAX_IDENTIFIER_LENGTH));
+    setCode(initialCode.replaceAll(/[^a-zA-Z0-9._-]/g, '').slice(0, MAX_IDENTIFIER_LENGTH));
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears stale join success when a new deep-link invite is loaded; not a render loop
     setSuccessMessage(null);
   }, [isOpen, initialCode]);
@@ -132,7 +166,44 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
     const generation = previewGenerationRef.current;
     const isCurrentPreview = () => previewGenerationRef.current === generation;
 
-    if (isValidServerInviteIdentifier(code)) {
+    if (kindMismatchLabel !== null) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: immediately refuses wrong code kind with zero network calls
+      setPreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: stops preview spinner on kind mismatch
+      setIsLoadingPreview(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: surfaces explicit kind mismatch message
+      setError(`This is a ${kindMismatchLabel}, not a server invite.`);
+      return;
+    }
+
+    if (unapprovedIssuer) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: blocks lookup for unapproved issuers
+      setPreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: stops preview spinner for unapproved issuers
+      setIsLoadingPreview(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: warns that issuer is not yet approved
+      setError(
+        'This invite belongs to a service that has not been approved on this device. Open Connections to add it first.'
+      );
+      return;
+    }
+
+    if (issuerMismatch || switchingService) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: never query the wrong service for a code
+      setPreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: stops preview spinner when switching services
+      setIsLoadingPreview(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears stale preview error
+      setError(
+        issuerMismatch && issuerEntry
+          ? `Selected service does not match this invite's owner (${connectionDisplayLabel(issuerEntry)}).`
+          : null
+      );
+      return;
+    }
+
+    const canPreview = parsedCode.status === 'structured' || isValidServerInviteIdentifier(code);
+    if (canPreview) {
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: shows loading state while fetching invite preview; not a render loop
       setIsLoadingPreview(true);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears error when starting preview fetch; not a render loop
@@ -155,9 +226,10 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
             setError('This invite is no longer valid (expired, revoked, or used up)');
           }
         } else {
-          const message = isValidInviteCode(code)
-            ? await describeUnknownCode(code)
-            : 'Invalid or expired invite link';
+          const message =
+            parsedCode.status === 'legacy' && isValidInviteCode(code)
+              ? await describeUnknownCode(code)
+              : 'Invalid or expired invite link';
           // Second await, so the fence is re-asked rather than assumed to hold
           // across it. It is asked HERE, once, rather than inside the helper:
           // the helper returns a value and touches no state, so there is exactly
@@ -184,19 +256,41 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
         clearTimeout(previewTimeoutRef.current);
       }
     };
-  }, [code, getInviteInfo]);
+  }, [
+    code,
+    getInviteInfo,
+    parsedCode.status,
+    kindMismatchLabel,
+    unapprovedIssuer,
+    issuerMismatch,
+    switchingService,
+    issuerEntry,
+  ]);
 
   const handleCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Allow invite codes and custom vanity slugs (alphanumeric + hyphen)
-    const value = e.target.value.replaceAll(/[^a-zA-Z0-9-]/g, '').slice(0, MAX_IDENTIFIER_LENGTH);
+    // Allow legacy codes, vanity slugs, and structured cvci1./cvfc1./cvsi1. envelopes
+    const value = e.target.value.replaceAll(/[^a-zA-Z0-9._-]/g, '').slice(0, MAX_IDENTIFIER_LENGTH);
     setCode(value);
     setSuccessMessage(null);
   };
 
   const handleJoin = async () => {
+    if (unapprovedIssuer || issuerMismatch || parsedCode.status === 'kind-mismatch') return;
+    if (switchingService && targetServiceId) {
+      setIsJoining(true);
+      const routed = await routeActionToService(targetServiceId, 'join-server', code);
+      setIsJoining(false);
+      if (routed) {
+        onClose();
+      } else {
+        setError('Could not switch to the owning service. Open Connections to sign in first.');
+      }
+      return;
+    }
     // The disabled button is the visible half; this is the half that survives a
     // form submit reaching here another way (Enter in the code input).
-    if (!isValidServerInviteIdentifier(code) || !preview?.valid || alreadyMember) return;
+    const canJoin = parsedCode.status === 'structured' || isValidServerInviteIdentifier(code);
+    if (!canJoin || !preview?.valid || alreadyMember) return;
 
     setIsJoining(true);
     setError(null);
@@ -244,9 +338,66 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
     void handleJoin();
   };
 
+  const targetEntry =
+    targetServiceId !== null
+      ? (entries.find((e) => e.serviceId === targetServiceId) ?? entries[0] ?? null)
+      : null;
+  const submittingLabel = switchingService ? 'Switching...' : 'Joining...';
+  const submitLabel =
+    switchingService && targetEntry
+      ? `Continue on ${connectionDisplayLabel(targetEntry)}`
+      : 'Join Server';
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Join a Server" width="medium">
       <form className="join-server-form" onSubmit={handleSubmit}>
+        <OwningServiceSelector
+          id="join-server-service"
+          label="Join server on"
+          entries={entries}
+          selectedServiceId={effectiveServiceId}
+          onSelect={setSelectedServiceId}
+          disabled={isJoining}
+        />
+
+        {parsedCode.status === 'structured' && issuerEntry && (
+          <div className="owning-service-notice">
+            <span>
+              Owning service: <strong>{connectionDisplayLabel(issuerEntry)}</strong> (
+              {issuerEntry.origin})
+            </span>
+            {issuerMismatch && (
+              <div className="owning-service-notice-actions">
+                <button
+                  type="button"
+                  className="owning-service-action-btn"
+                  onClick={() => setSelectedServiceId(issuerEntry.serviceId)}
+                >
+                  Use {connectionDisplayLabel(issuerEntry)}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {unapprovedIssuer && (
+          <div className="owning-service-notice">
+            <span>Add and approve this service in Connections before joining.</span>
+            <div className="owning-service-notice-actions">
+              <button
+                type="button"
+                className="owning-service-action-btn"
+                onClick={() => {
+                  onClose();
+                  openConnectionsOnboarding();
+                }}
+              >
+                Open Connections
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="form-group">
           <label htmlFor="join-server-code" className="form-label">
             Invite Code or Custom Link
@@ -343,20 +494,24 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
             type="submit"
             className="join-server-submit-btn"
             disabled={
-              !isValidServerInviteIdentifier(code) ||
-              !preview?.valid ||
+              unapprovedIssuer ||
+              issuerMismatch ||
+              parsedCode.status === 'kind-mismatch' ||
               isJoining ||
               !!successMessage ||
-              alreadyMember
+              alreadyMember ||
+              (!switchingService &&
+                ((parsedCode.status !== 'structured' && !isValidServerInviteIdentifier(code)) ||
+                  !preview?.valid))
             }
           >
             {isJoining ? (
               <>
-                Joining...
+                {submittingLabel}
                 <LoadingSpinner size="small" inline />
               </>
             ) : (
-              'Join Server'
+              submitLabel
             )}
           </button>
         </div>

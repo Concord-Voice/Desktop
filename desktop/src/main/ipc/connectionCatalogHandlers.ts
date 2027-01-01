@@ -86,7 +86,8 @@ function buildEntry(
   origin: string,
   displayName: string | null,
   deps: ConnectionCatalogDeps,
-  addedByService: Map<ServiceId, string>
+  addedByService: Map<ServiceId, string>,
+  advertisedServiceId: string | null = null
 ): ConnectionCatalogEntry {
   const service = getService(serviceId);
   const live = liveConnections().find(
@@ -106,6 +107,7 @@ function buildEntry(
     origin,
     displayName: effectiveDisplayName,
     label,
+    advertisedServiceId: service?.descriptor?.service.id ?? advertisedServiceId,
     isLive: live !== undefined,
     isForeground,
     persistence: authState.persistence,
@@ -137,7 +139,16 @@ function listApprovedConnections(deps: ConnectionCatalogDeps): ConnectionListRes
   for (const [origin, record] of latestByOrigin) {
     const serviceId = serviceIdForApiBase(origin);
     if (serviceId === SAAS_SERVICE_ID) continue;
-    out.push(buildEntry(serviceId, origin, record.displayName ?? null, deps, addedByService));
+    out.push(
+      buildEntry(
+        serviceId,
+        origin,
+        record.displayName ?? null,
+        deps,
+        addedByService,
+        record.advertisedServiceId ?? null
+      )
+    );
   }
   return { status: 'ok', entries: out };
 }

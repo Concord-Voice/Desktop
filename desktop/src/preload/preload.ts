@@ -45,18 +45,23 @@ import {
   type LinkPreviewFetchResult,
 } from '../shared/linkPreview';
 import {
+  PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
   PRESENTATION_PUBLISH,
+  PRESENTATION_ROUTE_ACTION,
   PRESENTATION_UPDATED,
+  validatePresentationActionEvent,
   validatePresentationNavigateEvent,
   validatePresentationSnapshot,
+  type PresentationActionEvent,
   type PresentationActivateTarget,
   type PresentationNavigateEvent,
   type PresentationNotifyPayload,
   type PresentationPublishPayload,
+  type PresentationRouteActionPayload,
   type PresentationSnapshot,
 } from '../shared/presentationIndex';
 
@@ -294,6 +299,8 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(PRESENTATION_GET_SNAPSHOT) as Promise<PresentationSnapshot>,
     activateTarget: (target: PresentationActivateTarget) =>
       ipcRenderer.invoke(PRESENTATION_ACTIVATE_TARGET, target) as Promise<boolean>,
+    routeAction: (payload: PresentationRouteActionPayload) =>
+      ipcRenderer.invoke(PRESENTATION_ROUTE_ACTION, payload) as Promise<boolean>,
     notify: (payload: PresentationNotifyPayload) =>
       ipcRenderer.invoke(PRESENTATION_NOTIFY, payload) as Promise<boolean>,
     onUpdated: (callback: (snapshot: PresentationSnapshot) => void) => {
@@ -320,6 +327,19 @@ contextBridge.exposeInMainWorld('electron', {
       return () => {
         subscribed = false;
         ipcRenderer.removeListener(PRESENTATION_NAVIGATE, handler);
+      };
+    },
+    onAction: (callback: (event: PresentationActionEvent) => void) => {
+      let subscribed = true;
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        if (!subscribed) return;
+        const action = validatePresentationActionEvent(data);
+        if (action !== null) callback(action);
+      };
+      ipcRenderer.on(PRESENTATION_ACTION, handler);
+      return () => {
+        subscribed = false;
+        ipcRenderer.removeListener(PRESENTATION_ACTION, handler);
       };
     },
   },
@@ -1177,14 +1197,16 @@ export interface ElectronAPI {
     forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
   };
 
-  /** Desktop #89 (contract v55): optional cross-service presentation index bridge. */
+  /** Desktop #89 (contract v55) & Self-Hosted#114 (contract v56): optional presentation bridge. */
   presentation?: {
     publish: (payload: PresentationPublishPayload) => Promise<boolean>;
     getSnapshot: () => Promise<PresentationSnapshot>;
     activateTarget: (target: PresentationActivateTarget) => Promise<boolean>;
+    routeAction?: (payload: PresentationRouteActionPayload) => Promise<boolean>;
     notify: (payload: PresentationNotifyPayload) => Promise<boolean>;
     onUpdated: (callback: (snapshot: PresentationSnapshot) => void) => () => void;
     onNavigate: (callback: (event: PresentationNavigateEvent) => void) => () => void;
+    onAction?: (callback: (event: PresentationActionEvent) => void) => () => void;
   };
 
   /** Split login credential (contract v51): absent on an older shell. */

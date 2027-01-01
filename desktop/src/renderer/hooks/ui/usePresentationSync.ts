@@ -110,6 +110,7 @@ export function usePresentationSync(): void {
     if (localServiceId === null) return;
 
     let active = true;
+    let receivedUpdate = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const publishNow = () => {
@@ -131,14 +132,16 @@ export function usePresentationSync(): void {
     void bridge
       .getSnapshot()
       .then((snapshot) => {
-        if (active) usePresentationStore.getState().setSnapshot(snapshot);
+        if (active && !receivedUpdate) usePresentationStore.getState().setSnapshot(snapshot);
       })
       .catch(() => {
         /* non-fatal initial snapshot load */
       });
 
     const unsubUpdated = bridge.onUpdated((snapshot) => {
-      if (active) usePresentationStore.getState().setSnapshot(snapshot);
+      if (!active) return;
+      receivedUpdate = true;
+      usePresentationStore.getState().setSnapshot(snapshot);
     });
 
     const unsubNavigate = bridge.onNavigate((nav) => {
@@ -150,6 +153,11 @@ export function usePresentationSync(): void {
       } else {
         navStore.setPendingNavigation({ type: 'dm', targetId: nav.entityId });
       }
+    });
+
+    const unsubAction = bridge.onAction?.((event) => {
+      if (!active || event.serviceId !== localServiceId) return;
+      usePresentationStore.getState().setPendingAction(event);
     });
 
     const unsubStores = [
@@ -168,6 +176,7 @@ export function usePresentationSync(): void {
       if (timer !== null) clearTimeout(timer);
       unsubUpdated();
       unsubNavigate();
+      unsubAction?.();
       for (const unsub of unsubStores) unsub();
       usePresentationStore.getState().reset();
     };
