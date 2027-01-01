@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 105 rows, each in one of the five admission classes', () => {
+  it('has exactly 107 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(105);
+    expect(rows).toHaveLength(107);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',
@@ -90,6 +90,11 @@ describe('IPC channel classification audit', () => {
       'exempt-low-stakes',
       'saas-only',
     ]);
+  });
+
+  it('classifies the Desktop#90 CVNet SSO channels (contract v54)', () => {
+    expect(CHANNEL_CLASSES['sso:cvnetSignIn']).toBe('app-global-mutate');
+    expect(CHANNEL_CLASSES['sso:cvnetCancel']).toBe('connection-bound');
   });
 
   it('classifies the Desktop#88 connection catalog channels as app-global-mutate (contract v50)', () => {

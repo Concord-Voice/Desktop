@@ -21,6 +21,7 @@ import type {
 import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import type { AppleSignInResult } from '../shared/appleSso';
 import type {
+  CVNetSSOSignInOptions,
   PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
@@ -852,6 +853,9 @@ contextBridge.exposeInMainWorld('electron', {
     googleSignIn: (apiBase: string, serviceInviteCode?: string): Promise<SSOSignInResult> =>
       ipcRenderer.invoke('sso:googleSignIn', apiBase, serviceInviteCode),
     googleCancel: (): void => ipcRenderer.send('sso:googleCancel'),
+    cvnetSignIn: (apiBase: string, options: CVNetSSOSignInOptions): Promise<SSOSignInResult> =>
+      ipcRenderer.invoke('sso:cvnetSignIn', apiBase, options),
+    cvnetCancel: (): void => ipcRenderer.send('sso:cvnetCancel'),
     completeRegistration: (
       apiBase: string,
       payload: SSOCompleteRegistrationPayload
@@ -1380,6 +1384,9 @@ export interface ElectronAPI {
     appleCancel: () => void;
     googleSignIn: (apiBase: string, serviceInviteCode?: string) => Promise<SSOSignInResult>;
     googleCancel: () => void;
+    // Optional: absent on shells below IPC contract v54.
+    cvnetSignIn?: (apiBase: string, options: CVNetSSOSignInOptions) => Promise<SSOSignInResult>;
+    cvnetCancel?: () => void;
     completeRegistration: (
       apiBase: string,
       payload: SSOCompleteRegistrationPayload

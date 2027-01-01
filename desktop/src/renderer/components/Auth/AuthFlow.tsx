@@ -28,6 +28,8 @@ import EmailVerification from './EmailVerification';
 import { ChangeEmail } from './ChangeEmail';
 import SSOPassphraseSetup from './SSOPassphraseSetup';
 import SSOAccountLinkConfirm from './SSOAccountLinkConfirm';
+import CVNetSSOConsent from './CVNetSSOConsent';
+import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 const AccountRecovery = lazy(() => import('./AccountRecovery'));
 const ConnectionsManager = lazy(() => import('../Connections/ConnectionsManager'));
 const SignupMFASetup = lazy(() => import('./SignupMFASetup'));
@@ -47,46 +49,107 @@ import './AuthFlow.css';
  * `phase: 'error'` and AuthFlow had no matching branch — the error string was
  * silently held in the store with no UI surface.
  */
+interface SSOErrorCopy {
+  title: string;
+  body: string;
+  iconUrl: string;
+}
+
+const DEFAULT_SSO_ERROR_COPY: SSOErrorCopy = {
+  title: 'Sign-in failed',
+  body: "We couldn't complete sign-in. Please try again.",
+  iconUrl: ssoErrorGenericIcon,
+};
+
+const SSO_ERROR_COPY: Record<string, SSOErrorCopy> = {
+  oauth_state_mismatch: {
+    title: 'Sign-in interrupted',
+    body:
+      "The sign-in attempt didn't match our records (possibly multiple browser windows)." +
+      ' Please try again from this app.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+  oauth_timeout: {
+    title: 'Sign-in timed out',
+    body: 'The sign-in window was closed or took too long. Please try again.',
+    iconUrl: ssoErrorExpiredIcon,
+  },
+  redis_unavailable: {
+    title: 'Service temporarily unavailable',
+    body: "We're having trouble reaching the sign-in service. Please try again in a moment.",
+    iconUrl: ssoErrorUnavailableIcon,
+  },
+  sso_unavailable: {
+    title: 'Service temporarily unavailable',
+    body: "We're having trouble reaching the sign-in service. Please try again in a moment.",
+    iconUrl: ssoErrorUnavailableIcon,
+  },
+  oauth_cancelled: {
+    title: 'Sign-in cancelled',
+    body: "You cancelled the sign-in. Please try again when you're ready.",
+    iconUrl: ssoErrorCancelledIcon,
+  },
+  sso_mfa_failed: {
+    title: 'Verification failed',
+    body: "We couldn't verify your second factor. Please try again.",
+    iconUrl: ssoErrorGenericIcon,
+  },
+  service_invite_required: {
+    title: 'Invite code needed',
+    body: 'This server needs an invite code for new accounts. Create an account and enter the code from the server operator.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+  service_invite_invalid: {
+    title: 'Invite code not accepted',
+    body: 'The invite code is wrong, expired, already used or tried too many times. Enter it again, or ask the server operator for a new one. If your account was already created, sign in instead.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+  cvnet_sso_disabled: {
+    title: 'Concord Voice sign-in is disabled',
+    body: 'This server has turned off Concord Voice sign-in. Sign in with your username and password instead.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+  cvnet_unavailable: {
+    title: 'Concord Voice sign-in unavailable',
+    body: "We couldn't reach Concord Voice to verify your sign-in right now. Please try again in a moment.",
+    iconUrl: ssoErrorUnavailableIcon,
+  },
+  cvnet_verification_unavailable: {
+    title: 'Concord Voice sign-in unavailable',
+    body: "We couldn't reach Concord Voice to verify your sign-in right now. Please try again in a moment.",
+    iconUrl: ssoErrorUnavailableIcon,
+  },
+  cvnet_exchange_rejected: {
+    title: 'Sign-in could not be verified',
+    body: "Concord Voice couldn't verify this sign-in attempt. Please try again.",
+    iconUrl: ssoErrorGenericIcon,
+  },
+  cvnet_id_token_invalid: {
+    title: 'Sign-in could not be verified',
+    body: "Concord Voice couldn't verify this sign-in attempt. Please try again.",
+    iconUrl: ssoErrorGenericIcon,
+  },
+  oauth_email_unverified: {
+    title: 'Email not verified',
+    body: 'Please verify the email address on your Concord Voice account before signing in here.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+  account_disabled: {
+    title: 'Account disabled',
+    body: 'This account has been disabled on this server.',
+    iconUrl: ssoErrorGenericIcon,
+  },
+};
+
 const SSOErrorScreen: React.FC = () => {
   const message = useSSOStore((s) => (s.state.phase === 'error' ? s.state.message : ''));
   const reset = useSSOStore((s) => s.reset);
 
   // Map known stable codes to actionable copy. Anything else falls through
   // to a generic message — we don't want to dump raw error strings into the UI.
-  let title = 'Sign-in failed';
-  let body = "We couldn't complete sign-in. Please try again.";
-  let iconUrl = ssoErrorGenericIcon;
-  if (message === 'oauth_state_mismatch') {
-    title = 'Sign-in interrupted';
-    body =
-      "The sign-in attempt didn't match our records (possibly multiple browser windows)." +
-      ' Please try again from this app.';
-    iconUrl = ssoErrorGenericIcon;
-  } else if (message === 'oauth_timeout') {
-    title = 'Sign-in timed out';
-    body = 'The sign-in window was closed or took too long. Please try again.';
-    iconUrl = ssoErrorExpiredIcon;
-  } else if (message === 'redis_unavailable' || message === 'sso_unavailable') {
-    title = 'Service temporarily unavailable';
-    body = "We're having trouble reaching the sign-in service. Please try again in a moment.";
-    iconUrl = ssoErrorUnavailableIcon;
-  } else if (message === 'oauth_cancelled') {
-    title = 'Sign-in cancelled';
-    body = "You cancelled the sign-in. Please try again when you're ready.";
-    iconUrl = ssoErrorCancelledIcon;
-  } else if (message === 'sso_mfa_failed') {
-    title = 'Verification failed';
-    body = "We couldn't verify your second factor. Please try again.";
-    iconUrl = ssoErrorGenericIcon;
-  } else if (message === 'service_invite_required') {
-    title = 'Invite code needed';
-    body =
-      'This server needs an invite code for new accounts. Create an account and enter the code from the server operator.';
-  } else if (message === 'service_invite_invalid') {
-    title = 'Invite code not accepted';
-    body =
-      'The invite code is wrong, expired, already used or tried too many times. Enter it again, or ask the server operator for a new one. If your account was already created, sign in instead.';
-  }
+  const { title, body, iconUrl } = Object.hasOwn(SSO_ERROR_COPY, message)
+    ? SSO_ERROR_COPY[message]
+    : DEFAULT_SSO_ERROR_COPY;
 
   return (
     <div className="auth-placeholder" role="alert">
@@ -154,10 +217,11 @@ const AuthFlow: React.FC = () => {
   );
 
   // SSO state takes priority over the standard step flow: when an OAuth callback
-  // routes the user into a follow-up flow (passphrase setup for new SSO accounts,
-  // password confirmation for account linking), render that wizard instead of the
-  // connection-selector chain. Phase 'idle' falls through to the existing flow.
+  // routes the user into a follow-up flow (consent, passphrase setup for new SSO
+  // accounts, password confirmation for account linking), render that wizard
+  // instead of the connection-selector chain. Phase 'idle' falls through.
   const ssoPhase = useSSOStore((s) => s.state.phase);
+  const { cancel: cancelSSO } = useSSOFlow();
 
   // Derive initial step: pending registration resumes at email-verification,
   // otherwise a token without verified email goes to verification (login gate),
@@ -364,8 +428,34 @@ const AuthFlow: React.FC = () => {
   };
 
   // SSO branches must render before the standard step flow so an in-flight
-  // SSO callback (register_required / link_required) cannot be hidden by a
-  // stale `step` value left over from a prior connection-select interaction.
+  // SSO callback (consent / authenticating / register_required / link_required)
+  // cannot be hidden by a stale `step` value left over from a prior interaction.
+  if (ssoPhase === 'cvnet_consent') {
+    return (
+      <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
+        <div className="auth-screen">
+          <CVNetSSOConsent />
+        </div>
+      </main>
+    );
+  }
+
+  if (ssoPhase === 'authenticating') {
+    return (
+      <main className="auth-flow" data-atmosphere="on" aria-busy={true}>
+        <div className="auth-screen">
+          <div className="auth-placeholder" role="status" aria-live="polite">
+            <h2>Waiting for sign-in</h2>
+            <p>Complete sign-in in your browser window to continue.</p>
+            <button type="button" onClick={cancelSSO}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (ssoPhase === 'register_required') {
     return (
       <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
@@ -399,7 +489,7 @@ const AuthFlow: React.FC = () => {
   }
 
   return (
-    <main className="auth-flow" data-atmosphere="on" aria-busy={ssoPhase === 'authenticating'}>
+    <main className="auth-flow" data-atmosphere="on" aria-busy={false}>
       {step === 'connection-select' && (
         <div key="connection-select" className="auth-screen">
           <ConnectionSelector onSelect={handleConnectionSelect} />

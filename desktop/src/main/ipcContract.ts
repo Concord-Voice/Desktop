@@ -490,8 +490,16 @@ import type {
  *        server refused the refresh token (401/403), so a retry cannot succeed.
  *        Without it the renderer keeps retrying a refused chat connection, now
  *        with a refresh at most every 10 s, so `SPA_MIN_CONTRACT` stays 51.
+ * - v54: Consented service-scoped CVNet SSO for self-hosted connections
+ *        (Desktop#90). Adds `sso:cvnetSignIn` (`app-global-mutate`, self-hosted
+ *        only) and `sso:cvnetCancel` (`connection-bound`, owner-only); widens
+ *        `sso:completeRegistration` (with optional `ageAcknowledged`) and
+ *        `sso:completeMFA` to accept `'cvnet'`; adds optional
+ *        `existingAccountFallback` on sign-in/MFA completion results.
+ *        `sso:completeLink` continues to reject `'cvnet'`. Additive and
+ *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 53;
+export const IPC_CONTRACT_VERSION = 54;
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };

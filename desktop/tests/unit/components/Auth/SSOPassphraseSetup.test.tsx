@@ -810,4 +810,86 @@ describe('SSOPassphraseSetup', () => {
     fireEvent.click(restart);
     expect(mockBegin).toHaveBeenCalledWith('apple', undefined);
   });
+
+  it('provides a Cancel button that abandons reservation and resets to idle (Desktop#62)', () => {
+    const abandon = vi.fn().mockResolvedValue(true);
+    globalThis.electron.sso.abandonReservation = abandon;
+
+    render(<SSOPassphraseSetup />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
+  });
+
+  it('supports CVNet provider copy, empty email, ageAcknowledged, and cvnet_consent recovery', async () => {
+    useSSOStore.getState().setState({
+      phase: 'register_required',
+      provider: 'cvnet',
+      ssoToken: 'tok-cvnet',
+      email: '',
+      serviceInviteCode: 'inv-42',
+    });
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 403,
+      code: 'service_invite_invalid',
+      body: { error_code: 'service_invite_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    expect(
+      screen.getByText(/you can still sign in with concord voice anytime/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/signing in as/i)).not.toBeInTheDocument();
+
+    fillAndSubmit();
+    await waitFor(() =>
+      expect(useSSOStore.getState().state).toEqual({
+        phase: 'cvnet_consent',
+        intent: 'create',
+        serviceInviteCode: 'inv-42',
+        error: 'service_invite_invalid',
+      })
+    );
+  });
+
+  it('forwards ageAcknowledged for CVNet when age policy is enabled and routes expired token to cvnet_consent', async () => {
+    useSSOStore.getState().setState({
+      phase: 'register_required',
+      provider: 'cvnet',
+      ssoToken: 'tok-cvnet-2',
+      email: 'alice@example.org',
+      serviceInviteCode: 'inv-99',
+    });
+    completeRegistration.mockResolvedValueOnce({
+      kind: 'error',
+      status: 401,
+      code: 'sso_token_invalid',
+      body: { error_code: 'sso_token_invalid' },
+    });
+
+    render(<SSOPassphraseSetup />);
+    fillAndSubmit();
+
+    await waitFor(() => expect(completeRegistration).toHaveBeenCalledTimes(1));
+    expect(completeRegistration).toHaveBeenCalledWith(
+      'http://localhost:8080',
+      expect.objectContaining({
+        provider: 'cvnet',
+        ageAcknowledged: true,
+      })
+    );
+
+    const restart = await screen.findByRole('button', {
+      name: /sign in with concord voice again/i,
+    });
+    expect(screen.getByRole('button', { name: 'Back to sign in' })).toBeInTheDocument();
+    fireEvent.click(restart);
+    expect(useSSOStore.getState().state).toEqual({
+      phase: 'cvnet_consent',
+      intent: 'create',
+      serviceInviteCode: 'inv-99',
+    });
+  });
 });

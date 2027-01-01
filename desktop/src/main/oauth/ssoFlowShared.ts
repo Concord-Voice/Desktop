@@ -28,6 +28,7 @@ export type MainSSOSignInResult =
       refreshToken: string;
       sessionId: string;
       ageAssurance?: PendingSSOAgeAssurance;
+      existingAccountFallback?: true;
     }
   | (Omit<Extract<SSOSignInResult, { kind: 'mfa_challenge' }>, 'credentialOwner'> & {
       ageAssurance?: PendingSSOAgeAssurance;
@@ -66,10 +67,21 @@ function mapMfaChallenge(body: Record<string, unknown>, token: string): MainSSOS
     webauthnOptions: body.webauthn_options,
     defaultMethod: typeof body.default_method === 'string' ? body.default_method : undefined,
     ...(phoneMfa ? { phoneMfa } : {}),
+    ...(body.existing_account_fallback === true ? { existingAccountFallback: true as const } : {}),
   };
 }
 
-export function mapSessionResponse(body: Record<string, unknown>): MainSSOSignInResult {
+export interface MapSessionOptions {
+  /** Allow empty/absent `email` on `registration_required` (self-hosted EMAIL_POLICY=disabled). */
+  allowEmptyEmail?: boolean;
+  /** Disable `account_link_available` mapping (self-hosted forbids email-based auto-linking). */
+  allowAccountLink?: boolean;
+}
+
+export function mapSessionResponse(
+  body: Record<string, unknown>,
+  opts?: MapSessionOptions
+): MainSSOSignInResult {
   if (
     typeof body.access_token === 'string' &&
     body.access_token.length > 0 &&
@@ -83,26 +95,32 @@ export function mapSessionResponse(body: Record<string, unknown>): MainSSOSignIn
       accessToken: body.access_token,
       refreshToken: body.refresh_token,
       sessionId: body.session_id,
+      ...(body.existing_account_fallback === true
+        ? { existingAccountFallback: true as const }
+        : {}),
     };
   }
   if (typeof body.mfa_challenge_token === 'string' && body.mfa_challenge_token.length > 0) {
     return mapMfaChallenge(body, body.mfa_challenge_token);
   }
+  const hasValidEmail =
+    typeof body.email === 'string' || (opts?.allowEmptyEmail === true && body.email === undefined);
   if (
     // Invite-only servers answer a new account with `status` instead of the flag.
     (body.sso_registration_required === true || body.status === 'registration_required') &&
     typeof body.sso_token === 'string' &&
-    typeof body.email === 'string'
+    hasValidEmail
   ) {
     return {
       kind: 'sso_token',
       branch: 'new_user',
       ssoToken: body.sso_token,
-      email: body.email,
+      email: typeof body.email === 'string' ? body.email : '',
       name: typeof body.name === 'string' && body.name.length > 0 ? body.name : undefined,
     };
   }
   if (
+    opts?.allowAccountLink !== false &&
     body.account_link_available === true &&
     typeof body.sso_token === 'string' &&
     typeof body.masked_email === 'string'
@@ -130,7 +148,7 @@ export function logFlowFailure(prefix: string, stage: string, code: string): voi
 export interface Ceremony {
   fetchFn: typeof fetch;
   apiOrigin: string;
-  provider: 'apple' | 'google';
+  provider: 'apple' | 'google' | 'cvnet';
   binding: string;
 }
 
@@ -245,7 +263,15 @@ export function trackInvite(flowSignal: AbortSignal): InviteTracker {
   };
 }
 
-/** The error code for a refused request: an invite refusal by name, anything else as `fallback`. */
+const REFUSAL_CODE_MAP: Record<string, SSOSignInErrorCode> = {
+  service_invite_required: 'service_invite_required',
+  service_invite_invalid: 'service_invite_invalid',
+  sso_disabled_self_hosted: 'cvnet_sso_disabled',
+  oauth_email_unverified: 'oauth_email_unverified',
+  account_disabled: 'account_disabled',
+};
+
+/** The error code for a refused request: known refusal codes by name, anything else as `fallback`. */
 export async function refusalCode(
   res: Response,
   signal: AbortSignal,
@@ -256,7 +282,9 @@ export async function refusalCode(
     error_code?: unknown;
   } | null;
   const code = body?.error_code;
-  return code === 'service_invite_required' || code === 'service_invite_invalid' ? code : fallback;
+  return typeof code === 'string' && Object.hasOwn(REFUSAL_CODE_MAP, code)
+    ? REFUSAL_CODE_MAP[code]
+    : fallback;
 }
 
 /** Type constraint shared by AppleFlowError and GoogleFlowError. */

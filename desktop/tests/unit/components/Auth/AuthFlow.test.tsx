@@ -414,6 +414,13 @@ describe('AuthFlow', () => {
     ['sso_mfa_failed', /verification failed/i],
     ['service_invite_required', /invite code needed/i],
     ['service_invite_invalid', /invite code not accepted/i],
+    ['cvnet_sso_disabled', /concord voice sign-in is disabled/i],
+    ['cvnet_unavailable', /concord voice sign-in unavailable/i],
+    ['cvnet_verification_unavailable', /concord voice sign-in unavailable/i],
+    ['cvnet_exchange_rejected', /sign-in could not be verified/i],
+    ['cvnet_id_token_invalid', /sign-in could not be verified/i],
+    ['oauth_email_unverified', /email not verified/i],
+    ['account_disabled', /account disabled/i],
   ] as const)('SSO error screen maps %s to expected title', (code, expectedTitle) => {
     useSSOStore.getState().setState({
       phase: 'error',
@@ -424,6 +431,18 @@ describe('AuthFlow', () => {
     expect(screen.getByText(expectedTitle)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(useSSOStore.getState().state.phase).toBe('idle');
+  });
+
+  it('renders CVNetSSOConsent for cvnet_consent phase and authenticating panel with Cancel', () => {
+    useSSOStore.getState().setState({ phase: 'cvnet_consent', intent: 'sign_in' });
+    const { rerender } = render(<AuthFlow />);
+    expect(screen.getByRole('heading', { name: /with concord voice/i })).toBeInTheDocument();
+
+    useSSOStore.getState().setState({ phase: 'authenticating', provider: 'cvnet' });
+    rerender(<AuthFlow />);
+    expect(screen.getByRole('status')).toHaveTextContent(/waiting for sign-in/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
   });
 
   it('returns to connection selector when clicking Join Concord Voice in Self-Hosted view', async () => {

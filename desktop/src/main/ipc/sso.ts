@@ -95,6 +95,10 @@ import { loadGoogleClientSecret } from '../oauth/google/clientSecret';
 import { cancelActiveGoogleFlow, runGoogleSignIn } from '../oauth/google/googleFlow';
 import { googleTokenCall } from '../oauth/google/googleTokenCall';
 import { verifyGoogleIDToken } from '../oauth/google/idTokenVerifier';
+import { cancelActiveCVNetFlow, runCVNetSignIn } from '../oauth/cvnet/cvnetFlow';
+import { type CVNetOAuthRuntimePolicy } from '../oauth/cvnet/cvnetOidcPolicy';
+import { cvnetTokenCall } from '../oauth/cvnet/cvnetTokenCall';
+import { verifyCVNetIDToken } from '../oauth/cvnet/idTokenVerifier';
 import {
   PACKAGED_OAUTH_POLICY,
   resolveGoogleOAuthPolicy,
@@ -109,12 +113,14 @@ import type { MainSSOSignInResult } from '../oauth/ssoFlowShared';
 import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 import type { CredentialOwner } from '../ipcContract';
 import type {
+  CVNetSSOIntent,
   PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompleteRegistrationPayload,
   SSOCompletionErrorBody,
   SSOCompletionResult,
+  SSOProvider,
   SSOSignInResult,
 } from '../../shared/sso';
 import type { ConnectionId } from '../../shared/connectionIdentity';
@@ -190,7 +196,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 interface PendingSSOCompletion {
   apiBase: string;
   credentialOwner: CredentialOwner;
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   branch: 'new_user' | 'account_link';
   ssoToken: string;
   /** The connection document the sign-in ran for; stale once its generation moves. */
@@ -205,8 +211,9 @@ interface PendingSSOCompletion {
 interface PendingSSOMFA {
   apiBase: string;
   credentialOwner: CredentialOwner;
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   mfaChallengeToken: string;
+  existingAccountFallback?: true;
   /** The connection document the sign-in ran for; stale once its generation moves. */
   owner: OwnerBinding;
 }
@@ -220,7 +227,7 @@ interface PendingAgeAssuranceEntry {
   assurance: PendingSSOAgeAssurance;
 }
 
-/** One Apple/Google sign-in, captured in the admission tick. */
+/** One Apple/Google/CVNet sign-in, captured in the admission tick. */
 interface SignInContext {
   readonly id: ConnectionId;
   readonly owner: OwnerBinding;
@@ -228,7 +235,7 @@ interface SignInContext {
   readonly custody: ProfileCustody;
   readonly fetch: SessionFetch;
   readonly apiBase: string;
-  readonly provider: 'google' | 'apple';
+  readonly provider: SSOProvider;
   readonly credentialOwner: CredentialOwner;
 }
 
@@ -260,6 +267,32 @@ function resolveMainOAuthPolicy(): OAuthRuntimePolicy {
     devGoogleClientId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
     devAppleRedirectUri: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
   };
+}
+
+function resolveMainCVNetOAuthPolicy(): CVNetOAuthRuntimePolicy {
+  if (app?.isPackaged !== false) {
+    return PACKAGED_OAUTH_POLICY;
+  }
+  return {
+    ...resolveMainOAuthPolicy(),
+    devCvnetAuthorizeOrigin: process.env.CONCORD_DEV_CVNET_AUTHORIZE_ORIGIN,
+  };
+}
+
+function parseCVNetSignInOptions(input: unknown): {
+  intent: CVNetSSOIntent;
+  serviceInviteCode?: string;
+} {
+  if (!isRecord(input)) throw new Error('Invalid CVNet SSO options');
+  if (input.intent !== 'sign_in' && input.intent !== 'create') {
+    throw new Error('Invalid CVNet SSO intent');
+  }
+  if (input.intent === 'sign_in' && input.serviceInviteCode !== undefined) {
+    throw new Error('Service invite code is not allowed for sign_in intent');
+  }
+  const serviceInviteCode =
+    input.intent === 'create' ? parseServiceInviteCode(input.serviceInviteCode) : undefined;
+  return { intent: input.intent, serviceInviteCode };
 }
 
 export function approvedApiBase(value: unknown): string | null {
@@ -294,8 +327,12 @@ function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
-function isProvider(value: unknown): value is 'google' | 'apple' {
+function isLinkableProvider(value: unknown): value is 'google' | 'apple' {
   return value === 'google' || value === 'apple';
+}
+
+function isProvider(value: unknown): value is SSOProvider {
+  return isLinkableProvider(value) || value === 'cvnet';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -318,14 +355,15 @@ function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegi
     isBoundedString(value.keyDerivationSalt, 1024) &&
     isBoundedString(value.publicKey, 8192) &&
     value.termsAccepted === true &&
-    value.privacyAccepted === true
+    value.privacyAccepted === true &&
+    (value.ageAcknowledged === undefined || typeof value.ageAcknowledged === 'boolean')
   );
 }
 
 function isCompleteLinkPayload(value: unknown): value is SSOCompleteLinkPayload {
   return (
     isRecord(value) &&
-    isProvider(value.provider) &&
+    isLinkableProvider(value.provider) &&
     isBoundedString(value.ssoToken, 8192) &&
     isLoginSecret(value.auth)
   );
@@ -608,9 +646,10 @@ export function registerSSOIPC(): void {
   const signInGeneration = new Map<ConnectionId, number>();
   // The connection that started the provider flow now in flight (one per provider
   // module); only it may cancel that flow.
-  const flowOwner: Record<'apple' | 'google', ConnectionId | null> = {
+  const flowOwner: Record<SSOProvider, ConnectionId | null> = {
     apple: null,
     google: null,
+    cvnet: null,
   };
 
   const discardPendingCompletion = (id: ConnectionId, completion: PendingSSOCompletion): void => {
@@ -638,11 +677,12 @@ export function registerSSOIPC(): void {
     // timeout: signIn refuses every other connection while this one owns it. Safe for
     // the flow's own reserve, whose 'credential-start' advance fires before signIn sets
     // flowOwner. A stale signIn's finally then no longer matches and leaves it alone.
-    for (const p of ['apple', 'google'] as const) {
+    for (const p of ['apple', 'google', 'cvnet'] as const) {
       if (flowOwner[p] !== id) continue;
       flowOwner[p] = null;
       if (p === 'apple') cancelActiveAppleFlow();
-      else cancelActiveGoogleFlow();
+      else if (p === 'google') cancelActiveGoogleFlow();
+      else cancelActiveCVNetFlow();
     }
     const loopback = active.get(id);
     if (loopback) {
@@ -698,6 +738,7 @@ export function registerSSOIPC(): void {
         accessToken: result.accessToken,
         sessionId: result.sessionId,
         credentialOwner: storedOwner,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
       };
     }
 
@@ -734,6 +775,7 @@ export function registerSSOIPC(): void {
         credentialOwner,
         provider: ctx.provider,
         mfaChallengeToken: result.mfaChallengeToken,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
         owner: ctx.owner,
       });
       if (result.ageAssurance) {
@@ -1044,6 +1086,7 @@ export function registerSSOIPC(): void {
       accessToken: tokens.accessToken,
       sessionId: tokens.sessionId,
       credentialOwner: storedOwner,
+      ...(mfa.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
     };
   };
 
@@ -1055,14 +1098,16 @@ export function registerSSOIPC(): void {
   const signIn = async (
     sender: ConnectionSender,
     requestedApiBase: unknown,
-    provider: 'apple' | 'google',
+    provider: SSOProvider,
     run: (
       apiBase: string,
       fetchFn: SessionFetch,
       onSession: (id: string | null) => void
     ) => Promise<MainSSOSignInResult>
   ): Promise<SSOSignInResult> => {
-    const channel = provider === 'apple' ? 'sso:appleSignIn' : 'sso:googleSignIn';
+    let channel = 'sso:googleSignIn';
+    if (provider === 'apple') channel = 'sso:appleSignIn';
+    else if (provider === 'cvnet') channel = 'sso:cvnetSignIn';
     const checked = senderApiBase(sender, requestedApiBase);
     if (!checked.ok) {
       // Fixed vocabulary; the supplied value is never echoed.
@@ -1111,11 +1156,12 @@ export function registerSSOIPC(): void {
   };
 
   /** Only the connection whose flow is in flight may cancel it (nothing in flight: a no-op). */
-  const cancelFlow = (sender: ConnectionSender, provider: 'apple' | 'google'): void => {
+  const cancelFlow = (sender: ConnectionSender, provider: SSOProvider): void => {
     const owner = flowOwner[provider];
     if (owner !== null && owner !== sender.ref.connectionId) return;
     if (provider === 'apple') cancelActiveAppleFlow();
-    else cancelActiveGoogleFlow();
+    else if (provider === 'google') cancelActiveGoogleFlow();
+    else cancelActiveCVNetFlow();
   };
 
   registerIpc(
@@ -1233,6 +1279,7 @@ export function registerSSOIPC(): void {
         public_key: payload.publicKey,
         terms_accepted: payload.termsAccepted,
         privacy_accepted: payload.privacyAccepted,
+        ...(payload.ageAcknowledged === true ? { age_acknowledged: true } : {}),
       });
     },
     { refusal: rejectUntrusted('sso:completeRegistration') }
@@ -1490,6 +1537,65 @@ export function registerSSOIPC(): void {
   );
 
   registerIpc('sso:googleCancel', 'connection-bound', (sender) => cancelFlow(sender, 'google'), {
+    method: 'on',
+    refusal: ignoreRefused,
+  });
+
+  registerIpc(
+    'sso:cvnetSignIn',
+    // Foreground primary only: a hidden view must not open the OS browser consent tab.
+    'app-global-mutate',
+    async (sender, _event, requestedApiBase: unknown, requestedOptions: unknown) => {
+      if (sender.service.kind !== 'selfhost') {
+        return { kind: 'error', code: 'sso_initiate_failed' } satisfies SSOSignInResult;
+      }
+      const options = parseCVNetSignInOptions(requestedOptions);
+      const oauthPolicy = resolveMainCVNetOAuthPolicy();
+      let allowedDevOrigin: string | null = null;
+      if (oauthPolicy.isPackaged === false && oauthPolicy.devCvnetAuthorizeOrigin) {
+        try {
+          allowedDevOrigin = new URL(oauthPolicy.devCvnetAuthorizeOrigin).origin;
+        } catch {
+          allowedDevOrigin = null;
+        }
+      }
+      return signIn(sender, requestedApiBase, 'cvnet', (apiBase, fetchFn, onSession) =>
+        runCVNetSignIn({
+          apiBase,
+          intent: options.intent,
+          serviceInviteCode: options.serviceInviteCode,
+          oauthPolicy,
+          controlPlaneFetch: controlPlaneFetch(
+            fetchFn,
+            apiBase,
+            `${apiBase}/api/v1/auth/sso/cvnet/session`,
+            onSession
+          ),
+          // CVNet OP /token is cookie-less by design — plain global fetch.
+          cvnetFetch: fetch,
+          openExternal: async (url: string) => {
+            let parsed: URL;
+            try {
+              parsed = new URL(url);
+            } catch {
+              throw new Error('sso_initiate_failed');
+            }
+            const isDevAllowed = allowedDevOrigin !== null && parsed.origin === allowedDevOrigin;
+            if (parsed.protocol !== 'https:' && !isDevAllowed) {
+              throw new Error('sso_initiate_failed');
+            }
+            await shell.openExternal(parsed.toString());
+          },
+          startLoopback,
+          cvnetTokenCall,
+          verifyIdToken: verifyCVNetIDToken,
+        })
+      );
+    },
+    { refusal: rejectUntrusted('sso:cvnetSignIn') }
+  );
+
+  registerIpc('sso:cvnetCancel', 'connection-bound', (sender) => cancelFlow(sender, 'cvnet'), {
     method: 'on',
     refusal: ignoreRefused,
   });

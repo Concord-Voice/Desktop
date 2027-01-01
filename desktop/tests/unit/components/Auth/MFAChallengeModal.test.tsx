@@ -1757,5 +1757,21 @@ describe('MFAChallengeModal', () => {
       );
       timeout.mockRestore();
     });
+
+    it('shows existing-account fallback notice for sso_login challenges', () => {
+      render(<MFAChallengeModal />);
+      act(() => {
+        void useMFAChallengeStore
+          .getState()
+          .showChallenge('tok-cvnet-fallback', ['totp'], 'sso_login', [], {
+            provider: 'cvnet',
+            credentialOwner: 99,
+            existingAccountFallback: true,
+          });
+      });
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /you already have an account here\. signing you in instead\./i
+      );
+    });
   });
 });
