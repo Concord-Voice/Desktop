@@ -10,6 +10,7 @@ import {
 } from '../../types/server';
 import { apiFetch } from '../../services/system/apiClient';
 import { apiPath } from '../../services/system/apiPath';
+import { parseServiceCode } from '../../../shared/serviceCodes';
 import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
@@ -358,7 +359,19 @@ export const useInviteStore = wrapStore(
 
         getInviteInfo: async (code: string) => {
           try {
-            const res = await apiFetch(`/api/v1/invites/${encodeURIComponent(code)}`);
+            let res = await apiFetch('/api/v1/invites/preview', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ code }),
+            });
+            // Fall back to legacy path GET only when an older server lacks POST /preview
+            // and the code is a legacy bare code (never structured or unknown cv*. envelopes).
+            if (
+              (res.status === 404 || res.status === 405) &&
+              parseServiceCode(code, 'community_invite').status === 'legacy'
+            ) {
+              res = await apiFetch(`/api/v1/invites/${encodeURIComponent(code)}`);
+            }
             if (!res.ok) {
               const data = await res.json();
               throw new Error(data.error || 'Invalid invite code');

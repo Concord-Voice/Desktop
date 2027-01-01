@@ -18,16 +18,20 @@ import type {
 } from '../../shared/connectionIdentity';
 import {
   MAX_NOTIFICATION_TITLE_LENGTH,
+  PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
   PRESENTATION_PUBLISH,
+  PRESENTATION_ROUTE_ACTION,
   PRESENTATION_UPDATED,
   sanitizePresentationText,
   validatePresentationActivateTarget,
   validatePresentationNotify,
   validatePresentationPublish,
+  validatePresentationRouteAction,
+  type PresentationActionEvent,
   type PresentationNavigateEvent,
   type PresentationSnapshot,
 } from '../../shared/presentationIndex';
@@ -263,6 +267,28 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
         entityId: target.entityId,
       };
       deps.sendToConnection(refOf(live), PRESENTATION_NAVIGATE, event);
+      return true;
+    },
+    { refusal: () => false }
+  );
+
+  registerIpc(
+    PRESENTATION_ROUTE_ACTION,
+    CHANNEL_CLASSES[PRESENTATION_ROUTE_ACTION],
+    (_sender: ConnectionSender, _event: IpcMainInvokeEvent, raw: unknown): boolean => {
+      const payload = validatePresentationRouteAction(raw);
+      if (payload === null) return false;
+      const live = liveConnections().find(
+        (record) => record.serviceId === payload.serviceId && record.state !== 'disposed'
+      );
+      if (!live) return false;
+      if (!deps.activateConnection(payload.serviceId)) return false;
+      const event: PresentationActionEvent = {
+        serviceId: payload.serviceId,
+        action: payload.action,
+        ...(payload.code !== undefined ? { code: payload.code } : {}),
+      };
+      deps.sendToConnection(refOf(live), PRESENTATION_ACTION, event);
       return true;
     },
     { refusal: () => false }

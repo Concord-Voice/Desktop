@@ -61,11 +61,13 @@ import {
   resetPresentationIpcForTesting,
 } from '../../../../src/main/ipc/presentation';
 import {
+  PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
   PRESENTATION_PUBLISH,
+  PRESENTATION_ROUTE_ACTION,
   PRESENTATION_UPDATED,
   type PresentationSnapshot,
 } from '../../../../src/shared/presentationIndex';
@@ -237,6 +239,71 @@ describe('main/ipc/presentation', () => {
 
     notif.emit('click');
     expect(focusShellWindow).not.toHaveBeenCalled();
+    expect(activateConnection).not.toHaveBeenCalled();
+    expect(sendToConnection).not.toHaveBeenCalled();
+  });
+
+  it('routes presentation:routeAction from foreground to a live target with optional code', () => {
+    const { saasWc, hostWc, hostSvc, hostConn } = setupTwoConnections();
+    const routeAction = mocks.handlers.get(PRESENTATION_ROUTE_ACTION)!;
+
+    // Background view is refused.
+    expect(
+      routeAction(eventFor(hostWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'create-server',
+      })
+    ).toBe(false);
+    expect(activateConnection).not.toHaveBeenCalled();
+
+    // Invalid payload is refused.
+    expect(
+      routeAction(eventFor(saasWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'not-an-action',
+      })
+    ).toBe(false);
+    expect(activateConnection).not.toHaveBeenCalled();
+
+    // `code` is rejected for `create-server`.
+    expect(
+      routeAction(eventFor(saasWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'create-server',
+        code: 'AbCd2345',
+      })
+    ).toBe(false);
+    expect(activateConnection).not.toHaveBeenCalled();
+
+    // Valid target activates and sends presentation:action with code prefill.
+    expect(
+      routeAction(eventFor(saasWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'join-server',
+        code: 'cvci1.11111111-1111-4111-8111-111111111111.my-guild',
+      })
+    ).toBe(true);
+    expect(activateConnection).toHaveBeenCalledWith(hostSvc.serviceId);
+    expect(sendToConnection).toHaveBeenCalledWith(
+      { connectionId: hostConn.connectionId, generation: hostConn.generation },
+      PRESENTATION_ACTION,
+      {
+        serviceId: hostSvc.serviceId,
+        action: 'join-server',
+        code: 'cvci1.11111111-1111-4111-8111-111111111111.my-guild',
+      }
+    );
+
+    // Disposed target is refused.
+    sendToConnection.mockClear();
+    activateConnection.mockClear();
+    hostConn.state = 'disposed';
+    expect(
+      routeAction(eventFor(saasWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'create-server',
+      })
+    ).toBe(false);
     expect(activateConnection).not.toHaveBeenCalled();
     expect(sendToConnection).not.toHaveBeenCalled();
   });

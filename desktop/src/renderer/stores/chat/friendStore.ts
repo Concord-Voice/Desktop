@@ -13,6 +13,7 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import type { PresenceStatus } from './memberStore';
 import type { ServerTag } from '../../types/server';
 import { PresenceStatusSchema } from '../../types/ws-events';
+import { parseServiceCode } from '../../../shared/serviceCodes';
 
 // ── API response DTOs (server → client) ────────────────────────────────
 // The control-plane returns snake_case. These types describe what we
@@ -54,6 +55,8 @@ interface ApiFriendRequestDTO {
 interface ApiFriendCodeDTO {
   id: string;
   code: string;
+  structured_code?: string;
+  service_id?: string;
   max_uses: number | null;
   use_count: number;
   expires_at: string | null;
@@ -84,6 +87,7 @@ interface ApiFriendCodePreviewResponse extends ApiErrorBody {
   username?: string;
   display_name?: string;
   avatar_url?: string;
+  service_id?: string;
   valid: boolean;
 }
 
@@ -122,6 +126,8 @@ export interface Friend {
 export interface FriendCode {
   id: string;
   code: string;
+  structuredCode?: string;
+  serviceId?: string;
   maxUses: number | null;
   useCount: number;
   expiresAt: string | null;
@@ -222,10 +228,10 @@ export const FRIEND_CODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 function assertValidFriendCode(code: string): string {
   const trimmed = code.trim();
-  if (!FRIEND_CODE_RE.test(trimmed)) {
-    throw new Error('Invalid friend code');
-  }
-  return trimmed;
+  const parsed = parseServiceCode(trimmed, 'friend_code');
+  if (parsed.status === 'structured') return parsed.raw;
+  if (parsed.status === 'legacy' || FRIEND_CODE_RE.test(trimmed)) return trimmed;
+  throw new Error('Invalid friend code');
 }
 
 let friendFetchGeneration = 0;
@@ -459,6 +465,8 @@ export const useFriendStore = wrapStore(
             const codes: FriendCode[] = (data.friend_codes || []).map((fc) => ({
               id: fc.id,
               code: fc.code,
+              structuredCode: fc.structured_code,
+              serviceId: fc.service_id,
               maxUses: fc.max_uses,
               useCount: fc.use_count,
               expiresAt: fc.expires_at,
@@ -496,6 +504,8 @@ export const useFriendStore = wrapStore(
           const code: FriendCode = {
             id: fc.id,
             code: fc.code,
+            structuredCode: fc.structured_code,
+            serviceId: fc.service_id,
             maxUses: fc.max_uses,
             useCount: fc.use_count,
             expiresAt: fc.expires_at,
@@ -530,7 +540,17 @@ export const useFriendStore = wrapStore(
 
         previewFriendCode: async (code: string) => {
           const validCode = assertValidFriendCode(code);
-          const response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}`);
+          let response = await apiFetch('/api/v1/friends/codes/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: validCode }),
+          });
+          if (
+            (response.status === 404 || response.status === 405) &&
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
+          ) {
+            response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}`);
+          }
           if (!response.ok) {
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Invalid friend code');
@@ -552,9 +572,19 @@ export const useFriendStore = wrapStore(
 
         claimFriendCode: async (code: string) => {
           const validCode = assertValidFriendCode(code);
-          const response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}/claim`, {
+          let response = await apiFetch('/api/v1/friends/codes/claim', {
             method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: validCode }),
           });
+          if (
+            (response.status === 404 || response.status === 405) &&
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
+          ) {
+            response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}/claim`, {
+              method: 'POST',
+            });
+          }
           if (!response.ok) {
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Failed to claim friend code');

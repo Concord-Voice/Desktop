@@ -171,6 +171,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'presentation:publish': 'connection-bound',
   'presentation:getSnapshot': 'connection-bound',
   'presentation:activateTarget': 'app-global-mutate',
+  'presentation:routeAction': 'app-global-mutate',
   'presentation:notify': 'connection-bound',
   'spa:requestSelfHeal': 'connection-bound',
   // Contract v43: the security-key window is a modal child of the shared shell, so a

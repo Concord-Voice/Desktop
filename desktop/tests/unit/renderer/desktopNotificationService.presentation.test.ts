@@ -20,6 +20,7 @@ describe('desktopNotificationService presentation bridge', () => {
     globalThis.electron = originalElectron;
     usePresentationStore.getState().reset();
     _resetBootConnectionForTesting();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

@@ -89,20 +89,20 @@ describe('AddFriendModal', () => {
 
   it('renders friend code input field', () => {
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    expect(screen.getByPlaceholderText('Enter 8-character code...')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Enter friend code...')).toBeInTheDocument();
   });
 
   it('accepts friend code input', () => {
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...') as HTMLInputElement;
+    const input = screen.getByPlaceholderText('Enter friend code...') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'ABCD1234' } });
     expect(input.value).toBe('ABCD1234');
   });
 
-  it('has maxLength of 8 on friend code input', () => {
+  it('has maxLength of 128 on friend code input', () => {
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
-    expect(input.getAttribute('maxLength')).toBe('8');
+    const input = screen.getByPlaceholderText('Enter friend code...');
+    expect(input.getAttribute('maxLength')).toBe('128');
   });
 
   it('previews friend code when 8 characters entered', async () => {
@@ -113,7 +113,7 @@ describe('AddFriendModal', () => {
     });
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'ABCD1234' } });
     await vi.waitFor(() => {
       expect(mockPreview).toHaveBeenCalledWith('ABCD1234');
@@ -128,7 +128,7 @@ describe('AddFriendModal', () => {
     });
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'ABCD1234' } });
     await vi.waitFor(() => {
       expect(screen.getByText('Send Friend Request')).toBeInTheDocument();
@@ -140,7 +140,7 @@ describe('AddFriendModal', () => {
     const mockPreview = vi.fn().mockResolvedValue({ valid: false });
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'EXPIRED8' } });
     await vi.waitFor(() => {
       expect(screen.getByText('This code is expired or has been used')).toBeInTheDocument();
@@ -162,7 +162,7 @@ describe('AddFriendModal', () => {
       claimFriendCode: mockClaim,
     });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'ABCD1234' } });
     await vi.waitFor(() => {
       expect(screen.getByText('Send Friend Request')).toBeInTheDocument();
@@ -416,8 +416,8 @@ describe('AddFriendModal', () => {
     mockApiFetch.mockResolvedValue({ ok: true });
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
-    fireEvent.change(input, { target: { value: 'SRVRINV1' } });
+    const input = screen.getByPlaceholderText('Enter friend code...');
+    fireEvent.change(input, { target: { value: 'SRVRJNV2' } });
     await vi.waitFor(() => {
       expect(
         screen.getByText(
@@ -432,7 +432,7 @@ describe('AddFriendModal', () => {
     mockApiFetch.mockResolvedValue({ ok: false });
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'INVALID1' } });
     await vi.waitFor(() => {
       expect(screen.getByText('Code not found')).toBeInTheDocument();
@@ -444,7 +444,7 @@ describe('AddFriendModal', () => {
     mockApiFetch.mockRejectedValue(new Error('network failure'));
     useFriendStore.setState({ previewFriendCode: mockPreview });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'FAILCODE' } });
     await vi.waitFor(() => {
       expect(screen.getByText('Invalid code')).toBeInTheDocument();
@@ -475,7 +475,7 @@ describe('AddFriendModal', () => {
       claimFriendCode: mockClaim,
     });
     render(<AddFriendModal isOpen={true} onClose={mockOnClose} />);
-    const input = screen.getByPlaceholderText('Enter 8-character code...');
+    const input = screen.getByPlaceholderText('Enter friend code...');
     fireEvent.change(input, { target: { value: 'BOBCODE1' } });
     await vi.waitFor(() => {
       expect(screen.getByText('Send Friend Request')).toBeInTheDocument();

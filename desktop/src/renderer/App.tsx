@@ -35,8 +35,10 @@ import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
 import JoinServerModal from './components/Servers/JoinServerModal';
+import CreateServerModal from './components/Servers/CreateServerModal';
 import CommunityEntryPage from './components/Servers/CommunityEntryPage';
 import AddFriendModal from './components/DirectMessages/AddFriendModal';
+import { usePresentationStore } from './stores/ui/presentationStore';
 import SSOEagerUnlock from './components/Auth/SSOEagerUnlock';
 import { useAuthStore } from './stores/auth/authStore';
 import { useSettingsNavStore } from './stores/ui/settingsNavStore';
@@ -739,6 +741,9 @@ function App() {
     return () => clientConfigService.stop();
   }, []);
 
+  const pendingPresentationAction = usePresentationStore((s) => s.pendingAction);
+  const clearPresentationAction = usePresentationStore((s) => s.clearPendingAction);
+
   if (isRestoring) {
     return (
       <ContextMenuProvider>
@@ -778,30 +783,59 @@ function App() {
           <MFAChallengeModal />
           <AttestationFailedModalHost />
           <ChangelogModalHost />
+          <CreateServerModal
+            isOpen={pendingPresentationAction?.action === 'create-server' && deepLinkSessionReady}
+            onClose={() => clearPresentationAction()}
+            onSuccess={(server) => {
+              useServerStore.getState().setActiveServer(server.id);
+              useAuthStore.getState().setCommunityEntryPending(false);
+              clearPresentationAction();
+              navigate('/app');
+            }}
+          />
           <JoinServerModal
-            isOpen={!!deepLinkInviteCode && isDeepLinkInviteOpen && deepLinkSessionReady}
-            initialCode={deepLinkInviteCode}
+            isOpen={
+              ((!!deepLinkInviteCode && isDeepLinkInviteOpen) ||
+                pendingPresentationAction?.action === 'join-server') &&
+              deepLinkSessionReady
+            }
+            initialCode={
+              pendingPresentationAction?.action === 'join-server'
+                ? (pendingPresentationAction.code ?? null)
+                : deepLinkInviteCode
+            }
             onClose={() => {
               setIsDeepLinkInviteOpen(false);
               setDeepLinkInviteCode(null);
+              if (pendingPresentationAction?.action === 'join-server') clearPresentationAction();
             }}
             onSuccess={(server) => {
               useServerStore.getState().setActiveServer(server.id);
               useAuthStore.getState().setCommunityEntryPending(false);
               setIsDeepLinkInviteOpen(false);
               setDeepLinkInviteCode(null);
+              if (pendingPresentationAction?.action === 'join-server') clearPresentationAction();
               navigate('/app');
             }}
           />
           <AddFriendModal
-            isOpen={!!deepLinkFriendCode && isDeepLinkFriendOpen && deepLinkSessionReady}
-            initialCode={deepLinkFriendCode}
+            isOpen={
+              ((!!deepLinkFriendCode && isDeepLinkFriendOpen) ||
+                pendingPresentationAction?.action === 'add-friend') &&
+              deepLinkSessionReady
+            }
+            initialCode={
+              pendingPresentationAction?.action === 'add-friend'
+                ? (pendingPresentationAction.code ?? null)
+                : deepLinkFriendCode
+            }
             onClose={() => {
               setIsDeepLinkFriendOpen(false);
               // Clearing the code as well as the open flag is load-bearing: the
               // modal's prefill effect keys on [isOpen, initialCode], so a
               // retained code would not re-prefill a field the user had edited.
               setDeepLinkFriendCode(null);
+              if (pendingPresentationAction?.action === 'add-friend') clearPresentationAction();
             }}
           />
           {accessToken && !e2eeUnlockPending && !needsSSOUnlock && (

@@ -38,7 +38,7 @@ describe('InviteEmbed', () => {
 
   it('shows a neutral skeleton while loading (never sender-controlled text)', () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, async () => {
+      http.post(`${API_BASE}/api/v1/invites/preview`, async () => {
         await new Promise((r) => setTimeout(r, 50));
         return HttpResponse.json(validPreview);
       })
@@ -48,7 +48,9 @@ describe('InviteEmbed', () => {
   });
 
   it('renders the authoritative server name + Join once resolved', async () => {
-    server.use(http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)));
+    server.use(
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview))
+    );
     render(<InviteEmbed code="GHJKMNPQ" />);
     await waitFor(() => expect(screen.getByText('Acme HQ')).toBeInTheDocument());
     expect(screen.getByText(/7 members/i)).toBeInTheDocument();
@@ -57,7 +59,7 @@ describe('InviteEmbed', () => {
 
   it('shows an invalid state for valid:false', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () =>
+      http.post(`${API_BASE}/api/v1/invites/preview`, () =>
         HttpResponse.json({ ...validPreview, valid: false })
       )
     );
@@ -67,7 +69,7 @@ describe('InviteEmbed', () => {
 
   it('joins on click and shows Joined', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, () =>
         HttpResponse.json({ server: { id: 'server-1', name: 'Acme HQ' }, role: 'member' })
       )
@@ -82,7 +84,7 @@ describe('InviteEmbed', () => {
   // pass — reconciliation belongs in inviteStore.joinServer, not here.
   it('T3d: adds the joined server to serverStore.servers on click', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, () =>
         HttpResponse.json(
           {
@@ -121,7 +123,7 @@ describe('InviteEmbed', () => {
   // restatement of it.
   it('shows an error when the join fails', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, () =>
         HttpResponse.json({ error: 'Server is at capacity' }, { status: 503 })
       )
@@ -149,7 +151,7 @@ describe('InviteEmbed', () => {
       releaseFirst = resolve;
     });
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, async ({ request }) => {
         const body = (await request.json()) as { code: string };
         if (body.code === 'AAAAAAAA') {
@@ -187,7 +189,7 @@ describe('InviteEmbed', () => {
   // the caller level pinned that; only the store's own T3d/T3j did.
   it('shows no error when the outcome is abandoned', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, () => {
         // Switch ACCOUNT mid-flight by advancing authGeneration — NOT by
         // clearing the access token. `rotateAuthCredentials` replaces both
@@ -213,7 +215,9 @@ describe('InviteEmbed', () => {
     useServerStore.setState({
       servers: [{ id: INVITE_SERVER_ID, name: 'Acme HQ' }],
     } as never);
-    server.use(http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)));
+    server.use(
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview))
+    );
 
     render(<InviteEmbed code="GHJKMNPQ" />);
 
@@ -227,7 +231,9 @@ describe('InviteEmbed', () => {
     useServerStore.setState({
       servers: [{ id: 'some-other-server', name: 'Elsewhere' }],
     } as never);
-    server.use(http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)));
+    server.use(
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview))
+    );
 
     render(<InviteEmbed code="GHJKMNPQ" />);
 
@@ -244,7 +250,7 @@ describe('InviteEmbed', () => {
     } as never);
     const { server_id: _omitted, ...legacyPreview } = validPreview;
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(legacyPreview))
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(legacyPreview))
     );
 
     render(<InviteEmbed code="GHJKMNPQ" />);
@@ -259,7 +265,7 @@ describe('InviteEmbed', () => {
   it('surfaces the server reason for a failed join rather than guessing at expiry', async () => {
     useServerStore.setState({ servers: [] } as never);
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, () =>
         HttpResponse.json({ error: 'You are already a member of this server' }, { status: 409 })
       )
@@ -276,7 +282,7 @@ describe('InviteEmbed', () => {
 
   it('disables the Join button while joining', async () => {
     server.use(
-      http.get(`${API_BASE}/api/v1/invites/:code`, () => HttpResponse.json(validPreview)),
+      http.post(`${API_BASE}/api/v1/invites/preview`, () => HttpResponse.json(validPreview)),
       http.post(`${API_BASE}/api/v1/invites/join`, async () => {
         await new Promise((r) => setTimeout(r, 50));
         return HttpResponse.json({ server: { id: 'server-1', name: 'Acme HQ' }, role: 'member' });
