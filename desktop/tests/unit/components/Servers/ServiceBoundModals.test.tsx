@@ -134,8 +134,9 @@ describe('Service-bound modals (Self-Hosted#114)', () => {
     stubElectronCatalog([CVNET_ENTRY]);
     renderWithModal(<CreateServerModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
     await waitFor(() => {
-      expect(screen.queryByLabelText('Create server on')).toBeNull();
+      expect(globalThis.electron?.connection?.list).toHaveBeenCalledTimes(1);
     });
+    expect(screen.queryByLabelText('Create server on')).toBeNull();
   });
 
   it('shows the owning-service selector and routes CreateServerModal to another service', async () => {

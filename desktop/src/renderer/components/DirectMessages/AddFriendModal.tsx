@@ -56,6 +56,42 @@ const USER_SEARCH_MIN_CHARS = 2;
 type FriendCodeGate =
   { readonly kind: 'proceed' } | { readonly kind: 'stop'; readonly error?: string };
 
+function evaluateStructuredFriendCodeGate(
+  serviceUuid: string,
+  entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
+  effectiveServiceId: ServiceId | null,
+  localServiceId: ServiceId | null,
+  catalogLoaded: boolean
+): FriendCodeGate {
+  if (!catalogLoaded) return { kind: 'stop' };
+  const match = matchStructuredIssuer(entries, serviceUuid);
+  if (match.status === 'ambiguous') {
+    return {
+      kind: 'stop',
+      error:
+        'Multiple approved services advertise this server ID. Remove duplicate approvals in Connections before claiming this code.',
+    };
+  }
+  if (match.status === 'none') {
+    return {
+      kind: 'stop',
+      error:
+        'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.',
+    };
+  }
+  const matched = match.entry;
+  if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
+    return {
+      kind: 'stop',
+      error: `Selected service does not match this friend code's owner (${connectionDisplayLabel(matched)}).`,
+    };
+  }
+  if (localServiceId !== null && matched.serviceId !== localServiceId) {
+    return { kind: 'stop' };
+  }
+  return { kind: 'proceed' };
+}
+
 function evaluateFriendCodeGate(
   trimmed: string,
   parsed: ReturnType<typeof parseServiceCode>,
@@ -72,35 +108,19 @@ function evaluateFriendCodeGate(
     };
   }
   if (parsed.status === 'structured') {
-    if (!catalogLoaded) return { kind: 'stop' };
-    const match = matchStructuredIssuer(entries, parsed.serviceUuid);
-    if (match.status === 'ambiguous') {
-      return {
-        kind: 'stop',
-        error:
-          'Multiple approved services advertise this server ID. Remove duplicate approvals in Connections before claiming this code.',
-      };
-    }
-    if (match.status === 'none') {
-      return {
-        kind: 'stop',
-        error:
-          'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.',
-      };
-    }
-    const matched = match.entry;
-    if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
-      return {
-        kind: 'stop',
-        error: `Selected service does not match this friend code's owner (${connectionDisplayLabel(matched)}).`,
-      };
-    }
-    if (localServiceId !== null && matched.serviceId !== localServiceId) {
-      return { kind: 'stop' };
-    }
-    return { kind: 'proceed' };
+    return evaluateStructuredFriendCodeGate(
+      parsed.serviceUuid,
+      entries,
+      effectiveServiceId,
+      localServiceId,
+      catalogLoaded
+    );
   }
-  if (trimmed.length !== 8) return { kind: 'stop' };
+  if (trimmed.length !== 8) {
+    return /^cv[a-z]{2}1\./i.test(trimmed)
+      ? { kind: 'stop', error: 'Invalid code' }
+      : { kind: 'stop' };
+  }
   if (!FRIEND_CODE_RE.test(trimmed)) return { kind: 'stop', error: 'Invalid code' };
   if (switchingService) return { kind: 'stop' };
   return { kind: 'proceed' };
