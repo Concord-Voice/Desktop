@@ -263,9 +263,14 @@ cross-origin media fetches:
   a generation-fenced `presentation:navigate` event to that owning connection.
 - **Notifications and offline state:** Notifications sent through
   `presentation:notify` prefix self-hosted titles with the owning service label and
-  only focus the window or activate the owning connection on a real OS click. Offline
-  connections show per-item indicators and a shared `<output>` (implicit
-  `role="status"`) pill in the `ServerBar`.
+  only focus the window or activate the owning connection on a real OS click. Since
+  IPC contract **v57**, channel notifications carry an optional, validated
+  `channelId` on `presentation:notify` and `presentation:navigate` (restricted to
+  `kind: 'community'`) so clicking a channel notification opens that channel directly;
+  when running inside a released v55/v56 shell that rejects `channelId`, the renderer
+  retries once with the community-only target. Offline connections show per-item
+  indicators and a shared `<output>` (implicit `role="status"`) pill in the
+  `ServerBar`.
 
 ## Service-Bound Community Invites & Friend Codes
 

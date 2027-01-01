@@ -1,13 +1,15 @@
-// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55).
+// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55–v57).
 //
 //   presentation:publish        connection-bound  -> boolean (rate-limited, exact-key validated)
 //   presentation:getSnapshot    connection-bound  -> PresentationSnapshot
 //   presentation:activateTarget app-global-mutate -> boolean (foreground-only, switches + navigates)
-//   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate)
+//   presentation:routeAction    app-global-mutate -> boolean (foreground-only, routes modal action)
+//   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate, optional community channelId)
 //
 // Pushes:
 //   presentation:updated  -> PresentationSnapshot (broadcast to live primaries)
-//   presentation:navigate -> PresentationNavigateEvent (to the owning connection only, generation-fenced)
+//   presentation:navigate -> PresentationNavigateEvent (to the owning connection only, generation-fenced; optional channelId from presentation:notify)
+//   presentation:action   -> PresentationActionEvent (to the owning connection only, generation-fenced)
 
 import { Notification, type IpcMainInvokeEvent } from 'electron';
 import type {
@@ -186,7 +188,7 @@ function clearSubscriptions(): void {
   unsubscribers = [];
 }
 
-/** Register the four `presentation:*` IPC channels and lifecycle broadcasts. */
+/** Register the five `presentation:*` IPC channels and lifecycle broadcasts. */
 export function registerPresentationIpc(deps: PresentationIpcDeps): void {
   clearSubscriptions();
   publishBuckets.clear();

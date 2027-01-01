@@ -1455,4 +1455,78 @@ describe('channelStore expiration policy contract', () => {
     await useChannelStore.getState().fetchChannels('../admin');
     expect(useChannelStore.getState().error).toBe('API path segment must be a safe single segment');
   });
+
+  describe('setActiveChannelForServer', () => {
+    it('preserves target channel across cross-server fetchChannels without corrupting the previous server', async () => {
+      const targetChannels = [
+        { ...mockChannel, id: 'ch-default', server_id: 'srv-9', name: 'general', position: 0 },
+        { ...mockChannel, id: 'ch-notified', server_id: 'srv-9', name: 'alerts', position: 1 },
+      ];
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/srv-9/channels`, () =>
+          HttpResponse.json({ channels: targetChannels, next_cursor: null })
+        ),
+        http.get(`${API_BASE}/api/v1/servers/srv-9/channel-groups`, () =>
+          HttpResponse.json({ channel_groups: [], next_cursor: null })
+        )
+      );
+
+      useChannelStore.setState({
+        currentServerId: 'srv-prev',
+        activeChannelId: 'ch-prev',
+        lastChannelByServer: { 'srv-prev': 'ch-prev', 'srv-9': 'ch-default' },
+      });
+
+      useChannelStore.getState().setActiveChannelForServer('srv-9', 'ch-notified');
+
+      // Does not clobber the currently visible server's activeChannelId or lastChannelByServer
+      expect(useChannelStore.getState().activeChannelId).toBe('ch-prev');
+      expect(useChannelStore.getState().lastChannelByServer['srv-prev']).toBe('ch-prev');
+      expect(useChannelStore.getState().lastChannelByServer['srv-9']).toBe('ch-notified');
+
+      await useChannelStore.getState().fetchChannels('srv-9');
+
+      expect(useChannelStore.getState().lastChannelByServer['srv-prev']).toBe('ch-prev');
+      expect(useChannelStore.getState().activeChannelId).toBe('ch-notified');
+    });
+
+    it('updates activeChannelId immediately when the target server is already loaded', () => {
+      useChannelStore.setState({
+        currentServerId: 'srv-9',
+        activeChannelId: 'ch-default',
+        lastChannelByServer: { 'srv-9': 'ch-default' },
+      });
+
+      useChannelStore.getState().setActiveChannelForServer('srv-9', 'ch-notified');
+
+      expect(useChannelStore.getState().activeChannelId).toBe('ch-notified');
+      expect(useChannelStore.getState().lastChannelByServer['srv-9']).toBe('ch-notified');
+    });
+
+    it('preserves target channel on cold start when currentServerId is null', async () => {
+      const targetChannels = [
+        { ...mockChannel, id: 'ch-default', server_id: 'srv-9', name: 'general', position: 0 },
+        { ...mockChannel, id: 'ch-notified', server_id: 'srv-9', name: 'alerts', position: 1 },
+      ];
+      server.use(
+        http.get(`${API_BASE}/api/v1/servers/srv-9/channels`, () =>
+          HttpResponse.json({ channels: targetChannels, next_cursor: null })
+        ),
+        http.get(`${API_BASE}/api/v1/servers/srv-9/channel-groups`, () =>
+          HttpResponse.json({ channel_groups: [], next_cursor: null })
+        )
+      );
+
+      useChannelStore.setState({
+        currentServerId: null,
+        activeChannelId: null,
+        lastChannelByServer: {},
+      });
+
+      useChannelStore.getState().setActiveChannelForServer('srv-9', 'ch-notified');
+      await useChannelStore.getState().fetchChannels('srv-9');
+
+      expect(useChannelStore.getState().activeChannelId).toBe('ch-notified');
+    });
+  });
 });

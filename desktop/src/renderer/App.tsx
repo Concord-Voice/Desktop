@@ -71,7 +71,10 @@ import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 import './services/messaging/gifProvider';
 import { clientConfigService } from './services/system/clientConfigService';
 import { detectCodecCapabilities, prewarmWebRTC } from './services/voice/mediaCapabilities';
-import { useNotificationNavigationStore } from './stores/ui/notificationNavigationStore';
+import {
+  useNotificationNavigationStore,
+  type PendingNavigation,
+} from './stores/ui/notificationNavigationStore';
 import { usePresentationSync } from './hooks/ui/usePresentationSync';
 import { useServerStore } from './stores/chat/serverStore';
 import { useChannelStore } from './stores/chat/channelStore';
@@ -150,6 +153,25 @@ export function handleAppRootError() {
 function LaunchResetHost() {
   const { showResetModal, acknowledge } = useLaunchReset();
   return <SubscriptionResetModal open={showResetModal} onAcknowledge={acknowledge} />;
+}
+
+export function applyPendingNotificationNavigation(
+  nav: PendingNavigation,
+  navigate: (to: string) => void
+): void {
+  if (nav.type === 'channel' && nav.serverId) {
+    const serverStore = useServerStore.getState();
+    if (serverStore.activeServerId !== nav.serverId) {
+      serverStore.setActiveServer(nav.serverId);
+    }
+    if (nav.targetId) {
+      useChannelStore.getState().setActiveChannelForServer(nav.serverId, nav.targetId);
+    }
+    navigate('/app');
+  } else if (nav.type === 'dm') {
+    useDMStore.getState().setActiveConversation(nav.targetId);
+    navigate('/app/dms');
+  }
 }
 
 // ─── Authenticated Layout ──────────────────────────────────────────────
@@ -247,20 +269,7 @@ function AuthenticatedLayout() {
       const nav = state.pendingNavigation;
       if (!nav) return;
 
-      if (nav.type === 'channel' && nav.serverId) {
-        const serverStore = useServerStore.getState();
-        if (serverStore.activeServerId !== nav.serverId) {
-          serverStore.setActiveServer(nav.serverId);
-        }
-        if (nav.targetId) {
-          useChannelStore.getState().setActiveChannel(nav.targetId);
-        }
-        navigate('/app');
-      } else if (nav.type === 'dm') {
-        useDMStore.getState().setActiveConversation(nav.targetId);
-        navigate('/app/dms');
-      }
-
+      applyPendingNotificationNavigation(nav, navigate);
       useNotificationNavigationStore.getState().clearPendingNavigation();
     });
 

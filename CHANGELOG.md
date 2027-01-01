@@ -32,6 +32,8 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Fixes channel desktop notification clicks so they open the notified channel directly instead of only switching to its server.
+
 ### Fixed
 
 - **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.

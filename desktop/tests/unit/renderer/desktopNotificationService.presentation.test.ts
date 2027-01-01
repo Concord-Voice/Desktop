@@ -292,12 +292,6 @@ describe('desktopNotificationService presentation bridge', () => {
       serverId: 'srv-9',
     });
 
-    // Simulate App.tsx consuming pendingNavigation
-    if (nav?.type === 'channel' && nav.serverId && nav.targetId) {
-      useChannelStore.getState().setActiveChannel(nav.targetId);
-    }
-    expect(useChannelStore.getState().activeChannelId).toBe('ch-1');
-
     unmount();
   });
 
