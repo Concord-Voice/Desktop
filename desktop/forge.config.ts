@@ -292,7 +292,10 @@ const config: ForgeConfig = {
       // dist/renderer by Vite, and `assets/tray` reaches <Resources>/tray via
       // extraResource (resolveTrayIconPath reads process.resourcesPath when
       // packaged, and cwd/assets only in dev).
-      /^\/(src|tests|docs|scripts|tools|schemas|functions|public|assets|coverage|playwright-report|test-results|spikes)($|\/)/,
+      /^\/(src|tests|docs|scripts|tools|schemas|functions|public|assets|coverage|playwright-report|test-results|spikes|web)($|\/)/,
+      // The web client's build output (`npm run build:web`). The app never loads it, and
+      // verify-asar-payload.sh accepts anything under /dist, so this rule is the only guard.
+      /^\/dist\/web($|\/)/,
       // Private dependency adapters under tools/ are packaging inputs only;
       // their source and fixtures must never become application payload.
       // `spikes` was added by the payload-boundary guard's own finding on PR

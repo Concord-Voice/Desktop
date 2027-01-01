@@ -1,0 +1,80 @@
+.signup-age-gate {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding: 24px;
+}
+
+.signup-age-gate__card {
+  width: 100%;
+  max-width: 440px;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.signup-age-gate__title {
+  margin: 0 0 10px;
+  font-size: 1.375rem;
+}
+
+.signup-age-gate__intro,
+.signup-age-gate__note {
+  margin: 0 0 18px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.signup-age-gate__fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.4fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.signup-age-gate__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8125rem;
+}
+
+.signup-age-gate__field input {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.signup-age-gate__error {
+  margin: 0 0 12px;
+  font-size: 0.8125rem;
+  color: var(--danger);
+}
+
+.signup-age-gate__actions {
+  display: flex;
+  gap: 10px;
+}
+
+.signup-age-gate__submit {
+  width: 100%;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.signup-age-gate__cancel {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}

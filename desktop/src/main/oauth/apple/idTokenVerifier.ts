@@ -67,6 +67,8 @@ export async function verifyAppleIDToken(opts: {
   idToken: string;
   clientId: string;
   expectedNonce: string;
+  /** Audiences forbidden for the active origin (case-insensitive match). */
+  disallowedAudiences?: readonly string[];
   /**
    * Flow AbortSignal — cancels an in-flight JWKS fetch on sso:appleCancel /
    * window close / deadline, completing the single-AbortController teardown
@@ -76,6 +78,16 @@ export async function verifyAppleIDToken(opts: {
   /** Test seam: a local JWKS resolver. Production callers omit. */
   jwks?: jose.JWTVerifyGetKey;
 }): Promise<AppleIDTokenClaims> {
+  if (opts.signal?.aborted) {
+    throw new AppleFlowError('sso_cancelled', 'verify');
+  }
+  const isDisallowed = (value: string): boolean =>
+    opts.disallowedAudiences?.some((entry) => entry.toLowerCase() === value.toLowerCase()) ?? false;
+
+  if (!opts.clientId || isDisallowed(opts.clientId)) {
+    throw new AppleFlowError('apple_id_token_invalid', 'verify');
+  }
+
   let payload: jose.JWTPayload;
   currentFlowSignal = opts.signal;
   try {
@@ -111,6 +123,19 @@ export async function verifyAppleIDToken(opts: {
     }
   }
 
+  if (
+    typeof payload.aud !== 'string' ||
+    payload.aud !== opts.clientId ||
+    isDisallowed(payload.aud)
+  ) {
+    throw new AppleFlowError('apple_id_token_invalid', 'verify');
+  }
+  if (
+    payload.azp !== undefined &&
+    (typeof payload.azp !== 'string' || payload.azp !== opts.clientId || isDisallowed(payload.azp))
+  ) {
+    throw new AppleFlowError('apple_id_token_invalid', 'verify');
+  }
   if (payload.nonce !== opts.expectedNonce) {
     throw new AppleFlowError('apple_id_token_invalid', 'verify');
   }

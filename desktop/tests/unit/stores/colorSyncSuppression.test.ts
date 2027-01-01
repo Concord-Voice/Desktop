@@ -1,36 +1,44 @@
-import { setSyncSuppressed, isSyncSuppressed } from '@/renderer/stores/ui/colorSyncSuppression';
+import { describe, it, expect, beforeEach } from 'vitest';
+import {
+  isSyncSuppressed,
+  runWithSyncSuppressed,
+  setSyncSuppressed,
+} from '@/renderer/stores/ui/colorSyncSuppression';
 
-// The color-sync suppression flag was extracted from settingsStore into this
-// dependency-free leaf module so userStore can flip it via a static import
-// (avoiding the unawaited dynamic import('./settingsStore') that raced vitest
-// worker teardown). These tests cover the leaf's get/set round-trip.
 describe('colorSyncSuppression', () => {
-  // Module state is process-global; reset to the documented default after each
-  // test so ordering can't leak the flag between cases.
-  afterEach(() => setSyncSuppressed(false));
-
-  it('defaults to not suppressed', () => {
-    expect(isSyncSuppressed()).toBe(false);
-  });
-
-  it('reflects the value set via setSyncSuppressed', () => {
-    setSyncSuppressed(true);
-    expect(isSyncSuppressed()).toBe(true);
+  beforeEach(() => {
     setSyncSuppressed(false);
+  });
+
+  it('suppresses sync only inside runWithSyncSuppressed without altering draftSuppressed', () => {
+    expect(isSyncSuppressed()).toBe(false);
+
+    const value = runWithSyncSuppressed(() => {
+      expect(isSyncSuppressed()).toBe(true);
+      return 'ok';
+    });
+
+    expect(value).toBe('ok');
     expect(isSyncSuppressed()).toBe(false);
   });
 
-  it('exposes setSyncSuppressed and isSyncSuppressed as functions', () => {
-    expect(typeof setSyncSuppressed).toBe('function');
-    expect(typeof isSyncSuppressed).toBe('function');
+  it('keeps draftSuppressed active after remote adoption finishes', () => {
+    setSyncSuppressed(true);
+    runWithSyncSuppressed(() => {
+      expect(isSyncSuppressed()).toBe(true);
+    });
+    expect(isSyncSuppressed()).toBe(true);
   });
 
-  it('can be toggled repeatedly without throwing', () => {
-    expect(() => {
-      setSyncSuppressed(true);
-      setSyncSuppressed(false);
-      setSyncSuppressed(true);
-    }).not.toThrow();
-    expect(isSyncSuppressed()).toBe(true);
+  it('supports nested calls and resets depth if callback throws', () => {
+    expect(() =>
+      runWithSyncSuppressed(() => {
+        runWithSyncSuppressed(() => {
+          expect(isSyncSuppressed()).toBe(true);
+          throw new Error('boom');
+        });
+      })
+    ).toThrow('boom');
+    expect(isSyncSuppressed()).toBe(false);
   });
 });

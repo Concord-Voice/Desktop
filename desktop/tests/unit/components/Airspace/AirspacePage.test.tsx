@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '../../../test-utils';
+import { render, screen, fireEvent, waitFor } from '../../../test-utils';
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
@@ -7,6 +7,10 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useAgeStatusStore } from '@/renderer/stores/auth/ageStatusStore';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import AirspacePage from '@/renderer/components/Airspace/AirspacePage';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 
 const API_BASE = 'http://localhost:8080';
 
@@ -90,6 +94,31 @@ describe('AirspacePage', () => {
     expect(await screen.findByText('Hangar Two')).toBeInTheDocument();
   });
 
+  // A tag-filtered search can scan its page budget, keep nothing, and still
+  // return a cursor. That is not "no results": more listings may follow.
+  it('keeps Load more on an empty page that still has a continuation cursor', async () => {
+    server.use(
+      http.get(`${API_BASE}/api/v1/directory/servers`, ({ request }) => {
+        if (new URL(request.url).searchParams.get('cursor') === 'next-1') {
+          return HttpResponse.json({
+            servers: [listing('srv-2', 'Hangar Two')],
+            next_cursor: null,
+          });
+        }
+        return HttpResponse.json({ servers: [], next_cursor: 'next-1' });
+      })
+    );
+
+    render(<AirspacePage />);
+
+    expect(
+      await screen.findByText('No matches in this batch yet. Load more to keep searching.')
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Hangar Two')).toBeInTheDocument();
+    expect(screen.queryByText('No listed servers match your filters')).not.toBeInTheDocument();
+  });
+
   it('renders empty state with Clear filters button and error state with Retry', async () => {
     server.use(
       http.get(`${API_BASE}/api/v1/directory/servers`, () =>
@@ -146,5 +175,29 @@ describe('AirspacePage', () => {
     const clearBtn = screen.getByRole('button', { name: 'Clear filters' });
     fireEvent.click(clearBtn);
     expect(screen.getByLabelText('Search Airspace servers')).toHaveValue('');
+  });
+
+  it('leaves the route without querying the directory on a server without airspaceSupported', async () => {
+    let requested = false;
+    server.use(
+      http.get(`${API_BASE}/api/v1/directory/servers`, () => {
+        requested = true;
+        return HttpResponse.json({ servers: [], next_cursor: null });
+      })
+    );
+    useClientConfigStore.setState({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features: {},
+      }),
+    });
+
+    globalThis.history.replaceState({}, '', '/app/airspace');
+
+    render(<AirspacePage />);
+
+    await waitFor(() => expect(globalThis.location.pathname).toBe('/app'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requested).toBe(false);
   });
 });

@@ -13,6 +13,7 @@
  *
  */
 
+import { fetchWithPassword, stoppedMessage } from '../services/auth/confirmPassword';
 import { apiFetchInContext, type ApiRequestContext } from '../services/system/requestContext';
 import { classifyStepUpRefusal, type StepUpRefusal } from '../services/system/stepUpRefusal';
 
@@ -85,7 +86,9 @@ export class PrivacyApiError extends Error {
     status: number,
     code: PrivacyApiErrorCode = 'unknown',
     requiredOwnedServerIds?: string[],
-    stepUpRefusal?: StepUpRefusal
+    stepUpRefusal?: StepUpRefusal,
+    /** Why the app did not send the request, for the user. */
+    public readonly stopped?: string
   ) {
     const message = `erase-account failed with status ${status}`;
     super(message);
@@ -103,16 +106,15 @@ export class PrivacyApiError extends Error {
  * submission. 202 intentionally contains no email secret.
  */
 export async function eraseAccount(
-  request: AccountErasureRequest,
+  { password, ...request }: AccountErasureRequest,
   context?: ApiRequestContext
 ): Promise<AccountErasureResult> {
-  const response = await apiFetchInContext(
+  const response = await fetchWithPassword(
     '/api/v1/privacy/erase-account',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
-    },
+    'POST',
+    request,
+    'password',
+    password,
     context
   );
   if (response.status === 204) return { kind: 'erased' };
@@ -157,6 +159,7 @@ export async function eraseAccount(
     response.status,
     code,
     requiredOwnedServerIds,
-    classifyStepUpRefusal(response.status, body)
+    classifyStepUpRefusal(response.status, body),
+    stoppedMessage(response)
   );
 }

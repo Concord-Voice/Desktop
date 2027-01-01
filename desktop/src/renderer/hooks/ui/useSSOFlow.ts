@@ -17,7 +17,10 @@ import { useCallback } from 'react';
 import { useSSOStore, type SSOState } from '../../stores/auth/ssoStore';
 import {
   abandonSSOReservation,
+  cancelSSOFlow,
+  startCVNetSSOFlow,
   startSSOFlow,
+  type CVNetSSOSignInOptions,
   type SSOProvider,
   type SSOResult,
   type SSOCompletionResult,
@@ -116,7 +119,9 @@ async function admitVerifiedSSOMfaSession(
   // auth-store subscriber that sees a non-null access token also sees
   // needsSSOUnlock=true with this owner (no transient E2EE-bypass window). E2EE
   // unwrap stays passphrase-based via SSOEagerUnlock — never derived from MFA.
-  useE2EEStore.getState().setNeedsSSOUnlock(true, credentialOwner);
+  useE2EEStore.getState().setNeedsSSOUnlock(true, credentialOwner, {
+    existingAccountFallback: completion.existingAccountFallback,
+  });
 
   const admittedGeneration = useAuthStore
     .getState()
@@ -201,7 +206,9 @@ async function admitDirectSSOLogin(
   // so a synchronous auth-store subscriber cannot observe a non-null access token
   // with the gate still false and admit authenticated UI against a prior
   // account's ambient `ready`. See e2eeStore.ts for the two-flag MainApp gate.
-  useE2EEStore.getState().setNeedsSSOUnlock(true, result.credentialOwner);
+  useE2EEStore.getState().setNeedsSSOUnlock(true, result.credentialOwner, {
+    existingAccountFallback: result.existingAccountFallback,
+  });
 
   const admittedGeneration = useAuthStore
     .getState()
@@ -220,118 +227,197 @@ async function admitDirectSSOLogin(
   setState({ phase: 'idle' });
 }
 
-export function useSSOFlow(): { begin: (provider: SSOProvider) => Promise<void> } {
+interface RunSSOFlowArgs {
+  provider: SSOProvider;
+  serviceInviteCode?: string;
+  cvnetOptions?: CVNetSSOSignInOptions;
+  setState: (state: SSOState) => void;
+}
+
+function handleSSOError(err: unknown, args: RunSSOFlowArgs): void {
+  const message = err instanceof Error ? err.message : 'sso_failed';
+  if (message === 'sso_cancelled') {
+    args.setState({ phase: 'idle' });
+    return;
+  }
+  if (
+    args.provider === 'cvnet' &&
+    args.cvnetOptions &&
+    (message === 'service_invite_required' || message === 'service_invite_invalid')
+  ) {
+    args.setState({
+      phase: 'cvnet_consent',
+      intent: args.cvnetOptions.intent,
+      serviceInviteCode: args.cvnetOptions.serviceInviteCode,
+      error: message,
+    });
+    return;
+  }
+  args.setState({ phase: 'error', message });
+}
+
+function bridgeSSOMfaChallenge(
+  result: Extract<SSOResult, { kind: 'mfa_required' }>,
+  provider: SSOProvider,
+  reservationGeneration: number,
+  serverSelection: RuntimeServerSelection,
+  setState: (state: SSOState) => void
+): void {
+  // Bridge to the canonical MFA modal. The store records the SSO-side phase
+  // AND the global useMFAChallengeStore is loaded so MFAChallengeModal —
+  // mounted at the App root — picks up the challenge identically to the
+  // password path.
+  setState({ phase: 'mfa_required', mfaChallengeToken: result.mfaChallengeToken });
+  // Recorded before the challenge is published: the modal sends its token only
+  // to the server this flow reserved, and refuses it once selection moves on.
+  recordChallengeIssuer(result.mfaChallengeToken, serverSelection);
+  const webauthnOptions = webauthnOptionsOrNull(result.webauthnOptions, serverSelection.apiBase);
+  const challengeStore = useMFAChallengeStore.getState();
+  const challengeResult = challengeStore.showChallenge(
+    result.mfaChallengeToken,
+    methodsForOptions(result.methods ?? [], webauthnOptions),
+    'sso_login',
+    result.recoveryOnlyMethods,
+    // Retain the reserved owner when submitting the proof via sso:completeMFA.
+    {
+      provider,
+      credentialOwner: result.credentialOwner,
+      ...(result.existingAccountFallback ? { existingAccountFallback: true } : {}),
+    },
+    webauthnOptions,
+    { defaultMethod: result.defaultMethod, phoneMfa: result.phoneMfa }
+  );
+  challengeResult
+    .then((mfaResult) =>
+      handleSSOMfaResult(mfaResult, reservationGeneration, serverSelection, setState)
+    )
+    .catch((err: unknown) => {
+      try {
+        if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
+        const message = err instanceof Error ? err.message : 'sso_mfa_failed';
+        setState({ phase: 'error', message });
+      } catch (recoveryErr) {
+        console.error('SSO MFA error handler failed:', (recoveryErr as Error).message);
+      }
+    });
+}
+
+async function runSSOFlow(args: RunSSOFlowArgs): Promise<void> {
+  const { provider, serviceInviteCode, cvnetOptions, setState } = args;
+  // Reserve auth ownership synchronously, before the first await. This fences
+  // any password-login continuation that is still unwrapping keys or about to
+  // persist its refresh token.
+  useAuthStore.getState().clearAccessToken();
+  const reservationGeneration = useAuthStore.getState().authGeneration;
+  const serverSelection = captureRuntimeServerSelection();
+  setState({ phase: 'authenticating', provider });
+  useMFAChallengeStore.getState().clearChallenge();
+
+  try {
+    // Login-side: keep any queued `concord://invite/CODE` deep link (#2363).
+    await globalThis.electron?.clearTokens?.({ keepDeepLinks: true });
+    if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
+
+    const result =
+      provider === 'cvnet' && cvnetOptions
+        ? await startCVNetSSOFlow(serverSelection.apiBase, cvnetOptions)
+        : await startSSOFlow(
+            provider as Exclude<SSOProvider, 'cvnet'>,
+            serverSelection.apiBase,
+            serviceInviteCode
+          );
+    if (!reservationIsCurrent(reservationGeneration, serverSelection)) {
+      if (result.kind === 'logged_in') {
+        await discardDirectSSOSession(result, serverSelection);
+      }
+      return;
+    }
+
+    switch (result.kind) {
+      case 'logged_in':
+        await admitDirectSSOLogin(result, reservationGeneration, serverSelection, setState);
+        break;
+      case 'mfa_required':
+        bridgeSSOMfaChallenge(result, provider, reservationGeneration, serverSelection, setState);
+        break;
+      case 'register_required':
+        setState({
+          phase: 'register_required',
+          provider,
+          ssoToken: result.ssoToken,
+          email: result.email,
+          name: result.name,
+          serviceInviteCode,
+        });
+        break;
+      case 'link_available':
+        setState({
+          phase: 'link_required',
+          provider,
+          ssoToken: result.ssoToken,
+          maskedEmail: result.maskedEmail,
+        });
+        break;
+    }
+  } catch (e: unknown) {
+    if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
+    handleSSOError(e, args);
+  }
+}
+
+export function useSSOFlow(): {
+  /** `serviceInviteCode` is for a sign-up on an invite-only server. */
+  begin: (provider: Exclude<SSOProvider, 'cvnet'>, serviceInviteCode?: string) => Promise<void>;
+  /** Begin a consented service-scoped CVNet SSO ceremony on a self-hosted server. */
+  beginCVNet: (options: CVNetSSOSignInOptions) => Promise<void>;
+  /** Cancel an in-flight SSO flow and release any reserved credentials. */
+  cancel: () => void;
+} {
   const setState = useSSOStore((s) => s.setState);
 
   const begin = useCallback(
-    async (provider: SSOProvider): Promise<void> => {
-      // Reserve auth ownership synchronously, before the first await. This
-      // fences any password-login continuation that is still unwrapping keys
-      // or about to persist its refresh token. Main-process token storage is
-      // then cleared before SSO starts: if an older store IPC already landed,
-      // this clear follows it; if it has not, Login's generation guard stops it.
-      useAuthStore.getState().clearAccessToken();
-      const reservationGeneration = useAuthStore.getState().authGeneration;
-      const serverSelection = captureRuntimeServerSelection();
-      setState({ phase: 'authenticating', provider });
-      // A retry supersedes any MFA prompt from the prior reservation. Its
-      // promise resolves after the generation changed, so its continuation is
-      // fenced by reservationIsCurrent below.
-      useMFAChallengeStore.getState().clearChallenge();
-
-      try {
-        // Login-side: this runs immediately BEFORE startSSOFlow, so a
-        // `concord://invite/CODE` queued while the app was closed must survive
-        // it — click-invite-then-sign-in is the flow #2363 exists to repair.
-        await globalThis.electron?.clearTokens?.({ keepDeepLinks: true });
-        if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
-
-        const result = await startSSOFlow(provider, serverSelection.apiBase);
-        if (!reservationIsCurrent(reservationGeneration, serverSelection)) {
-          if (result.kind === 'logged_in') {
-            await discardDirectSSOSession(result, serverSelection);
-          }
-          return;
-        }
-
-        switch (result.kind) {
-          case 'logged_in':
-            await admitDirectSSOLogin(result, reservationGeneration, serverSelection, setState);
-            break;
-          case 'mfa_required': {
-            // Bridge to the canonical MFA modal. The store records the SSO-side
-            // phase (so AuthFlow / Login can render fall-back UI if needed) AND
-            // the global useMFAChallengeStore is loaded so MFAChallengeModal —
-            // mounted at the App root — picks up the challenge identically to
-            // the password path. Without this bridge, the SSO mfa_required
-            // branch sets a phase nothing renders against and the user is
-            // stranded.
-            setState({ phase: 'mfa_required', mfaChallengeToken: result.mfaChallengeToken });
-            // Recorded before the challenge is published: the modal sends its
-            // token only to the server this flow reserved, and refuses it once
-            // the selection has moved on.
-            recordChallengeIssuer(result.mfaChallengeToken, serverSelection);
-            const webauthnOptions = webauthnOptionsOrNull(
-              result.webauthnOptions,
-              serverSelection.apiBase
-            );
-            const challengeStore = useMFAChallengeStore.getState();
-            const challengeResult = challengeStore.showChallenge(
-              result.mfaChallengeToken,
-              methodsForOptions(result.methods ?? [], webauthnOptions),
-              'sso_login',
-              result.recoveryOnlyMethods,
-              // Retain the reserved owner when submitting the proof via sso:completeMFA.
-              { provider, credentialOwner: result.credentialOwner },
-              webauthnOptions,
-              { defaultMethod: result.defaultMethod, phoneMfa: result.phoneMfa }
-            );
-            challengeResult
-              .then((mfaResult) =>
-                handleSSOMfaResult(mfaResult, reservationGeneration, serverSelection, setState)
-              )
-              .catch((err: unknown) => {
-                // Defensive: if the .then handler itself throws (e.g., a
-                // store mutation throws), this .catch must not throw
-                // either — wrap the recovery in try/catch to guarantee
-                // no unhandled rejection escapes the floating promise
-                // chain.
-                try {
-                  if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
-                  const message = err instanceof Error ? err.message : 'sso_mfa_failed';
-                  setState({ phase: 'error', message });
-                } catch (recoveryErr) {
-                  console.error('SSO MFA error handler failed:', (recoveryErr as Error).message);
-                }
-              });
-            break;
-          }
-          case 'register_required':
-            setState({
-              phase: 'register_required',
-              provider,
-              ssoToken: result.ssoToken,
-              email: result.email,
-              name: result.name,
-            });
-            break;
-          case 'link_available':
-            setState({
-              phase: 'link_required',
-              provider,
-              ssoToken: result.ssoToken,
-              maskedEmail: result.maskedEmail,
-            });
-            break;
-        }
-      } catch (e: unknown) {
-        if (!reservationIsCurrent(reservationGeneration, serverSelection)) return;
-        const message = e instanceof Error ? e.message : 'sso_failed';
-        setState({ phase: 'error', message });
-      }
+    async (provider: Exclude<SSOProvider, 'cvnet'>, serviceInviteCode?: string): Promise<void> => {
+      await runSSOFlow({ provider, serviceInviteCode, setState });
     },
     [setState]
   );
 
-  return { begin };
+  const beginCVNet = useCallback(
+    async (options: CVNetSSOSignInOptions): Promise<void> => {
+      const normalizedInvite = options.serviceInviteCode?.trim() || undefined;
+      await runSSOFlow({
+        provider: 'cvnet',
+        serviceInviteCode: options.intent === 'create' ? normalizedInvite : undefined,
+        cvnetOptions: {
+          intent: options.intent,
+          ...(options.intent === 'create' && normalizedInvite
+            ? { serviceInviteCode: normalizedInvite }
+            : {}),
+        },
+        setState,
+      });
+    },
+    [setState]
+  );
+
+  const cancel = useCallback((): void => {
+    const current = useSSOStore.getState().state;
+    if (
+      current.phase === 'authenticating' ||
+      current.phase === 'register_required' ||
+      current.phase === 'link_required'
+    ) {
+      cancelSSOFlow(current.provider);
+    } else if (current.phase === 'mfa_required') {
+      const mfaProvider = useMFAChallengeStore.getState().ssoContext?.provider;
+      if (mfaProvider) cancelSSOFlow(mfaProvider);
+    }
+    // Fence any in-flight start*SSOFlow promise before clearing UI state.
+    useAuthStore.getState().clearAccessToken();
+    useMFAChallengeStore.getState().clearChallenge();
+    void abandonSSOReservation();
+    setState({ phase: 'idle' });
+  }, [setState]);
+
+  return { begin, beginCVNet, cancel };
 }

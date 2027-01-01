@@ -43,15 +43,19 @@ describe("path criteria", () => {
 });
 
 describe("escalation criterion (RC-3)", () => {
-  it("requires a red-team record that reports a CRITICAL or HIGH finding", () => {
-    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "Found P0: token reuse" })).toBe(true);
-    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "P1 only" })).toBe(true);
-    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "PROVEN — HIGH, CWE-287" })).toBe(true);
-    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "CRITICAL" })).toBe(true);
-    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "MEDIUM, P2" })).toBe(false);
+  it("requires a red-team record with a line-anchored structured marker", () => {
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "ESCALATE: P0: token reuse" })).toBe(true);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "  ESCALATE: P1 only" })).toBe(true);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "summary line\nSEVERITY: HIGH — CWE-287" })).toBe(true);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "SEVERITY: CRITICAL" })).toBe(true);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "no CRITICAL findings" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "CPU usage was HIGH" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "not P0" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "Found P0 in docs" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "SEVERITY: MEDIUM" })).toBe(false);
     expect(evaluateEscalation({ agentRole: "red-team", outputSummary: "ran at high effort" })).toBe(false);
-    expect(evaluateEscalation({ agentRole: "security-reviewer", outputSummary: "P0" })).toBe(false);
-    expect(evaluateEscalation({ agentRole: "code-reviewer", outputSummary: "P0" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "security-reviewer", outputSummary: "ESCALATE: P0" })).toBe(false);
+    expect(evaluateEscalation({ agentRole: "code-reviewer", outputSummary: "SEVERITY: P0" })).toBe(false);
     expect(evaluateEscalation(null)).toBe(false);
   });
 });
@@ -73,7 +77,7 @@ describe("evaluateActivationGate", () => {
   it("admits on RC-3 escalation", async () => {
     const decision = await evaluateActivationGate({
       ...base,
-      escalation: { agentRole: "red-team", outputSummary: "P0 open" },
+      escalation: { agentRole: "red-team", outputSummary: "ESCALATE: P0 open" },
       elicit: vi.fn(),
     });
     expect(decision).toMatchObject({ admitted: true, criterion: "RC-3" });

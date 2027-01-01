@@ -29,6 +29,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'concord-engine-probes-'))
 try {
   fs.mkdirSync(path.join(profile, 'engine'));
   fs.mkdirSync(path.join(profile, 'dialogs'));
+  fs.mkdirSync(path.join(profile, 'pip'));
   runProbe(
     executable,
     path.join(root, 'scripts/desktop-engine-probe/main.js'),
@@ -40,6 +41,13 @@ try {
     path.join(root, 'scripts/dialog-top-layer-probe'),
     [`--probe-profile=${path.join(profile, 'dialogs')}`],
     'PROBE PASS dialog-top-layer'
+  );
+  runProbe(
+    executable,
+    path.join(root, 'scripts/pip-child-window-probe'),
+    [`--probe-profile=${path.join(profile, 'pip')}`],
+    'PROBE PASS pip-child-window',
+    120_000
   );
   if (process.platform === 'darwin' || process.platform === 'win32') {
     fs.mkdirSync(path.join(profile, 'native-host'));

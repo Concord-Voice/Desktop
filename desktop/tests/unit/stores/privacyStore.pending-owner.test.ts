@@ -403,7 +403,19 @@ describe('privacyStore pending selection ownership', () => {
           .getState()
           .beginAuthLifecycle('test-successor-token', 'test-successor-session'),
     },
-    { name: 'replacement server', replace: () => setRuntimeServerBase('http://localhost:9090') },
+    {
+      name: 'replacement server',
+      replace: () => {
+        setRuntimeServerBase('http://localhost:9090');
+        useAuthStore
+          .getState()
+          .beginAuthLifecycle(
+            'test-replacement-token',
+            'test-replacement-session',
+            'http://localhost:9090'
+          );
+      },
+    },
     { name: 'a new selection of the same server', replace: () => setRuntimeServerBase(BASE) },
   ])('refuses to dispatch a queued selection for $name', async ({ replace }) => {
     usePrivacyStore.getState().scheduleDMPrivacy(0);
@@ -469,6 +481,13 @@ describe('privacyStore pending selection ownership', () => {
       expect(usePrivacyStore.getState().dmSaveError).toBeNull();
       expect(usePrivacyStore.getState().error).toBeNull();
       expect(usePrivacyStore.getState().settings.dmPrivacyLevel).toBe(2);
+      useAuthStore
+        .getState()
+        .beginAuthLifecycle(
+          'test-replacement-token',
+          'test-replacement-session',
+          'http://localhost:9090'
+        );
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       usePrivacyStore.getState().scheduleDMPrivacy(1);
       await advance();

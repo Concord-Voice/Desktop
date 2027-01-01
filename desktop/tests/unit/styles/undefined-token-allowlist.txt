@@ -49,8 +49,6 @@ src/renderer/components/Settings/LinkedAccountsList.css --danger-border
 src/renderer/components/Settings/MFA.css --background-secondary
 src/renderer/components/Settings/MFA.css --bg-input
 src/renderer/components/Settings/MFA.css --border-subtle
-src/renderer/components/Settings/MFA.css --font-mono
-src/renderer/components/Settings/MFA.css --warning-color
 src/renderer/components/Settings/NsfwContentGate.css --input-bg
 src/renderer/components/Settings/PresenceExceptions.css --elevation-high
 src/renderer/components/Settings/SettingsPage.css --accent-primary-rgb

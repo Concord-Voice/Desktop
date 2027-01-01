@@ -15,6 +15,7 @@ export interface Server {
   allow_embedded_content: boolean;
   allow_role_subscription_management?: boolean;
   allow_afterburner?: boolean;
+  afterburner_pool_state?: 'pledging' | 'activating' | 'active' | 'dissolving' | null;
   created_at: string;
   updated_at: string;
 }
@@ -188,6 +189,8 @@ export interface ServerInvite {
   id: string;
   server_id: string;
   code: string;
+  structured_code?: string;
+  service_id?: string;
   created_by: string;
   max_uses: number | null;
   use_count: number;
@@ -227,6 +230,8 @@ export interface InviteInfoResponse {
    * anonymous edge preview does not carry it and must not start.
    */
   server_id?: string;
+  service_id?: string;
+  structured_code?: string;
   server_name: string;
   server_icon: string | null;
   server_banner: string | null;

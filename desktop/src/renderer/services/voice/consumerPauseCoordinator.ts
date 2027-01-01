@@ -1,17 +1,13 @@
 /** A reason a remote consumer may be paused. Each maps to a scope below. */
-export type PauseReason = 'visibility' | 'ignis' | 'manual' | 'stream-mute';
+export type PauseReason = 'visibility' | 'ignis' | 'stream-mute';
 
 /**
  * Reason scope:
  *  - 'both'  → pause server forwarding (egress) AND local decode.
  *  - 'local' → pause local decode only (decoder relief; SFU keeps forwarding).
- *
- * 'manual' is an explicit external pause via voiceService.pauseConsumer/resumeConsumer
- * (today's sole caller: PiP ownership-transfer in pipSignalingProxy).
  */
 const REASON_SCOPE: Record<PauseReason, 'both' | 'local'> = {
   visibility: 'both',
-  manual: 'both',
   'stream-mute': 'both',
   ignis: 'local',
 };

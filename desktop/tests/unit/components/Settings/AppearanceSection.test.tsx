@@ -1,5 +1,7 @@
 import { act, render, screen, fireEvent } from '../../../test-utils';
-import { LayoutSection } from '@/renderer/components/Settings/AppearanceSection';
+import AppearanceSection, { LayoutSection } from '@/renderer/components/Settings/AppearanceSection';
+import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
+import { useSettingsStore } from '@/renderer/stores/ui/settingsStore';
 import { useLayoutStore } from '@/renderer/stores/ui/layoutStore';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
@@ -80,5 +82,24 @@ describe('AppearanceSection — Lock Interface (#188)', () => {
 
     expect(toggle).toBeDisabled();
     expect(screen.getByText('Unlock Interface to change sidebar layout settings.')).toBeVisible();
+  });
+});
+
+describe('AppearanceSection — Background atmosphere (#36)', () => {
+  it('is off, previews live when turned on, and reverts', () => {
+    resetAllStores();
+    useSettingsStore.getState().setBackgroundAtmosphere(false);
+    useDraftSettingsStore.getState().initialize();
+    const { container } = render(<AppearanceSection />);
+    const toggle = screen.getByRole('checkbox', { name: 'Background atmosphere' });
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(container.querySelector('.settings-preview-tile .atmosphere')).not.toBeNull();
+
+    act(() => useDraftSettingsStore.getState().revert());
+    expect(container.querySelector('.atmosphere')).toBeNull();
+    act(() => useDraftSettingsStore.getState().teardown());
   });
 });

@@ -2602,3 +2602,18 @@ describe("the 'none' password leg (#3456)", () => {
     expect(view.result.current.phase).toBe('idle');
   });
 });
+
+describe('allowedMethods filter', () => {
+  it('filters out totp and backup when allowedMethods is ["webauthn"]', async () => {
+    routes[READ] = () => readBody(['webauthn', 'totp'], 'totp', true);
+    const view = await mountReady({
+      ...BASE,
+      purpose: 'mfa_settings.totp_rotate',
+      allowBackup: true,
+      allowedMethods: ['webauthn'],
+    });
+
+    expect(view.result.current.methods).toEqual(['webauthn']);
+    expect(view.result.current.method).toBe('webauthn');
+  });
+});

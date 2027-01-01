@@ -49,19 +49,22 @@ vi.mock('@/renderer/components/Auth/RecoveryApprovalModal', () => ({
   default: () => <div data-testid="recovery-approval-modal" />,
 }));
 
-vi.mock('@/renderer/components/Settings/RecoveryCircle', () => ({
-  default: () => <div data-testid="recovery-circle" />,
-}));
-
 vi.mock('@/renderer/components/Settings/MFA.css', () => ({}));
 
 import MFATierSelector from '@/renderer/components/Settings/MFATierSelector';
 
 const defaultProps = {
-  activeMethods: ['totp'] as string[],
+  activeMethods: ['totp', 'webauthn'] as string[],
   recoveryOnlyMethods: [] as string[],
   backupCodesRemaining: 0,
-  webauthnCredentials: [],
+  webauthnCredentials: [
+    {
+      id: 'cred-1',
+      credential_name: 'YubiKey',
+      credential_type: 'hardware',
+      created_at: '2026-01-01T00:00:00Z',
+    },
+  ],
   backupEmail: '',
   onSetupTOTP: vi.fn(),
   onSetupWebAuthn: vi.fn(),
@@ -84,7 +87,7 @@ describe('MFATierSelector Reset TOTP modal — backup code path (regression)', (
     const user = userEvent.setup();
     render(<MFATierSelector {...defaultProps} />);
 
-    await user.click(screen.getByText('Reset'));
+    await user.click(screen.getByText('Revoke'));
     await user.type(screen.getByLabelText('Password'), 'mypassword');
     await screen.findByRole('button', { name: 'Use a backup code instead' });
 
@@ -101,7 +104,7 @@ describe('MFATierSelector Reset TOTP modal — backup code path (regression)', (
     const user = userEvent.setup();
     render(<MFATierSelector {...defaultProps} />);
 
-    await user.click(screen.getByText('Reset'));
+    await user.click(screen.getByText('Revoke'));
     await user.type(screen.getByLabelText('Password'), 'mypassword');
 
     await user.click(await screen.findByRole('button', { name: 'Use a backup code instead' }));

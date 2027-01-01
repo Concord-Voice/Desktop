@@ -17,6 +17,7 @@ import { getVoiceActionGeneration } from './voiceActionGeneration';
 import { releaseVoiceJoinWhenCapturesSettle } from './captureLeaseClient';
 import { dismissSoftPresence } from './softPresenceApi';
 import { voiceService } from './voiceService';
+import { VoiceJoinCancelledError } from './voiceJoinCancelledError';
 
 const COLD_START_PRIVACY_INTENT = { isMuted: true, isDeafened: false } as const;
 
@@ -154,12 +155,29 @@ export async function executeSoftDisconnectRejoin(): Promise<void> {
 
     const afterJoin = useVoiceStore.getState();
     if (afterJoin.captureDeclinedSeq !== declinedSeqBefore) {
-      afterJoin.updateSoftDisconnectPrompt({ mode: 'countdown', errorMessage: undefined });
+      afterJoin.updateSoftDisconnectPrompt({
+        mode:
+          prompt.fromUpdateRecovery || prompt.mode === 'update_recovery'
+            ? 'update_recovery'
+            : 'countdown',
+        errorMessage: undefined,
+      });
       return;
     }
 
     afterJoin.clearSoftDisconnectPrompt();
   } catch (err: unknown) {
+    // Leave during the rejoin: the prompt would stay on "rejoining" with nothing behind it.
+    const current = useVoiceStore.getState().softDisconnectPrompt;
+    if (
+      err instanceof VoiceJoinCancelledError &&
+      isSameAuthLifecycle(authSnapshot) &&
+      current?.mode === 'rejoining'
+    ) {
+      useVoiceStore.getState().clearSoftDisconnectPrompt();
+      return;
+    }
+
     if (isRejoinFenceStale(authSnapshot, voiceActionGeneration)) {
       return;
     }
@@ -200,4 +218,14 @@ export async function dismissSoftDisconnectSlot(): Promise<void> {
           expectedAuthGeneration: prompt.authGeneration,
         }
   );
+}
+
+/**
+ * Clear a post-update recovery prompt locally without calling the server-side
+ * `dismissSoftPresence` endpoint (the grace slot may already have expired).
+ */
+export function dismissUpdateRecoveryPrompt(): void {
+  const prompt = useVoiceStore.getState().softDisconnectPrompt;
+  if (!prompt?.fromUpdateRecovery && prompt?.mode !== 'update_recovery') return;
+  useVoiceStore.getState().clearSoftDisconnectPrompt();
 }

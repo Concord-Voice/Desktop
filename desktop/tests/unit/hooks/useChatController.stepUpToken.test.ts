@@ -14,6 +14,10 @@ import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 // mint refusal and a refused token do to the refusal slot, and the
 // stale-context guard across the mint round trip.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },
@@ -21,7 +25,15 @@ vi.mock('@/renderer/services/messaging/websocketService', () => ({
 vi.mock('@/renderer/hooks/messaging/useMessaging', () => ({
   useMessaging: () => ({ sendMessage: vi.fn(), sendDMMessage: vi.fn() }),
 }));
-vi.mock('@/renderer/services/e2ee/e2eeService', () => ({ e2eeService: { isInitialized: true } }));
+vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
+  e2eeService: {
+    isInitialized: true,
+    encryptForChannelWithVersion: vi.fn().mockResolvedValue({
+      ciphertext: 'enc-edit',
+      keyVersion: 2,
+    }),
+  },
+}));
 vi.mock('@/renderer/services/messaging/pinService', () => ({
   pinMessage: vi.fn(),
   unpinMessage: vi.fn(),
@@ -160,5 +172,109 @@ describe('useChatController password step-up token (#3509)', () => {
 
     expect(hook.result.current.deleteRefusal).toBeNull();
     expect(mockApiFetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('useChatController post-grace edit step-up', () => {
+  const dmCtx: ChatContext = { type: 'dm', id: 'dm-1' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApiFetch.mockReset();
+    resetAllStores();
+    useUserStore.setState({ user: mockUser });
+  });
+
+  it('mints a messages.edit token on channel edit refusal and retries PATCH with step_up_token', async () => {
+    useChatStore.getState().addMessage(channelCtx.id, {
+      ...mockMessage,
+      id: 'm1',
+      channel_id: channelCtx.id,
+    });
+    mockApiFetch
+      .mockResolvedValueOnce(json(403, PASSWORD_CHALLENGE))
+      .mockResolvedValueOnce(json(200, { step_up_token: 'edit-tok', expires_in: 60 }))
+      .mockResolvedValueOnce(
+        json(200, { message: { content: 'enc-edit', edited_at: '2026-01-01T00:00:00Z' } })
+      );
+
+    const hook = renderHook(({ c }) => useChatController(c), { initialProps: { c: channelCtx } });
+    await act(async () => {
+      await hook.result.current.editMessage('m1', 'edited text');
+    });
+    expect(hook.result.current.deleteRefusal).toMatchObject({
+      messageId: 'm1',
+      action: 'edit',
+      purpose: 'messages.edit',
+      view: { view: 'password' },
+    });
+
+    const outcome = await confirmAndSettle(hook, { currentPassword: FIXTURE_PW });
+    expect(outcome).toEqual({ kind: 'success' });
+    expect(hook.result.current.deleteRefusal).toBeNull();
+
+    const mintCall = mockApiFetch.mock.calls.find((call) => call[0] === MINT_PATH);
+    expect(JSON.parse((mintCall?.[1] as RequestInit).body as string)).toMatchObject({
+      purpose: 'messages.edit',
+    });
+    const retryInit = mockApiFetch.mock.calls[2][1] as RequestInit;
+    expect(mockApiFetch.mock.calls[2][0]).toBe('/api/v1/messages/m1');
+    expect(JSON.parse(retryInit.body as string)).toMatchObject({ step_up_token: 'edit-tok' });
+    expect(retryInit.body).not.toContain(FIXTURE_PW);
+  });
+
+  it('retries DM edit with mfa_code using dm.message_edit purpose', async () => {
+    useChatStore.getState().addMessage(dmCtx.id, {
+      ...mockMessage,
+      id: 'm1',
+      channel_id: dmCtx.id,
+    });
+    mockApiFetch
+      .mockResolvedValueOnce(
+        json(403, { delete_rate_limited: true, mfa_required: true, methods: ['totp'] })
+      )
+      .mockResolvedValueOnce(
+        json(200, { message: { content: 'enc-edit', edited_at: '2026-01-01T00:00:00Z' } })
+      );
+
+    const hook = renderHook(({ c }) => useChatController(c), { initialProps: { c: dmCtx } });
+    await act(async () => {
+      await hook.result.current.editMessage('m1', 'edited dm');
+    });
+    expect(hook.result.current.deleteRefusal).toMatchObject({
+      messageId: 'm1',
+      action: 'edit',
+      purpose: 'dm.message_edit',
+      view: { view: 'confirm', methods: ['totp'] },
+    });
+
+    const outcome = await confirmAndSettle(hook, { mfaCode: '123456' });
+    expect(outcome).toEqual({ kind: 'success' });
+    expect(mockApiFetch.mock.calls[1][0]).toBe('/api/v1/dm/conversations/dm-1/messages/m1');
+    expect(JSON.parse((mockApiFetch.mock.calls[1][1] as RequestInit).body as string)).toMatchObject(
+      { mfa_code: '123456' }
+    );
+  });
+
+  it('keeps password refusal on invalid mint password and clears slot on dismiss', async () => {
+    useChatStore.getState().addMessage(channelCtx.id, {
+      ...mockMessage,
+      id: 'm1',
+      channel_id: channelCtx.id,
+    });
+    mockApiFetch
+      .mockResolvedValueOnce(json(403, PASSWORD_CHALLENGE))
+      .mockResolvedValueOnce(json(403, { error: 'Invalid password' }));
+
+    const hook = renderHook(({ c }) => useChatController(c), { initialProps: { c: channelCtx } });
+    await act(async () => {
+      await hook.result.current.editMessage('m1', 'edited text');
+    });
+    const outcome = await confirmAndSettle(hook, { currentPassword: FIXTURE_PW });
+    expect(outcome).toEqual({ kind: 'refusal', refusal: { kind: 'invalidPassword' } });
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+
+    act(() => hook.result.current.dismissDeleteRefusal());
+    expect(hook.result.current.deleteRefusal).toBeNull();
   });
 });

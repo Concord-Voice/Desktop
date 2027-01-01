@@ -7,8 +7,8 @@ import {
   type StepUpSubmit,
   type StepUpSubmitOutcome,
 } from '../../hooks/auth/useStepUpFactor';
+import { fetchWithPassword } from '../../services/auth/confirmPassword';
 import {
-  apiFetchInContext,
   apiRequestContextIsCurrent,
   isAbortError,
   type ApiRequestContext,
@@ -114,13 +114,12 @@ async function regenerate(
   context: ApiRequestContext
 ): Promise<RegenerateResult> {
   try {
-    const res = await apiFetchInContext(
+    const res = await fetchWithPassword(
       '/api/v1/mfa/backup-codes/regenerate',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password, code: code ?? '' }),
-      },
+      'POST',
+      { code: code ?? '' },
+      'password',
+      password,
       context
     );
     const body: unknown = await res.json().catch(() => null);

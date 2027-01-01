@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '../../../test-utils';
 import EmailVerification from '@/renderer/components/Auth/EmailVerification';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import {
   resetRuntimeServerBase,
@@ -139,6 +140,31 @@ describe('EmailVerification', () => {
     await waitFor(() => expect(mockOnSuccess).toHaveBeenCalledOnce());
   });
 
+  it.each([
+    ['hosted', undefined, true],
+    ['self-hosted', 'self-hosted', false],
+  ])('Desktop#61: a %s registration sets communityEntryPending', async (_n, type, expected) => {
+    useClientConfigStore.setState({
+      serviceDescriptor: type
+        ? ({ service: { instanceType: type }, capabilities: {} } as never)
+        : null,
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: () =>
+        Promise.resolve({ access_token: 'tok', refresh_token: 'refresh', session_id: 'sess-1' }),
+    });
+
+    render(<EmailVerification onSuccess={mockOnSuccess} />);
+    screen.getAllByRole('textbox').forEach((input, i) => {
+      fireEvent.change(input, { target: { value: String(i + 1) } });
+    });
+
+    await waitFor(() => expect(mockOnSuccess).toHaveBeenCalledOnce());
+    expect(useAuthStore.getState().communityEntryPending).toBe(expected);
+    useClientConfigStore.setState({ serviceDescriptor: null });
+  });
+
   it('sets accessToken and emailVerified in auth store on success', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -165,6 +191,7 @@ describe('EmailVerification', () => {
 
   it('#86: publishes the confirmed user id as serverUserId', async () => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     const storeRefreshToken = vi.fn().mockResolvedValue(41);
     Object.defineProperty(globalThis, 'electron', {
       value: { ...globalThis.electron, storeRefreshToken },
@@ -193,6 +220,7 @@ describe('EmailVerification', () => {
 
   it('#86: omits serverUserId when the confirmation carries no usable user id', async () => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     const storeRefreshToken = vi.fn().mockResolvedValue(41);
     Object.defineProperty(globalThis, 'electron', {
       value: { ...globalThis.electron, storeRefreshToken },
@@ -218,6 +246,7 @@ describe('EmailVerification', () => {
     ['an over-length id', 'u'.repeat(257)],
   ])('#86: drops a serverUserId with %s and still admits the user', async (_label, badId) => {
     setRuntimeServerBase('https://origin-a.example');
+    seedPendingStore();
     // Mirrors main: a payload carrying a refused serverUserId is not stored.
     const storeRefreshToken = vi.fn(async (payload: { serverUserId?: string }) =>
       payload.serverUserId === undefined ? 41 : null
@@ -245,6 +274,7 @@ describe('EmailVerification', () => {
     const originAOwner = 101;
     const originBOwner = 202;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     let finishStore: (owner: number) => void = () => {
       throw new Error('Token-store resolver was not initialized.');
@@ -306,6 +336,7 @@ describe('EmailVerification', () => {
     const requestApiBase = 'https://origin-a.example';
     const originAOwner = 101;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     const clearTokensIfOwner = vi.fn().mockResolvedValue(true);
     const storeRefreshToken = vi.fn().mockImplementation(async () => {
@@ -340,6 +371,7 @@ describe('EmailVerification', () => {
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     const requestApiBase = 'https://origin-a.example';
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     let finishJson: (data: typeof MOCK_CONFIRM_SUCCESS) => void = () => {
       throw new Error('Response resolver was not initialized.');
@@ -383,11 +415,13 @@ describe('EmailVerification', () => {
     const requestApiBase = 'https://origin-a.example';
     const originAOwner = 101;
     setRuntimeServerBase(requestApiBase);
+    seedPendingStore();
 
     const clearTokensIfOwner = vi.fn().mockResolvedValue(true);
     const storeRefreshToken = vi.fn().mockImplementation(async () => {
       setRuntimeServerBase('https://origin-b.example');
       setRuntimeServerBase(requestApiBase);
+      seedPendingStore();
       return originAOwner;
     });
     Object.defineProperty(globalThis, 'electron', {
@@ -700,6 +734,80 @@ describe('EmailVerification', () => {
       expect(screen.getAllByText('Verification failed. Please try again.').length).toBeGreaterThan(
         0
       );
+    });
+  });
+
+  describe('cross-origin pending registration guards', () => {
+    it('refuses to confirm when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({ apiBase: 'https://other.example' });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      const inputs = screen.getAllByRole('textbox');
+      for (let i = 0; i < 6; i++) {
+        fireEvent.change(inputs[i], { target: { value: String(i + 1) } });
+      }
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(
+        screen.getAllByText(
+          'This pending registration belongs to a different server. Please start over.'
+        ).length
+      ).toBeGreaterThan(0);
+    });
+
+    it('refuses to resend when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({
+        apiBase: 'https://other.example',
+        codeExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+      });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Send new code' }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('refuses to cancel remotely when the pending registration belongs to another server', async () => {
+      usePendingRegistrationStore.setState({ apiBase: 'https://other.example' });
+
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockOnCancel).toHaveBeenCalledOnce();
+    });
+
+    it('rejects tampered pendingId values in setPending and on cancel', async () => {
+      usePendingRegistrationStore.getState().setPending({
+        pending_id: '../admin',
+        email: 'a@example.com',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        code_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+      expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+
+      usePendingRegistrationStore.setState({
+        pendingId: 'id?foo=1',
+        email: 'a@example.com',
+        apiBase: 'https://chat.concordvoice.signin',
+      });
+      render(<EmailVerification onSuccess={mockOnSuccess} onCancel={mockOnCancel} />);
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+      await waitFor(() => {
+        expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockOnCancel).toHaveBeenCalledOnce();
     });
   });
 });

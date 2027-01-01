@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useId, useSyncExternalStore } from 'react';
+import { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react';
 import {
   MessageSquare,
   Users,
@@ -9,6 +9,10 @@ import {
   Volume2,
   WifiOff,
 } from 'lucide-react';
+import { bootConnection } from '../../services/system/bootConnection';
+import { selectForeignDMs, usePresentationStore } from '../../stores/ui/presentationStore';
+import { mergeAndSortConversations } from './unifiedConversations';
+import type { PresentationDmEntry } from '../../../shared/presentationIndex';
 import {
   useDMStore,
   type DMConversation,
@@ -27,21 +31,15 @@ import ServerTagBadge from '../common/ServerTagBadge';
 import type { PresenceStatus } from '../../stores/chat/memberStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { subscribeSearchScopeInvalidations } from '../../services/messaging/searchService';
-import { apiFetch } from '../../services/system/apiClient';
-import {
-  apiRequestContextIsCurrent,
-  captureApiRequestContext,
-  type ApiRequestContext,
-} from '../../services/system/requestContext';
-import {
-  captureRuntimeServerSelection,
-  onRuntimeServerSelectionChange,
-} from '../../services/system/runtimeServerBase';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { errorMessage } from '../../utils/runtime/redactError';
-import { IDENTITY_MEDIA_TIMEOUT_MS, readIdentityMedia } from '../../utils/ui/identityMedia';
-import { useAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import {
+  useAuthenticatedGroupDmIconUrl,
+  useAuthenticatedMediaUrl,
+} from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { useImageContrastBackdrop } from '../../hooks/ui/useImageContrastBackdrop';
 import { describeMessagePreview, truncateSenderName } from '../../utils/messaging/messagePreview';
 import { identityInitialStyle, resolveUserAccentColors } from '../../utils/ui/schemeColors';
 import CreateGroupModal from './CreateGroupModal';
@@ -55,7 +53,7 @@ import Modal from '../ui/Modal';
 import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { AttributedPopover } from '../Layout/AttributedPopover';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from '../Voice/VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import {
   resolveDMCallParticipants,
@@ -75,60 +73,6 @@ interface ConversationAvatarProps {
   currentUserId: string;
   other?: DMParticipant;
   status: string;
-}
-
-interface GroupIconOwner {
-  conversationId: string;
-  source: string;
-  currentUserId: string;
-  context: ApiRequestContext;
-  controller: AbortController;
-  disposed: boolean;
-  objectUrl: string | null;
-}
-
-interface LoadedGroupIcon {
-  owner: GroupIconOwner;
-  url: string;
-}
-
-const supportedIconTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const normalizeIconType = (value: string) => value.split(';')[0].trim().toLowerCase();
-const readServerEpoch = () => captureRuntimeServerSelection().epoch;
-
-function disposeGroupIcon(owner: GroupIconOwner): void {
-  if (owner.disposed) return;
-  owner.disposed = true;
-  owner.controller.abort();
-  const url = owner.objectUrl;
-  owner.objectUrl = null;
-  if (url !== null) URL.revokeObjectURL(url);
-}
-
-function groupIconIdentityMatches(
-  owner: GroupIconOwner,
-  row: DMConversation | undefined,
-  userId: string
-): boolean {
-  return (
-    row?.id === owner.conversationId &&
-    row.isGroup &&
-    row.iconUrl === owner.source &&
-    userId === owner.currentUserId &&
-    apiRequestContextIsCurrent(owner.context)
-  );
-}
-
-function groupIconMatches(
-  owner: GroupIconOwner,
-  row: DMConversation | undefined,
-  userId: string
-): boolean {
-  return (
-    !owner.disposed &&
-    !owner.controller.signal.aborted &&
-    groupIconIdentityMatches(owner, row, userId)
-  );
 }
 
 /** Get display name for a conversation (other user's name for 1:1, group name for group) */
@@ -173,125 +117,19 @@ const ConversationAvatar: React.FC<ConversationAvatarProps> = ({
   status,
 }) => {
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
-  const [groupImage, setGroupImage] = useState<LoadedGroupIcon | null>(null);
-  const [ownershipRevision, setOwnershipRevision] = useState(0);
-  const groupOwnerRef = useRef<GroupIconOwner | null>(null);
-  const authGeneration = useAuthStore((state) => state.authGeneration);
-  const accountUserId = useUserStore((state) => state.user?.id ?? '');
-  const serverEpoch = useSyncExternalStore(
-    onRuntimeServerSelectionChange,
-    readServerEpoch,
-    readServerEpoch
+  const { url: groupIconUrl, reportDecodeError } = useAuthenticatedGroupDmIconUrl(
+    conv.id,
+    conv.iconUrl,
+    conv.isGroup,
+    currentUserId
   );
-  const conversationId = conv.id;
-  const isGroup = conv.isGroup;
-  const source = conv.iconUrl ?? '';
-
-  useEffect(() => {
-    if (!isGroup || !source || !currentUserId || currentUserId !== accountUserId) return;
-    const context = captureApiRequestContext();
-    if (!context.authLifecycle.accessToken) return;
-    const owner: GroupIconOwner = {
-      conversationId,
-      source,
-      currentUserId,
-      context,
-      controller: new AbortController(),
-      disposed: false,
-      objectUrl: null,
-    };
-    groupOwnerRef.current = owner;
-    const isIdentityCurrent = () =>
-      groupOwnerRef.current === owner &&
-      groupIconIdentityMatches(
-        owner,
-        useDMStore.getState().conversations.find((row) => row.id === owner.conversationId),
-        useUserStore.getState().user?.id ?? ''
-      );
-    const isCurrent = () =>
-      !owner.disposed && !owner.controller.signal.aborted && isIdentityCurrent();
-    let identityRetired = false;
-    const retireIfChanged = () => {
-      if (identityRetired || isIdentityCurrent()) return;
-      identityRetired = true;
-      disposeGroupIcon(owner);
-      setGroupImage((current) => (current?.owner === owner ? null : current));
-      // External transitions admit a fresh owner even after a failed request,
-      // and even when React batches source/group A to B to A into one render.
-      setOwnershipRevision((revision) => revision + 1);
-    };
-    const unsubscribeAuth = useAuthStore.subscribe(retireIfChanged);
-    const unsubscribeUser = useUserStore.subscribe(retireIfChanged);
-    const unsubscribeDM = useDMStore.subscribe(retireIfChanged);
-    const unsubscribeServer = onRuntimeServerSelectionChange(retireIfChanged);
-    void (async () => {
-      const timeout = setTimeout(() => owner.controller.abort(), IDENTITY_MEDIA_TIMEOUT_MS);
-      try {
-        const response = await apiFetch(
-          `/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`,
-          { signal: owner.controller.signal, cache: 'no-store' },
-          { context: owner.context }
-        );
-        if (!isCurrent()) return;
-        const contentType = normalizeIconType(response.headers.get('Content-Type') ?? '');
-        if (!response.ok || !supportedIconTypes.has(contentType)) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        const blob = await readIdentityMedia(response, contentType);
-        if (!isCurrent()) return;
-        if (blob.size === 0 || !supportedIconTypes.has(normalizeIconType(blob.type))) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        owner.objectUrl = URL.createObjectURL(blob);
-        if (!isCurrent()) {
-          disposeGroupIcon(owner);
-          return;
-        }
-        setGroupImage({ owner, url: owner.objectUrl });
-      } catch {
-        disposeGroupIcon(owner);
-        setGroupImage((current) => (current?.owner === owner ? null : current));
-      } finally {
-        clearTimeout(timeout);
-      }
-    })();
-    return () => {
-      unsubscribeAuth();
-      unsubscribeUser();
-      unsubscribeDM();
-      unsubscribeServer();
-      if (groupOwnerRef.current === owner) groupOwnerRef.current = null;
-      disposeGroupIcon(owner);
-    };
-  }, [
-    conversationId,
-    isGroup,
-    source,
-    currentUserId,
-    accountUserId,
-    authGeneration,
-    serverEpoch,
-    ownershipRevision,
-  ]);
-
-  const displayedGroupImage =
-    groupImage &&
-    groupOwnerRef.current === groupImage.owner &&
-    currentUserId === accountUserId &&
-    groupIconMatches(groupImage.owner, conv, currentUserId)
-      ? groupImage
-      : null;
   const peerAvatarUrl = useAuthenticatedMediaUrl(other?.avatarUrl);
-  const avatarSrc = conv.isGroup ? displayedGroupImage?.url : peerAvatarUrl;
+  const avatarSrc = conv.isGroup ? groupIconUrl : peerAvatarUrl;
+  const { backdrop, onImageLoad } = useImageContrastBackdrop(avatarSrc ?? undefined);
   const showImage = Boolean(avatarSrc && (conv.isGroup || avatarSrc !== failedAvatarUrl));
   const handleImageError = () => {
     if (conv.isGroup) {
-      const owner = displayedGroupImage?.owner;
-      if (!owner) return;
-      disposeGroupIcon(owner);
-      setGroupImage((current) => (current?.owner === owner ? null : current));
+      reportDecodeError();
     } else if (avatarSrc) {
       setFailedAvatarUrl(avatarSrc);
     }
@@ -315,6 +153,8 @@ const ConversationAvatar: React.FC<ConversationAvatarProps> = ({
           src={avatarSrc}
           alt=""
           className="conversation-avatar-img"
+          style={backdrop ? { backgroundColor: backdrop } : undefined}
+          onLoad={(event) => onImageLoad(event.currentTarget)}
           onError={handleImageError}
         />
       ) : (
@@ -357,7 +197,6 @@ interface ConversationItemViewProps {
   callLabel: string | null;
   callParticipantCount: number;
   disconnectedCount: number;
-  allDisconnected: boolean;
   selected: boolean;
   onSelect: () => void;
   onContextMenu: (event: React.MouseEvent) => void;
@@ -450,6 +289,8 @@ function getConversationPreview(
   currentUserId: string,
   decryptedPreview: DecryptedPreview | undefined
 ): PreviewParts {
+  if (conv.lastMessageDeferred) return { body: 'Open to view latest message' };
+
   const last = conv.lastMessage;
   if (!last) return { body: '' };
 
@@ -564,20 +405,15 @@ const CompactConversationItem: React.FC<ConversationItemViewProps> = ({
 };
 
 const ConversationCallBadge: React.FC<
-  Pick<ConversationItemViewProps, 'conv' | 'callParticipantCount' | 'callLabel' | 'allDisconnected'>
-> = ({ conv, callParticipantCount, callLabel, allDisconnected }) => {
+  Pick<ConversationItemViewProps, 'conv' | 'callParticipantCount' | 'callLabel'>
+> = ({ conv, callParticipantCount, callLabel }) => {
   const badgeClasses = [
     'conversation-in-call-badge',
     conv.isGroup && callParticipantCount > 0 ? 'group' : '',
-    allDisconnected ? 'conversation-in-call-badge--disconnected' : '',
   ]
     .filter(Boolean)
     .join(' ');
-  const icon = allDisconnected ? (
-    <WifiOff size={12} aria-hidden="true" />
-  ) : (
-    <Volume2 size={12} aria-hidden="true" />
-  );
+  const icon = <Volume2 size={12} aria-hidden="true" />;
 
   if (conv.isGroup && callParticipantCount > 0) {
     return (
@@ -624,7 +460,7 @@ const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> 
         <button
           key={p.userId}
           type="button"
-          className={`conversation-call-participant${p.isDisconnected ? ' conversation-call-participant--disconnected' : ''}`}
+          className="conversation-call-participant"
           title={tooltip}
           onClick={(event) => onParticipantClick(event, p)}
         >
@@ -637,11 +473,10 @@ const ConversationCallParticipants: React.FC<ConversationCallParticipantsProps> 
               disconnected={p.isDisconnected}
             />
           </span>
-          <VoiceDisconnectNameChip
+          <VoiceDisconnectName
             displayName={p.displayName}
             disconnected={p.isDisconnected}
             isLocal={p.userId === currentUserId}
-            compact
             className="conversation-call-participant__name"
           />
         </button>
@@ -666,7 +501,6 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
   boundedUnread,
   callLabel,
   callParticipantCount,
-  allDisconnected,
   selected,
   preview,
   lastTime,
@@ -695,6 +529,7 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
       // freely without re-announcing. Do not "simplify" this into `aria-labelledby`
       // or fold the preview into `aria-label`.
       aria-label={name}
+      title={name}
       aria-describedby={preview.sender || preview.body ? previewId : undefined}
     >
       <ConversationAvatar conv={conv} currentUserId={currentUserId} other={other} status={status} />
@@ -728,7 +563,6 @@ const StandardConversationItem: React.FC<StandardConversationItemProps> = ({
               conv={conv}
               callParticipantCount={callParticipantCount}
               callLabel={callLabel}
-              allDisconnected={allDisconnected}
             />
             {hasDraft && (
               <span className="conversation-draft-indicator" title="Draft message">
@@ -765,7 +599,6 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   const callParticipants = conv.isPersonal ? [] : resolveDMCallParticipants(conv, activeCall);
   const callParticipantCount = callParticipants.length;
   const disconnectedCount = callParticipants.filter((p) => p.isDisconnected).length;
-  const allDisconnected = callParticipantCount > 0 && disconnectedCount === callParticipantCount;
 
   const name = getConversationName(conv, currentUserId);
   const other = conv.isGroup
@@ -813,7 +646,6 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
     callLabel,
     callParticipantCount,
     disconnectedCount,
-    allDisconnected,
     selected,
     onSelect,
     onContextMenu,
@@ -838,6 +670,63 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
     </div>
   );
 };
+
+const ForeignConversationItem: React.FC<{
+  entry: PresentationDmEntry;
+  compact: boolean;
+  onActivate: (entry: PresentationDmEntry) => void;
+}> = ({ entry, compact, onActivate }) => {
+  const showUnread = entry.unreadCount > 0 && !entry.muted;
+  const boundedUnread = entry.unreadCount > 99 ? '99+' : entry.unreadCount;
+  const initial = entry.name.charAt(0).toUpperCase() || '?';
+  const offlineSuffix = entry.state === 'offline' ? ' (offline)' : '';
+  const ariaLabel = `${entry.name} on ${entry.serviceLabel}${offlineSuffix}`;
+
+  return (
+    <button
+      type="button"
+      className={`conversation-item conversation-item--foreign${compact ? ' conversation-item--compact' : ''}${entry.state === 'offline' ? ' offline' : ''}`}
+      data-service-id={entry.serviceId}
+      data-offline={entry.state === 'offline' ? 'true' : undefined}
+      aria-label={ariaLabel}
+      onClick={() => onActivate(entry)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <div className={`conversation-avatar${entry.isGroup ? ' group' : ''}`}>
+        {entry.isGroup ? (
+          <Users size={18} aria-hidden="true" />
+        ) : (
+          <span className="conversation-avatar-initial">{initial}</span>
+        )}
+      </div>
+      {!compact && (
+        <div className="conversation-info">
+          <div className="conversation-header">
+            <span className="conversation-name">{entry.name}</span>
+            <span className="conversation-service-badge">{entry.serviceLabel}</span>
+          </div>
+          <div className="conversation-preview-row">
+            {entry.state === 'offline' && (
+              <span className="conversation-offline-indicator">
+                <WifiOff size={12} aria-hidden="true" />
+                Offline
+              </span>
+            )}
+            {showUnread && <span className="conversation-unread-badge">{boundedUnread}</span>}
+          </div>
+        </div>
+      )}
+    </button>
+  );
+};
+
+function getLocalServiceId() {
+  const boot = bootConnection();
+  return boot.mode === 'connection' ? boot.identity.serviceId : null;
+}
 
 const ConversationList: React.FC<ConversationListProps> = ({
   compact = false,
@@ -879,6 +768,8 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // stays intact so un-muting reveals it instantly (epic #1029 close audit).
   const mutedDMs = useNotificationPrefsStore((s) => s.mutedDMs);
   const fetchConversations = useDMStore((s) => s.fetchConversations);
+  const isLoadingConversations = useDMStore((s) => s.isLoading);
+  const conversationError = useDMStore((s) => s.error);
   const openPersonalThread = useDMStore((s) => s.openPersonalThread);
   const currentUserId = useUserStore((s) => s.user?.id) || '';
   const authGeneration = useAuthStore((s) => s.authGeneration);
@@ -1059,6 +950,12 @@ const ConversationList: React.FC<ConversationListProps> = ({
         try {
           // The preview's own epoch: after a group member leaves, the last
           // message predates the rotation and the current key cannot open it.
+          if (
+            keyVersion &&
+            isEpochAboveCeiling(keyVersion, e2eeService.getHighestSeenKeyVersion?.(convId) ?? 0)
+          ) {
+            throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+          }
           plaintext = keyVersion
             ? await e2eeService.decryptForChannelWithVersion(convId, ciphertext, keyVersion)
             : await e2eeService.decryptForChannel(convId, ciphertext);
@@ -1109,21 +1006,60 @@ const ConversationList: React.FC<ConversationListProps> = ({
   );
 
   useEffect(() => {
-    for (const conv of conversations) {
-      if (conv.lastMessage?.content && !conv.lastMessage.plaintextPreview) {
-        // Re-decrypt if no cache entry, the ciphertext changed (new message), or
-        // the same ciphertext now carries a different epoch label.
-        const cached = decryptedPreviews[conv.id];
-        if (
-          !cached ||
-          cached.cipher !== conv.lastMessage.content ||
-          cached.keyVersion !== conv.lastMessage.keyVersion
-        ) {
-          decryptPreview(conv.id, conv.lastMessage.content, conv.lastMessage.keyVersion);
-        }
+    if (compact) return;
+    const queue = conversations.filter((conv) => {
+      if (!conv.lastMessage?.content || conv.lastMessage.plaintextPreview) return false;
+      const inFlightKey = `${conv.id}:${String(conv.lastMessage.keyVersion)}:${conv.lastMessage.content}`;
+      if (decryptingRef.current.has(inFlightKey)) return false;
+      const cached = decryptedPreviews[conv.id];
+      return (
+        !cached ||
+        cached.cipher !== conv.lastMessage.content ||
+        cached.keyVersion !== conv.lastMessage.keyVersion
+      );
+    });
+    if (queue.length === 0) return;
+
+    const MAX_CONCURRENT_PREVIEW_DECRYPTS = 3;
+    const availableSlots = Math.max(
+      0,
+      MAX_CONCURRENT_PREVIEW_DECRYPTS - decryptingRef.current.size
+    );
+    if (availableSlots === 0) return;
+
+    // Prioritize the active conversation so its preview settles alongside chat fetch.
+    if (selectedThreadId) {
+      const selectedIdx = queue.findIndex((c) => c.id === selectedThreadId);
+      if (selectedIdx > 0) {
+        const [selected] = queue.splice(selectedIdx, 1);
+        queue.unshift(selected);
       }
     }
-  }, [conversations, decryptedPreviews, decryptPreview]);
+
+    let cancelled = false;
+    let nextIndex = 0;
+
+    const runWorker = async () => {
+      while (!cancelled) {
+        const current = queue[nextIndex++];
+        if (!current?.lastMessage?.content) return;
+        await decryptPreview(
+          current.id,
+          current.lastMessage.content,
+          current.lastMessage.keyVersion
+        );
+      }
+    };
+
+    const workerCount = Math.min(availableSlots, queue.length);
+    for (let i = 0; i < workerCount; i++) {
+      void runWorker();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [compact, conversations, decryptedPreviews, decryptPreview, selectedThreadId]);
 
   // A key that had not ARRIVED yet leaves no cache entry at all — decryptPreview
   // deliberately commits nothing for a retryable miss, so the placeholder does
@@ -1132,6 +1068,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
   // re-armed the attempt until some unrelated store update happened to fire.
   // The same event `useMessageFetch` already listens for is the signal.
   useEffect(() => {
+    if (compact) return;
     const handler = (event: Event) => {
       const deliveredId = (event as CustomEvent<{ channelId?: string }>).detail?.channelId;
       if (!deliveredId) return;
@@ -1145,17 +1082,37 @@ const ConversationList: React.FC<ConversationListProps> = ({
     };
     globalThis.addEventListener('e2ee-key-delivered', handler);
     return () => globalThis.removeEventListener('e2ee-key-delivered', handler);
-  }, [decryptPreview]);
+  }, [compact, decryptPreview]);
 
   // Separate personal thread from regular conversations
   const personalThread = conversations.find((c) => c.isPersonal);
+  const localServiceId = getLocalServiceId();
+  const presentationSnapshot = usePresentationStore((s) => s.snapshot);
+  const foreignDMs = useMemo(
+    () => selectForeignDMs(presentationSnapshot, localServiceId),
+    [presentationSnapshot, localServiceId]
+  );
 
-  const filtered = conversations
-    .filter((c) => !c.isPersonal)
-    .filter((c) =>
-      getConversationName(c, currentUserId).toLowerCase().includes(search.toLowerCase())
-    );
+  const unifiedRows = useMemo(
+    () =>
+      mergeAndSortConversations({
+        localConversations: conversations,
+        foreignDms: foreignDMs,
+        localServiceId,
+        currentUserId,
+        searchQuery: search,
+      }),
+    [conversations, foreignDMs, localServiceId, currentUserId, search]
+  );
   const activeSearchAnchor = compact && searchAnchor?.isConnected ? searchAnchor : null;
+
+  const handleForeignDmClick = useCallback((entry: PresentationDmEntry) => {
+    void globalThis.electron?.presentation?.activateTarget({
+      serviceId: entry.serviceId,
+      kind: 'dm',
+      entityId: entry.id,
+    });
+  }, []);
 
   const handleOpenPersonalThread = async () => {
     try {
@@ -1269,6 +1226,15 @@ const ConversationList: React.FC<ConversationListProps> = ({
         </div>
       )}
 
+      {conversationError && !isLoadingConversations && (
+        <div className="conversation-list-retry" role="alert">
+          <span>{conversationError}</span>
+          <button type="button" onClick={() => void fetchConversations()}>
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Pinned Personal Thread */}
       <button
         type="button"
@@ -1294,29 +1260,43 @@ const ConversationList: React.FC<ConversationListProps> = ({
       </button>
       <div className="personal-thread-divider" />
 
-      {filtered.length === 0
+      {unifiedRows.length === 0
         ? !compact && (
             <div className="conversation-list-empty">
               <MessageSquare size={32} />
               <p>No conversations yet</p>
             </div>
           )
-        : filtered.map((conv) => (
-            <ConversationItem
-              key={conv.id}
-              conv={conv}
-              compact={compact}
-              currentUserId={currentUserId}
-              friends={friends}
-              muted={isEntryCurrentlyMuted(mutedDMs.get(conv.id))}
-              hasDraft={Boolean(drafts[conv.id])}
-              decryptedPreview={decryptedPreviews[conv.id]}
-              selected={selectedThreadId === conv.id}
-              onSelectThread={onSelectThread}
-              onOpenContextMenu={setContextMenu}
-              onParticipantClick={handleCallParticipantClick}
-            />
-          ))}
+        : unifiedRows.map((row) => {
+            if (row.kind === 'local') {
+              const conv = row.conversation;
+              return (
+                <ConversationItem
+                  key={row.key}
+                  conv={conv}
+                  compact={compact}
+                  currentUserId={currentUserId}
+                  friends={friends}
+                  muted={isEntryCurrentlyMuted(mutedDMs.get(conv.id))}
+                  hasDraft={Boolean(drafts[conv.id])}
+                  decryptedPreview={decryptedPreviews[conv.id]}
+                  selected={selectedThreadId === conv.id}
+                  onSelectThread={onSelectThread}
+                  onOpenContextMenu={setContextMenu}
+                  onParticipantClick={handleCallParticipantClick}
+                />
+              );
+            }
+
+            return (
+              <ForeignConversationItem
+                key={row.key}
+                entry={row.entry}
+                compact={compact}
+                onActivate={handleForeignDmClick}
+              />
+            );
+          })}
       <CreateGroupModal isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} />
       {contextMenuElement}
 

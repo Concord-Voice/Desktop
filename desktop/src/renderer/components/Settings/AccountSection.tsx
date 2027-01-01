@@ -1,4 +1,5 @@
 import CollapsibleSection from './CollapsibleSection';
+import AgeVerificationStatusCard from './AgeVerificationStatusCard';
 import NsfwContentGate from './NsfwContentGate';
 import ProfileInfoForm from '../Profile/ProfileInfoForm';
 import SubscriptionSection from './subscription/SubscriptionSection';
@@ -27,6 +28,7 @@ function AccountSection({
       </CollapsibleSection>
       <SubscriptionSection />
       <CollapsibleSection id="section-nsfw-content" title="NSFW Content Access">
+        <AgeVerificationStatusCard />
         <NsfwContentGate />
       </CollapsibleSection>
       <AccountErasureSection

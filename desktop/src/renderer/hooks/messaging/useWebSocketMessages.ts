@@ -7,11 +7,24 @@
 
 import { useEffect } from 'react';
 import { useChatStore } from '../../stores/chat/chatStore';
-import { MESSAGE_STORAGE_CAPACITY_ERROR, type Channel, type ChannelGroup } from '../../types/chat';
+import {
+  inheritReactionSelection,
+  refreshReactionSummary,
+} from '../../services/messaging/messageReactions';
+import {
+  isCollectionPagesV1Enabled,
+  useClientConfigStore,
+} from '../../stores/ui/clientConfigStore';
+import {
+  MESSAGE_STORAGE_CAPACITY_ERROR,
+  type Channel,
+  type ChannelGroup,
+  type MessageWithStatus,
+  type ReactionSummary,
+} from '../../types/chat';
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
-import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
@@ -22,15 +35,18 @@ import {
   handleCallTimedOut,
 } from '../../services/voice/voiceService/callStateMachine';
 import { voiceService } from '../../services/voice/voiceService';
-import type {
-  DMExpirationEventPayload,
-  ExpirationEventPayload,
-  PresenceSnapshotPayload,
-  WebSocketEvent,
+import { OPEN_AFTERBURNER_POOL_STATES } from '../../components/Servers/serverBoostCopy';
+import {
+  ServerRoleSchema,
+  type DMExpirationEventPayload,
+  type ExpirationEventPayload,
+  type PresenceSnapshotPayload,
+  type WebSocketEvent,
 } from '../../types/ws-events';
 import type { ExpirationPolicy } from '../../services/messaging/expirationPolicyApi';
 import { e2eeService } from '../../services/e2ee/e2eeService';
-import { isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
+import { isEpochAboveCeiling } from '../../services/e2ee/versionedKeyFetchBudget';
 import { createPermissionRefresh } from '../../services/system/permissionRefresh';
 import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
@@ -38,7 +54,10 @@ import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
 import { linkPreviewPolicySyncService } from '../../services/system/linkPreviewPolicySync';
 import { apiFetch } from '../../services/system/apiClient';
-import { invalidateAuthenticatedMediaUrl } from '../ui/useAuthenticatedMediaUrl';
+import {
+  evictAuthenticatedMediaUrl,
+  invalidateAuthenticatedMediaUrl,
+} from '../ui/useAuthenticatedMediaUrl';
 import {
   useVoiceStore,
   channelVoiceMemberFromApi,
@@ -84,6 +103,7 @@ function isDoNotDisturb(): boolean {
 }
 import { indexMessage, removeMessage, removeScope } from '../../services/messaging/searchService';
 import { unwrapGifEnvelope } from '../../utils/messaging/gifEnvelope';
+import { callEventMessage, isLiveCallStatus } from '../../utils/messaging/liveCall';
 import { formatMessagePreview } from '../../utils/messaging/messagePreview';
 import { summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import {
@@ -149,6 +169,23 @@ function shouldShowChannelDesktopNotification(
     isWindowFocused: document.hasFocus(),
     isActiveChannel: channelId === activeChannelId,
   });
+}
+
+function viewerReactionSummary(
+  summary: ReactionSummary,
+  prior: ReactionSummary | undefined,
+  actorUserId: string,
+  selfId: string | undefined,
+  negotiated: boolean
+): ReactionSummary {
+  const legacyMe = summary.users?.some((user) => user.user_id === selfId);
+  // A broadcast's me field belongs to the actor. Another user's change
+  // must preserve the viewer's state, even when the event omits users.
+  const me = actorUserId === selfId ? (legacyMe ?? summary.me) : (prior?.me ?? legacyMe ?? false);
+  const users = negotiated ? undefined : (summary.users ?? prior?.users ?? []);
+  const row = { ...summary, users, me };
+  if (negotiated && actorUserId !== selfId) inheritReactionSelection(row, prior);
+  return row;
 }
 
 function buildOtherPresenceFromSnapshot(
@@ -314,6 +351,10 @@ function applyBackgroundServerUnread(
   channelId: string | undefined,
   isMentioned: boolean
 ): void {
+  // A late notify for a server the user has left: nothing could clear its dot. An
+  // empty list is not loaded yet, so it proves nothing.
+  const { servers } = useServerStore.getState();
+  if (servers.length > 0 && !servers.some((server) => server.id === serverId)) return;
   // Precise only when a concrete channel gated the mark in the caller (that
   // `isChannelMuted` guard runs solely for a present `channelId`). A
   // `channel_id`-less notify has had no mute resolution, so keep it
@@ -757,26 +798,37 @@ function handleVoiceStateUpdate(
  * leave+rejoin (D2) lets the existing AuthorizeJoin / Socket.IO / produce-
  * consume flow handle the actual media transition.
  *
- * `joinChannel` already leaves the active channel internally, but we leave
- * explicitly first so the sidebar updates promptly and the intent is clear.
+ * The move is one `joinChannel` call, and that join leaves the active channel itself, keeping
+ * the user's mute and deafen. Do not leave first. A leave here would close the session of a
+ * join still in flight, which `joinChannel` refuses instead, and a Leave the user presses
+ * during the move could not cancel it.
  */
 function handleVoiceMove(msg: Extract<WebSocketEvent, { type: 'voice_move' }>): void {
-  const { to_channel_id: toChannelId } = msg.data;
+  const { user_id: userId, from_channel_id: fromChannelId, to_channel_id: toChannelId } = msg.data;
+  const currentUserId = useUserStore.getState().user?.id;
+  const { activeChannelId, connectionState } = useVoiceStore.getState();
 
-  // Sequence leave → join. Both are async; we chain so the join authorizes
-  // only after the leave's cleanup settles. Errors are logged, not thrown —
-  // a failed move must not crash the WS dispatch loop.
-  voiceService
-    .leaveChannel()
-    .then(() => voiceService.joinChannel(toChannelId))
-    .catch((err: unknown) => {
-      // Inline the message so the last console.error arg is not a bare
-      // identifier (no-restricted-syntax raw-err guard, observability.md).
-      console.error(
-        '[WebSocket] voice_move handling failed:',
-        err instanceof Error ? err.message : 'voice_move_failed'
-      );
-    });
+  // Require the move to target this signed-in user in their current live call.
+  if (
+    !currentUserId ||
+    userId !== currentUserId ||
+    !activeChannelId ||
+    activeChannelId !== fromChannelId ||
+    connectionState === 'disconnected' ||
+    voiceService.isLeaving()
+  ) {
+    return;
+  }
+
+  // Errors are logged, not thrown: a failed move must not crash the WS dispatch loop.
+  voiceService.joinChannel(toChannelId).catch((err: unknown) => {
+    // Inline the message so the last console.error arg is not a bare
+    // identifier (no-restricted-syntax raw-err guard, observability.md).
+    console.error(
+      '[WebSocket] voice_move handling failed:',
+      err instanceof Error ? err.message : 'voice_move_failed'
+    );
+  });
 }
 
 /**
@@ -806,7 +858,7 @@ function handleChannelAccessRevoked(
   // force-disconnects the live peer via voice.enforce.disconnect; this is the
   // client-side convergence so local state isn't stranded).
   if (useVoiceStore.getState().activeChannelId === channelId) {
-    voiceService.leaveChannel().catch((err: unknown) => {
+    voiceService.leaveRevokedChannel().catch((err: unknown) => {
       // Inline message — see voice_move handler note re no-restricted-syntax.
       console.error(
         '[WebSocket] channel_access_revoked leave failed:',
@@ -1007,6 +1059,17 @@ interface MessageContentOperation {
   token: number;
 }
 
+function findStoredMessage(scopeId: string, messageId: string): MessageWithStatus | undefined {
+  return useChatStore
+    .getState()
+    .messagesByChannel.get(scopeId)
+    ?.find((message) => message.id === messageId);
+}
+
+function isEditableUserMessage(message: MessageWithStatus | undefined): boolean {
+  return message !== undefined && (!message.type || message.type === 'user');
+}
+
 function createMessageContentOperationOwner(): MessageContentOperationOwner {
   return { active: true, nextToken: 0, latestOperations: new Map() };
 }
@@ -1125,9 +1188,15 @@ function decryptAndStoreMessageContent({
   }
 
   // Decrypt with the epoch the row is labelled with; 1 is not "current".
-  const decryptPromise = keyVersion
-    ? e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion)
-    : e2eeService.decryptForChannel(channelId, ciphertext);
+  const knownEpoch = e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0;
+  let decryptPromise: Promise<string>;
+  if (keyVersion && isEpochAboveCeiling(keyVersion, knownEpoch)) {
+    decryptPromise = Promise.reject(new E2EEKeyUnavailableError('NO_KEY_YET', false));
+  } else if (keyVersion) {
+    decryptPromise = e2eeService.decryptForChannelWithVersion(channelId, ciphertext, keyVersion);
+  } else {
+    decryptPromise = e2eeService.decryptForChannel(channelId, ciphertext);
+  }
 
   decryptPromise
     .then((plaintext) => {
@@ -1544,6 +1613,7 @@ function handleDMVoiceStateUpdate(
   // room_empty is broadcast only after the completed call-event row is
   // persisted, so this refetch safely advances the sidebar preview.
   if (action === 'room_empty') {
+    useDMStore.getState().endCall(conversationId, callId ?? undefined);
     refreshDMConversationPreviews();
   }
 }
@@ -1597,6 +1667,37 @@ function handleMessageStorageCapacityRefusal(
   });
   if (data.conversation_id) reconcileRejectedDMPreview(scopeId, nonce);
   return true;
+}
+
+function decryptReplyPreview(
+  owner: MessageContentOperationOwner,
+  channelId: string,
+  messageId: string,
+  repliedTo: MessageWithStatus['replied_to'],
+  updateMessage: (channelId: string, messageId: string, updates: Partial<MessageWithStatus>) => void
+): void {
+  if (!repliedTo?.content || !e2eeService.isInitialized) return;
+  const replyOperation = beginMessageContentOperation(owner, channelId, messageId, 'reply-decrypt');
+  const rtKv = repliedTo.key_version;
+  const replyKnownEpoch = e2eeService.getHighestSeenKeyVersion?.(channelId) ?? 0;
+  if (rtKv && isEpochAboveCeiling(rtKv, replyKnownEpoch)) {
+    claimMessageContentOperation(replyOperation);
+    return;
+  }
+  const decryptFn = rtKv
+    ? e2eeService.decryptForChannelWithVersion(channelId, repliedTo.content, rtKv)
+    : e2eeService.decryptForChannel(channelId, repliedTo.content);
+  decryptFn
+    .then((plaintext) => {
+      if (!claimMessageContentOperation(replyOperation)) return;
+      updateMessage(channelId, messageId, {
+        replied_to: { ...repliedTo, content: plaintext },
+      });
+    })
+    .catch(() => {
+      claimMessageContentOperation(replyOperation);
+      // Keep the reply preview fail-closed and blank; never render ciphertext.
+    });
 }
 
 export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketService>) {
@@ -1675,13 +1776,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const userId = data.user_id;
       if (!channelId || !userId) return;
 
+      const messageId = data.id || crypto.randomUUID();
+      // Treat a 'message' event for an already-stored id as a duplicate no-op.
+      // Legitimate edits arrive via 'message_update'; ignoring duplicate 'message'
+      // frames prevents re-decrypting or overwriting an existing row (including
+      // optimistic acked rows, REST-fetched history, in-flight placeholders, and
+      // system rows) and suppresses duplicate sounds/notifications.
+      if (findStoredMessage(channelId, messageId)) return;
+
       const keyVersion = data.key_version;
       // Wire types allow `string | null` on nullable fields (e.g.
       // display_name) where downstream Zustand types use `string | undefined`.
       // Normalize null → undefined at this boundary so the store stays
       // null-free.
       const baseMessage = {
-        id: data.id || crypto.randomUUID(),
+        id: messageId,
         channel_id: channelId,
         user_id: userId,
         username: data.username || 'Unknown',
@@ -1715,25 +1824,17 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
       // Insert a fail-closed row before decrypting so an edit received while the
       // original decrypt is pending has an existing message to update.
-      const hasExistingMessage = useChatStore
-        .getState()
-        .messagesByChannel.get(channelId)
-        ?.some((message) => message.id === baseMessage.id);
-      if (!hasExistingMessage) {
-        addMessage(channelId, {
-          ...baseMessage,
-          content: '',
-          replied_to: baseMessage.replied_to
-            ? { ...baseMessage.replied_to, content: '' }
-            : undefined,
-          decryptFailed: false,
-          pendingKeys: false,
-        });
-        pendingMessagePlaceholders.set(messageContentPlaceholderKey(channelId, baseMessage.id), {
-          channelId,
-          messageId: baseMessage.id,
-        });
-      }
+      addMessage(channelId, {
+        ...baseMessage,
+        content: '',
+        replied_to: baseMessage.replied_to ? { ...baseMessage.replied_to, content: '' } : undefined,
+        decryptFailed: false,
+        pendingKeys: false,
+      });
+      pendingMessagePlaceholders.set(messageContentPlaceholderKey(channelId, baseMessage.id), {
+        channelId,
+        messageId: baseMessage.id,
+      });
       decryptAndStoreMessageContent({
         channelId,
         messageId: baseMessage.id,
@@ -1758,30 +1859,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       // Decrypt replied_to content. `rt` is the normalized form from
       // baseMessage (display_name already coerced null → undefined), so
       // the spread below preserves the store-compatible shape.
-      const rt = baseMessage.replied_to;
-      if (rt?.content && e2eeService.isInitialized) {
-        const replyOperation = beginMessageContentOperation(
-          messageContentOperationOwner,
-          channelId,
-          baseMessage.id,
-          'reply-decrypt'
-        );
-        const rtKv = rt.key_version;
-        const decryptFn = rtKv
-          ? e2eeService.decryptForChannelWithVersion(channelId, rt.content, rtKv)
-          : e2eeService.decryptForChannel(channelId, rt.content);
-        decryptFn
-          .then((plaintext) => {
-            if (!claimMessageContentOperation(replyOperation)) return;
-            updateMessage(channelId, baseMessage.id, {
-              replied_to: { ...rt, content: plaintext },
-            });
-          })
-          .catch(() => {
-            claimMessageContentOperation(replyOperation);
-            // Keep the reply preview fail-closed and blank; never render ciphertext.
-          });
-      }
+      decryptReplyPreview(
+        messageContentOperationOwner,
+        channelId,
+        baseMessage.id,
+        baseMessage.replied_to,
+        updateMessage
+      );
 
       // NOTE: Unread tracking is handled exclusively by the 'unread_notify' handler
       // (server-level subscription). The 'message' event only arrives for the active
@@ -1793,6 +1877,19 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // wants `string | undefined`, so normalize at this boundary.
     const unsubUpdate = wsService.on('message_update', (msg) => {
       const data = msg.data;
+      if (!data.channel_id || !data.id) return;
+      const existingMessage = findStoredMessage(data.channel_id, data.id);
+      if (!existingMessage) {
+        // Keep search-index tombstoning for unloaded channels so stale indexed
+        // plaintext is evicted even when the channel is not currently hydrated.
+        if (data.content !== undefined) {
+          removeMessage(data.id);
+        }
+        return;
+      }
+      if (!isEditableUserMessage(existingMessage)) {
+        return;
+      }
       const metadata = {
         ...(data.edited_at !== undefined && { edited_at: data.edited_at ?? undefined }),
         updated_at: data.updated_at || data.edited_at || new Date().toISOString(),
@@ -2044,25 +2141,36 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       channelId: string,
       messageId: string,
       emoji: string,
-      summary: {
-        emoji: string;
-        count: number;
-        users: Array<{ user_id: string; username: string; display_name?: string }>;
-        me: boolean;
-      } | null
+      summary: ReactionSummary | null,
+      actorUserId: string,
+      removal = false
     ) => {
-      const messages = useChatStore.getState().messagesByChannel.get(channelId);
-      const message = messages?.find((m) => m.id === messageId);
+      const negotiated = isCollectionPagesV1Enabled(
+        useClientConfigStore.getState().serverCapabilities
+      );
+      const message = useChatStore
+        .getState()
+        .messagesByChannel.get(channelId)
+        ?.find((m) => m.id === messageId);
       if (!message) return;
 
-      const currentReactions = message.reactions || [];
+      const currentReactions = message.reactions ?? [];
       const selfId = useUserStore.getState().user?.id;
-      let updatedReactions;
+      const idx = currentReactions.findIndex((r) => r.emoji === emoji);
+      // A peer count cannot tell whether we selected a symbol on a later page.
+      // Keep it behind the cursor unless the viewer-specific read includes it.
+      const unknownViewer = idx < 0 && message.reactions_next_cursor && actorUserId !== selfId;
+      if (negotiated && (summary?.emoji !== emoji || (unknownViewer && summary.count > 0))) {
+        void refreshReactionSummary(channelId, messageId).catch(() => undefined);
+        return;
+      }
+      if (summary?.emoji !== emoji && (!removal || summary)) return;
 
+      let updatedReactions;
       if (summary && summary.count > 0) {
-        const idx = currentReactions.findIndex((r) => r.emoji === emoji);
         updatedReactions = [...currentReactions];
-        const withMe = { ...summary, me: summary.users.some((u) => u.user_id === selfId) };
+        const prior = currentReactions[idx];
+        const withMe = viewerReactionSummary(summary, prior, actorUserId, selfId, negotiated);
         if (idx >= 0) {
           updatedReactions[idx] = withMe;
         } else {
@@ -2082,7 +2190,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id
       );
     });
 
@@ -2092,7 +2201,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         data.channel_id,
         data.message_id,
         data.emoji,
-        data.reaction_summary ?? null
+        data.reaction_summary ?? null,
+        data.user_id,
+        true
       );
     });
 
@@ -2147,11 +2258,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // added server-side before the client is updated) falls back to
         // 'member' instead of poisoning role-based UI/permission logic.
         // (PR #1184 review.)
-        const KNOWN_ROLES = ['owner', 'admin', 'member'] as const;
-        type KnownRole = (typeof KNOWN_ROLES)[number];
-        const role: KnownRole = KNOWN_ROLES.includes(data.role as KnownRole)
-          ? (data.role as KnownRole)
-          : 'member';
+        const role = ServerRoleSchema.parse(data.role);
         useMemberStore.getState().addMember({
           user_id: data.user_id,
           username: data.username || 'Unknown',
@@ -2171,8 +2278,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubProfileUpdated = wsService.on('profile_updated', (msg) => {
       const data = msg.data;
       const userId = data.user_id;
-      invalidateAuthenticatedMediaUrl(data.avatar_url ?? '');
-      invalidateAuthenticatedMediaUrl(data.header_image_url ?? '');
+      if (data.avatar_url) {
+        invalidateAuthenticatedMediaUrl(data.avatar_url);
+      } else if (data.avatar_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/avatars/${userId}`);
+      }
+      if (data.header_image_url) {
+        invalidateAuthenticatedMediaUrl(data.header_image_url);
+      } else if (data.header_image_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/banners/${userId}`);
+      }
 
       const serverTagUpdate = data.server_tag !== undefined ? { server_tag: data.server_tag } : {};
       const camelServerTagUpdate =
@@ -2278,8 +2393,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // emit variants per schema comment).
     const unsubServerUpdated = wsService.on('server_updated', (msg) => {
       const data = msg.data;
-      invalidateAuthenticatedMediaUrl(data.icon_url ?? '');
-      invalidateAuthenticatedMediaUrl(data.banner_url ?? '');
+      if (data.icon_url) {
+        invalidateAuthenticatedMediaUrl(data.icon_url);
+      } else if (data.icon_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${data.server_id}`);
+      }
+      if (data.banner_url) {
+        invalidateAuthenticatedMediaUrl(data.banner_url);
+      } else if (data.banner_url === null) {
+        evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${data.server_id}`);
+      }
 
       // Only include `allow_embedded_content` when the payload supplies a
       // boolean. One `server_updated` variant (services/control-plane/internal/
@@ -2306,6 +2429,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const data = msg.data;
       useServerStore.getState().updateServer(data.server_id, {
         server_tier: data.tier,
+      });
+    });
+
+    const unsubAfterburnerPoolUpdated = wsService.on('afterburner_pool_updated', (msg) => {
+      const data = msg.data;
+      useServerStore.getState().updateServer(data.server_id, {
+        afterburner_pool_state: OPEN_AFTERBURNER_POOL_STATES.has(data.state)
+          ? (data.state as 'pledging' | 'activating' | 'active' | 'dissolving')
+          : null,
       });
     });
 
@@ -2349,18 +2481,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const group = msg.data.channel_group as unknown as ChannelGroup;
       const activeServerId = useServerStore.getState().activeServerId;
       if (group.server_id === activeServerId) {
-        useChannelStore.getState().addChannelGroup(group);
+        useChannelStore.getState().applyChannelGroupEvent(group);
       }
     });
 
     // Channel group updated — msg.data narrowed to ChannelGroupUpdatedPayload.
     const unsubGroupUpdated = wsService.on('channel_group_updated', (msg) => {
-      const group = msg.data.channel_group;
-      useChannelStore.getState().updateChannelGroup(group.id, {
-        name: group.name,
-        position: group.position,
-        updated_at: group.updated_at,
-      });
+      const group = msg.data.channel_group as unknown as ChannelGroup;
+      if (group.server_id === useServerStore.getState().activeServerId) {
+        useChannelStore.getState().applyChannelGroupEvent(group);
+      }
     });
 
     // Channel group deleted — msg.data narrowed to ChannelGroupDeletedPayload.
@@ -2392,7 +2522,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // `fetchRoles` swallows its own errors and never rejects, so `void` is the
     // whole of the error handling it needs.
     const unsubRolesReordered = wsService.on('roles_reordered', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     // Role created / deleted — the role SET changed, which is what the reorder
@@ -2420,11 +2550,11 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // when they name the viewer, and the member list when it is that server's
     // and the server is in view (Security#71).
     const unsubRoleCreated = wsService.on('role_created', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
     // A bulk role change sends one event per member, so the member list is
@@ -2435,7 +2565,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useServerStore.getState().activeServerId === serverId;
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
-        void usePermissionStore.getState().fetchRoles(server_id);
+        permissionRefresh.rolesChanged(server_id);
       }
       if (!membersInView(server_id)) return;
       clearTimeout(memberRefetchTimer);
@@ -2645,6 +2775,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // downgrade push racing the server's DisconnectUser). hydrate() fails closed
     // to the free floor, so a failed/raced re-hydrate never escalates. (#1297 /
     // Gitar review: hydratePostLogin only covers fresh login/SSO/restore.)
+    let hasCompletedInitialConnect = false;
     const unsubEntitlementsResync = wsService.onConnectionChange((state) => {
       if (
         state === ConnectionState.DISCONNECTED ||
@@ -2670,9 +2801,11 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         useRichPresenceStore.getState().clearAllOtherPresence();
       }
       if (state === ConnectionState.CONNECTED) {
+        const isReconnect = hasCompletedInitialConnect;
+        hasCompletedInitialConnect = true;
         useSubscriptionStore
           .getState()
-          .hydrate()
+          .hydrate(undefined, isReconnect ? { force: true } : { allowFreshCache: true })
           .then(() => {
             // A push lost during the outage is never seen (#2033), so the
             // reconnect hydrate re-reads loaded billing details too.
@@ -2760,6 +2893,10 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
     // Voice roster bootstrap snapshot handler (v2-only)
     const unsubVoiceRosterSnapshot = wsService.on('voice_roster_snapshot', (msg) => {
+      if (msg.data.self_soft_disconnect) {
+        const uid = useUserStore.getState().user?.id;
+        if (uid) void globalThis.electron?.consumePendingUpdateRejoin?.(uid);
+      }
       useVoiceStore
         .getState()
         .applyVoiceRosterSnapshot(msg.data, captureAuthLifecycle().authGeneration);
@@ -2794,9 +2931,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const conversationId = data.conversation_id;
       if (!conversationId) return;
 
+      const messageId = data.id || crypto.randomUUID();
+      if (findStoredMessage(conversationId, messageId)) return;
+
       const dmKeyVersion = data.key_version;
       const baseMessage = {
-        id: data.id || crypto.randomUUID(),
+        id: messageId,
         channel_id: conversationId,
         user_id: data.user_id,
         username: data.username || 'Unknown',
@@ -2835,22 +2975,16 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
       // Keep the row present while decrypting so a newer edit can supersede
       // this operation without being dropped by updateMessage.
-      const hasExistingMessage = useChatStore
-        .getState()
-        .messagesByChannel.get(conversationId)
-        ?.some((message) => message.id === baseMessage.id);
-      if (!hasExistingMessage) {
-        addMessage(conversationId, {
-          ...baseMessage,
-          content: '',
-          decryptFailed: false,
-          pendingKeys: false,
-        });
-        pendingMessagePlaceholders.set(
-          messageContentPlaceholderKey(conversationId, baseMessage.id),
-          { channelId: conversationId, messageId: baseMessage.id }
-        );
-      }
+      addMessage(conversationId, {
+        ...baseMessage,
+        content: '',
+        decryptFailed: false,
+        pendingKeys: false,
+      });
+      pendingMessagePlaceholders.set(messageContentPlaceholderKey(conversationId, baseMessage.id), {
+        channelId: conversationId,
+        messageId: baseMessage.id,
+      });
       decryptAndStoreMessageContent({
         channelId: conversationId,
         messageId: baseMessage.id,
@@ -2888,6 +3022,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     // DM message update handler — msg.data narrowed to DMMessageUpdatePayload.
     const unsubDMUpdate = wsService.on('dm_message_update', (msg) => {
       const data = msg.data;
+      if (!data.conversation_id || !data.id) return;
+      const existingMessage = findStoredMessage(data.conversation_id, data.id);
+      if (!existingMessage) {
+        removeMessage(data.id);
+        return;
+      }
+      if (!isEditableUserMessage(existingMessage)) {
+        return;
+      }
       const metadata = {
         ...(data.edited_at !== undefined && { edited_at: data.edited_at }),
         updated_at: data.updated_at || data.edited_at || new Date().toISOString(),
@@ -3097,6 +3240,23 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       useVoiceStore.getState().pruneDMVoiceState(msg.data.conversation_id);
     });
 
+    // Group DM name/icon updated — msg.data narrowed to DMConversationUpdatedPayload.
+    // Always target the canonical route derived from the validated UUID so a
+    // crafted icon_url cannot invalidate unrelated media cache entries.
+    const unsubDMConvUpdated = wsService.on('dm_conversation_updated', (msg) => {
+      const data = msg.data;
+      const iconPath = `/api/v1/media/dm-icons/${data.conversation_id}`;
+      if (data.icon_url) {
+        invalidateAuthenticatedMediaUrl(iconPath);
+      } else if (data.icon_url === null) {
+        evictAuthenticatedMediaUrl(iconPath);
+      }
+      useDMStore.getState().updateConversation(data.conversation_id, {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.icon_url !== undefined ? { iconUrl: data.icon_url ?? undefined } : {}),
+      });
+    });
+
     // DM subscribed confirmation
     const unsubDMSubscribed = wsService.on('dm_subscribed', (msg) => {
       // msg.data is narrowed to DMSubscribedPayload via generic on()
@@ -3200,12 +3360,18 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
 
     // msg.data narrowed to FriendRemovedPayload — user_id is schema-required.
     const unsubFriendRemoved = wsService.on('friend_removed', (msg) => {
-      useFriendStore.getState().removeFriendByUserId(msg.data.user_id);
-      // Prune the now-removed friend from any friend-org category (#324) — otherwise the
-      // stale userId persists in the encrypted blob forever (Gitar review on #1704). The
-      // store mutation re-pushes the blob via the friendOrgSync watcher.
-      const validFriendIds = useFriendStore.getState().friends.map((f) => f.userId);
-      useFriendOrgStore.getState().pruneFriends(validFriendIds);
+      const friendStore = useFriendStore.getState();
+      friendStore.removeFriendByUserId(msg.data.user_id);
+      const updated = useFriendStore.getState();
+      if (updated.friendsHydrated) {
+        // Full prune is safe only once the friend roster has hydrated.
+        const validFriendIds = updated.friends.map((f) => f.userId);
+        useFriendOrgStore.getState().pruneFriends(validFriendIds);
+      } else {
+        // Before hydration, remove only the explicitly removed friend so
+        // an empty roster cannot wipe existing category assignments.
+        useFriendOrgStore.getState().removeFriend(msg.data.user_id);
+      }
     });
 
     // msg.data narrowed to FriendCodeClaimedPayload.
@@ -3318,6 +3484,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubDMVoiceCallCanceled = wsService.on('dm_voice_call_canceled', (msg) => {
       handleCallCanceled(msg.data);
       if (msg.data.canceled_by !== 'someone_accepted') {
+        useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
         refreshDMConversationPreviews();
       }
     });
@@ -3326,7 +3493,21 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     });
     const unsubDMVoiceCallTimedOut = wsService.on('dm_voice_call_timed_out', (msg) => {
       handleCallTimedOut(msg.data);
+      useDMStore.getState().endCall(msg.data.conversation_id, msg.data.ring_id);
       refreshDMConversationPreviews();
+    });
+
+    // One timeline row per call (#98). A terminal event carries the stored row,
+    // which takes the live row's place under the same ID.
+    const unsubDMCallEvent = wsService.on('dm_call_event', (msg) => {
+      const { conversation_id: conversationId, message_id, created_at } = msg.data;
+      const row = { id: message_id, createdAt: created_at, payload: msg.data.call_event_payload };
+      const dmStore = useDMStore.getState();
+      if (!isLiveCallStatus(row.payload.status)) {
+        const conversation = dmStore.conversations.find((c) => c.id === conversationId);
+        addMessage(conversationId, callEventMessage(conversationId, row, conversation));
+      }
+      dmStore.applyCallEvent(conversationId, row);
     });
 
     // ── Rich presence — custom text status (#1233) ──────────────────────
@@ -3397,6 +3578,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubProfileUpdated();
       unsubServerUpdated();
       unsubServerTierChanged();
+      unsubAfterburnerPoolUpdated();
       unsubChannelUpdated();
       unsubChannelCreated();
       unsubChannelDeleted();
@@ -3450,6 +3632,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMParticipantRemoved();
       unsubDMRoleChanged();
       unsubDMGroupDeleted();
+      unsubDMConvUpdated();
       unsubDMSubscribed();
       unsubFriendRequestReceived();
       unsubFriendRequestAccepted();
@@ -3460,6 +3643,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubDMVoiceCallCanceled();
       unsubDMVoiceCallDeclined();
       unsubDMVoiceCallTimedOut();
+      unsubDMCallEvent();
       unsubRichPresenceUpdate();
       unsubRichPresenceClear();
       unsubSubscribed();

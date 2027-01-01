@@ -11,7 +11,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { VoiceParticipantContextMenu } from './VoiceParticipantContextMenu';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from './VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from './VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import { useAudioSettingsStore } from '../../stores/audio/audioSettingsStore';
 import { useVoiceStore, type VoiceParticipant } from '../../stores/voice/voiceStore';
@@ -104,14 +104,12 @@ function ParticipantStatusOverlay({
 function InteractiveName({
   displayName,
   isLocal,
-  compact,
   isDisconnected,
   className,
   onActivate,
 }: Readonly<{
   displayName: string;
   isLocal: boolean;
-  compact: boolean;
   isDisconnected: boolean;
   className: string;
   onActivate: (e: React.MouseEvent | React.KeyboardEvent) => void;
@@ -134,19 +132,11 @@ function InteractiveName({
             }
       }
     >
-      {isDisconnected ? (
-        <VoiceDisconnectNameChip
-          displayName={displayName}
-          disconnected
-          isLocal={isLocal}
-          compact={compact}
-        />
-      ) : (
-        <>
-          {displayName}
-          {isLocal && ' (You)'}
-        </>
-      )}
+      <VoiceDisconnectName
+        displayName={displayName}
+        disconnected={isDisconnected}
+        isLocal={isLocal}
+      />
     </span>
   );
 }
@@ -154,8 +144,8 @@ function InteractiveName({
 /**
  * The avatar block of the default (non-video) frame: either the participant's
  * avatar image or a single-letter fallback tinted with the user's accent color,
- * wrapped in VoiceDisconnectAvatar so soft-disconnected peers show the unified
- * dashed warning ring + WifiOff disc overlay.
+ * wrapped in VoiceDisconnectAvatar so soft-disconnected peers show the shared
+ * WifiOff overlay.
  */
 function ParticipantAvatar({
   avatarUrl,
@@ -224,7 +214,6 @@ function ParticipantTileContent({
           <InteractiveName
             displayName={displayName}
             isLocal={isLocal}
-            compact={compact}
             isDisconnected={false}
             className="participant-tile__video-name-text"
             onActivate={onNameActivate}
@@ -233,7 +222,7 @@ function ParticipantTileContent({
       </>
     );
   }
-  // Default square frame — banner + avatar + name (+ disconnect caption when full-size).
+  // Default square frame — banner + avatar + name.
   return (
     <>
       <div className="participant-tile__banner" style={{ background: gradient }} />
@@ -248,16 +237,10 @@ function ParticipantTileContent({
         <InteractiveName
           displayName={displayName}
           isLocal={isLocal}
-          compact={compact}
           isDisconnected={isDisconnected}
           className="participant-tile__name"
           onActivate={onNameActivate}
         />
-        {isDisconnected && !compact && (
-          <span className="participant-tile__disconnect-caption" aria-hidden="true">
-            Disconnected
-          </span>
-        )}
       </div>
     </>
   );
@@ -471,7 +454,7 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
     setParticipantVolume(participant.userId, mutedByMe ? (previousVolume ?? 100) : 0);
   };
   // Stable per-instance key: the same participant can render in several tiles at once
-  // (grid + bar + PiP), so the voice service tracks visibility per tile, not per user.
+  // (grid + bar), so the voice service tracks visibility per tile, not per user.
   const tileId = useId();
 
   // #1541 visibility-pause / #1924 layer demand: report this remote camera tile's
@@ -549,6 +532,7 @@ const ParticipantTile: React.FC<ParticipantTileProps> = ({
       className={tileClassName}
       {...scopeProps}
       style={{ ...scopeProps.style, ...scaleStyle }}
+      title={isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : undefined}
       onContextMenu={handleContextMenu}
     >
       <ParticipantTileContent

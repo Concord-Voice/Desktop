@@ -55,6 +55,10 @@ desktop/scripts/generate-update-manifest*            @Concord-Voice/security
 desktop/scripts/generate-app-update*                 @Concord-Voice/security
 desktop/scripts/sign-spa-manifest*                   @Concord-Voice/security
 desktop/scripts/csp-prod-strip*                      @Concord-Voice/security
+desktop/scripts/web-headers*                         @Concord-Voice/security
+desktop/scripts/web-build-*                          @Concord-Voice/security
+desktop/scripts/verify-web-build.ts                  @Concord-Voice/security
+desktop/vite.web.config.ts                           @Concord-Voice/security
 /.github/scripts/                                    @Concord-Voice/security
 /.pre-commit-config.yaml                             @Concord-Voice/security
 /.secrets.baseline                                   @Concord-Voice/security

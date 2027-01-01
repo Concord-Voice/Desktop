@@ -136,6 +136,9 @@ const UserPanel: React.FC<UserPanelProps> = ({ compact = false }) => {
           source={user.avatar_url}
           alt={user.username}
           className="user-avatar-img"
+          fallback={
+            <span className="user-avatar-initial">{user.username.charAt(0).toUpperCase()}</span>
+          }
         />
       ) : (
         <span className="user-avatar-initial">{user.username.charAt(0).toUpperCase()}</span>

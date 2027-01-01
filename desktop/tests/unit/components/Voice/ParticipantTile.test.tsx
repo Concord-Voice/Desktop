@@ -490,16 +490,16 @@ describe('ParticipantTile', () => {
 
   it('exposes button semantics (role + tabIndex) on a remote tile name', () => {
     render(<ParticipantTile participant={makeParticipant()} isLocal={false} />);
-    const name = screen.getByText('Test User');
-    expect(name.getAttribute('role')).toBe('button');
+    const name = screen.getByRole('button', { name: 'Test User' });
     expect(name.getAttribute('tabindex')).toBe('0');
   });
 
   it('does NOT expose button semantics on a local tile name', () => {
-    render(<ParticipantTile participant={makeParticipant()} isLocal />);
-    const name = screen.getByText(/Test User/);
-    expect(name.getAttribute('role')).toBeNull();
-    expect(name.getAttribute('tabindex')).toBeNull();
+    const { container } = render(<ParticipantTile participant={makeParticipant()} isLocal />);
+    const name = container.querySelector('.participant-tile__name');
+    expect(name).toHaveTextContent('Test User (You)');
+    expect(name).not.toHaveAttribute('role');
+    expect(name).not.toHaveAttribute('tabindex');
   });
 
   it('opens the MemberProfileCard when Enter is pressed on a remote tile name', () => {
@@ -605,7 +605,7 @@ describe('ParticipantTile', () => {
 
     it('restores the prior volume in a DIFFERENT tile instance for the same user', () => {
       // The restore value used to live in a useRef, so it died with the tile.
-      // The same person renders in ParticipantGrid, UserFrameBar and PipWindow,
+      // The same person renders in ParticipantGrid and UserFrameBar,
       // and a remount alone resets a ref — a second tile then initialised from
       // volume 0, fell back to 100, and unmuting overwrote a deliberate 40.
       useAudioSettingsStore.setState({ perParticipantVolume: { 'user-1': 40 } });
@@ -816,7 +816,7 @@ describe('ParticipantTile soft-disconnected state', () => {
     vi.spyOn(HTMLVideoElement.prototype, 'play').mockResolvedValue(undefined);
   });
 
-  it('forces avatar frame (no video), suppresses active-speaker ring, and renders disconnect avatar, chip, and caption in full mode', () => {
+  it('forces avatar frame (no video), suppresses active-speaker ring, and shows one disconnect icon and a tooltip in full mode', () => {
     const { container } = render(
       <ParticipantTile
         participant={makeParticipant({
@@ -843,16 +843,12 @@ describe('ParticipantTile soft-disconnected state', () => {
     expect(avatar).toHaveAttribute('data-disconnected', 'true');
     expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeInTheDocument();
 
-    const chip = container.querySelector('.voice-disconnect-name-chip');
-    expect(chip).toBeInTheDocument();
-    expect(chip).toHaveTextContent('Test User (disconnected)');
-
-    const caption = container.querySelector('.participant-tile__disconnect-caption');
-    expect(caption).toBeInTheDocument();
-    expect(caption).toHaveTextContent('Disconnected');
+    expect(container.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
+    expect(tile).toHaveAttribute('title', 'Test User — Disconnected — waiting to reconnect…');
+    expect(screen.getByRole('button', { name: 'Test User (disconnected)' })).toBeInTheDocument();
   });
 
-  it('uses 36px avatar and omits disconnect caption in compact mode', () => {
+  it('uses the 36px avatar with one disconnect icon in compact mode', () => {
     const { container } = render(
       <ParticipantTile
         participant={makeParticipant({
@@ -866,8 +862,7 @@ describe('ParticipantTile soft-disconnected state', () => {
     const avatar = container.querySelector('.voice-disconnect-avatar');
     expect(avatar).toHaveAttribute('data-size', '36');
     expect(avatar).toHaveAttribute('data-disconnected', 'true');
-    expect(container.querySelector('.voice-disconnect-name-chip--compact')).toBeInTheDocument();
-    expect(container.querySelector('.participant-tile__disconnect-caption')).toBeNull();
+    expect(container.querySelectorAll('.lucide-wifi-off')).toHaveLength(1);
   });
 
   it('treats non-null disconnectedAt as soft-disconnected even if connectionState is omitted', () => {
@@ -913,7 +908,7 @@ describe('ParticipantTile soft-disconnected state', () => {
 
     expect(container.querySelector('.participant-tile--disconnected')).toBeNull();
     expect(container.querySelector('.voice-disconnect-avatar__overlay')).toBeNull();
-    expect(container.querySelector('.voice-disconnect-name-chip')).toBeNull();
-    expect(container.querySelector('.participant-tile__disconnect-caption')).toBeNull();
+    expect(container.querySelector('.sr-only')).toBeNull();
+    expect(container.querySelector('.participant-tile')).not.toHaveAttribute('title');
   });
 });

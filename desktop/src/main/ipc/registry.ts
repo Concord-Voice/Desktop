@@ -29,12 +29,7 @@ import {
 } from './connectionSender';
 
 export type AdmissionClass =
-  | 'connection-bound'
-  | 'app-global-read'
-  | 'app-global-mutate'
-  | 'saas-only'
-  | 'pip-scoped'
-  | 'exempt-low-stakes';
+  'connection-bound' | 'app-global-read' | 'app-global-mutate' | 'saas-only' | 'exempt-low-stakes';
 
 export type IpcMethod = 'handle' | 'on' | 'once' | 'handleOnce';
 
@@ -45,7 +40,6 @@ type Admission =
   | { readonly ok: false; readonly reason: SenderRefusal };
 
 const PRIMARY_ONLY = ['primary'] as const;
-const PIP_OR_PRIMARY = ['pip', 'primary'] as const;
 
 const registered = new Map<string, AdmissionClass>();
 
@@ -94,10 +88,6 @@ function admit(cls: AdmissionClass, event: IpcEvent): Admission {
     case 'connection-bound':
     case 'app-global-read': {
       const sender = requireConnectionSender(event, { roles: PRIMARY_ONLY }, spa);
-      return sender ? admitted(sender) : refused('untrusted-sender');
-    }
-    case 'pip-scoped': {
-      const sender = requireConnectionSender(event, { roles: PIP_OR_PRIMARY }, spa);
       return sender ? admitted(sender) : refused('untrusted-sender');
     }
     case 'app-global-mutate':

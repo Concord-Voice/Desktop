@@ -25,7 +25,9 @@
 // Default is electron because that is what the shipped product compiles against.
 
 import { spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -33,6 +35,60 @@ const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(here, '..');
 const addonDir = path.join(desktopRoot, 'native', 'concord-audiocap');
+
+// --wasm compiles native/concord-media-wasm (zero-dependency pure wasm32-unknown-unknown
+// cdylib) from source into native/target/wasm32-unknown-unknown/release/concord_media_wasm.wasm.
+// Handled before --arch parsing and node-gyp resolution so Vite/Vitest builds do not require
+// Electron/node-gyp headers. Uses shell: false and --locked unconditionally.
+if (process.argv.includes('--wasm')) {
+  const nativeDir = path.resolve(desktopRoot, '..', 'native');
+  const cargoCandidates = [
+    process.env.CARGO,
+    process.platform === 'darwin' ? '/opt/homebrew/opt/rustup/bin/cargo' : undefined,
+    path.join(os.homedir(), '.cargo', 'bin', process.platform === 'win32' ? 'cargo.exe' : 'cargo'),
+  ].filter((p) => typeof p === 'string' && p.length > 0);
+  const cargoBin = cargoCandidates.find((p) => existsSync(p)) ?? 'cargo';
+  const manifestPath = path.join(nativeDir, 'Cargo.toml');
+  const wasmOut = path.join(
+    nativeDir,
+    'target',
+    'wasm32-unknown-unknown',
+    'release',
+    'concord_media_wasm.wasm'
+  );
+  console.log('building concord-media-wasm (wasm32-unknown-unknown, release, --locked)');
+  const wasmResult = spawnSync(
+    cargoBin,
+    [
+      'build',
+      '--manifest-path',
+      manifestPath,
+      '-p',
+      'concord-media-wasm',
+      '--target',
+      'wasm32-unknown-unknown',
+      '--release',
+      '--locked',
+    ],
+    {
+      cwd: nativeDir,
+      stdio: 'inherit',
+      shell: false,
+    }
+  );
+  if (wasmResult.error) {
+    console.error(`could not run ${cargoBin}: ${wasmResult.error.message}`);
+    process.exit(1);
+  }
+  if ((wasmResult.status ?? 1) !== 0) {
+    process.exit(wasmResult.status ?? 1);
+  }
+  if (!existsSync(wasmOut) || statSync(wasmOut).size === 0) {
+    console.error(`concord-media-wasm build succeeded but artifact missing or empty: ${wasmOut}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 
 const runtime = process.argv.includes('--node') ? 'node' : 'electron';
 

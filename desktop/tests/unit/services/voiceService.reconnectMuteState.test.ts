@@ -312,6 +312,33 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
       );
     });
 
+    it.each([
+      ['joinInFlight', true, false],
+      ['resumeInFlight', true, false],
+      ['legacyRebuildIntent', Symbol('rebuild'), null],
+    ])(
+      'a mute pressed before the mic exists keeps the new mic paused (%s)',
+      async (flag, connecting, idle) => {
+        svc[flag] = connecting;
+        try {
+          useVoiceStore.setState({ activeChannelId: 'voice-1' });
+          await svc.toggleMute();
+          // An unmute waits for the mic: a server mute may not be known yet.
+          await svc.toggleMute();
+          expect(useVoiceStore.getState().isMuted, 'the mute must be recorded').toBe(true);
+
+          const mic = producerStub('mic-1', false);
+          svc.micGraph = liveGraph();
+          svc.adoptMicProducer(mic, {} as MediaStream);
+          expect(mic.pause, 'the adopted mic must be paused').toHaveBeenCalled();
+          expect(mic.resume).not.toHaveBeenCalled();
+        } finally {
+          svc[flag] = idle;
+          svc.stopPacketLossMonitor?.();
+        }
+      }
+    );
+
     it('deafen then undeafen before the mute settles does not force-mute', async () => {
       svc.toggleDeafen();
       svc.toggleDeafen();
@@ -336,6 +363,41 @@ describe('voiceService reconnect mute-state resume guard (#242)', () => {
       await vi.waitFor(() => expect(mic.paused, 'deafened mic must end up paused').toBe(true));
       expect(useVoiceStore.getState().isMuted).toBe(true);
       expect(emitted('pause-producer')).toEqual([['pause-producer', { producerId: 'mic-1' }]]);
+    });
+
+    it('drops unsafe userId payloads on buildParticipantList and user-joined while accepting safe IDs', async () => {
+      const built = svc.buildParticipantList(
+        {
+          participants: [
+            { userId: '../../../ban?x=', username: 'bad' },
+            { userId: '__proto__', username: 'proto' },
+            { userId: 'safe_peer-1', username: 'good' },
+          ],
+          existingProducers: [],
+        },
+        {}
+      );
+      expect(built.map((p: { userId: string }) => p.userId)).toEqual(['safe_peer-1']);
+
+      await handler('user-joined')({
+        userId: '../../../ban?x=',
+        username: 'bad',
+      });
+      expect(useVoiceStore.getState().participants['../../../ban?x=']).toBeUndefined();
+
+      await handler('user-joined')({
+        userId: '__proto__',
+        username: 'proto',
+      });
+      expect(
+        Object.prototype.hasOwnProperty.call(useVoiceStore.getState().participants, '__proto__')
+      ).toBe(false);
+
+      await handler('user-joined')({
+        userId: 'safe_peer-2',
+        username: 'safe_peer-2',
+      });
+      expect(useVoiceStore.getState().participants['safe_peer-2']).toBeDefined();
     });
   });
 });

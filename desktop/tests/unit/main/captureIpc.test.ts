@@ -29,7 +29,6 @@ vi.mock('../../../src/main/captureLease', () => ({
   release: mockRelease,
 }));
 
-import { bindSender } from '../../../src/main/connectionRegistry';
 import { captureAcquireRefusal, registerCaptureIpc } from '../../../src/main/ipc/capture';
 import { CHANNEL_CLASSES } from '../../../src/main/ipc/channelClassification';
 import type { SenderRefusal } from '../../../src/main/ipc/connectionSender';
@@ -62,12 +61,13 @@ function unboundEvent(): unknown {
   };
 }
 
-/** A PiP of the fixture's connection, on its own webContents. */
-function pipEvent(connectionId: string): unknown {
-  const wc = { id: 41, mainFrame: { frameTreeNodeId: 41 } };
-  bindSender(wc as never, connectionId, 'pip');
+/**
+ * A call pop-out: its own webContents with no binding. It presents the same frame URL as
+ * the bound primary, so admission turns on the missing binding alone.
+ */
+function popoutEvent(): unknown {
   return {
-    sender: wc,
+    sender: { id: 41, mainFrame: { frameTreeNodeId: 41 } },
     senderFrame: {
       url: 'app://concord/index.html',
       parent: null,
@@ -107,14 +107,21 @@ describe('capture:acquire admission', () => {
     expect(mockAcquire).not.toHaveBeenCalled();
   });
 
-  it('refuses a PiP as untrusted-sender (connection-bound admits primaries only)', async () => {
+  it('refuses a call pop-out while its connection’s primary is admitted', async () => {
     const fx = bindTestSender();
     registerCaptureIpc();
-    await expect(handlerFor(CAPTURE_ACQUIRE)(pipEvent(fx.connectionId), VOICE)).resolves.toEqual({
+    mockAcquire.mockResolvedValue({ status: 'granted' });
+
+    await expect(handlerFor(CAPTURE_ACQUIRE)(popoutEvent(), VOICE)).resolves.toEqual({
       status: 'rejected',
       reason: 'untrusted-sender',
     });
     expect(mockAcquire).not.toHaveBeenCalled();
+
+    await expect(handlerFor(CAPTURE_ACQUIRE)(fx.event(), VOICE)).resolves.toEqual({
+      status: 'granted',
+    });
+    expect(mockAcquire).toHaveBeenCalledTimes(1);
   });
 
   it('hands a bound primary’s admitted sender and raw input to acquire', async () => {
@@ -166,11 +173,16 @@ describe('capture:release admission', () => {
     expect(mockRelease).not.toHaveBeenCalled();
   });
 
-  it('refuses a PiP with false', async () => {
+  it('refuses a call pop-out with false while its connection’s primary is admitted', async () => {
     const fx = bindTestSender();
     registerCaptureIpc();
-    expect(await handlerFor(CAPTURE_RELEASE)(pipEvent(fx.connectionId), VOICE)).toBe(false);
+    mockRelease.mockReturnValue(true);
+
+    expect(await handlerFor(CAPTURE_RELEASE)(popoutEvent(), VOICE)).toBe(false);
     expect(mockRelease).not.toHaveBeenCalled();
+
+    expect(await handlerFor(CAPTURE_RELEASE)(fx.event(), VOICE)).toBe(true);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
   });
 
   it('hands a bound primary’s sender, the event and raw input to release', async () => {

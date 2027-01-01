@@ -1,33 +1,21 @@
 /**
- * SPA manifest verification PUBLIC keys (#1870), during rotation (#2958).
+ * SPA manifest verification PUBLIC key (#1870; rotated in #2958).
  *
- * These are the public halves of the RSA-4096 keypairs whose private halves
- * sign `spa-manifest.json` in the deploy pipeline. Public keys are safe to
+ * This is the public half of the RSA-4096 keypair whose private half signs the
+ * SPA manifest in the deploy pipeline. It lives in Infisical at
+ * `prod:/sync/production/SPA_MANIFEST_SIGNING_KEY_V2`. Public keys are safe to
  * commit and bake into the binary.
  *
- * ── DUAL TRUST (rotation window, closes 2026-11-27) ─────────────────────────
- * The client currently trusts TWO keys so the signing key can be rotated
- * without stranding already-shipped binaries:
+ * The first key (V1) is retired: the deploy signs with V2 only, so a manifest
+ * signed by V1 is refused. The names keep their V2 suffix, and V1 must not be
+ * trusted again.
  *
- *   V1  OUTGOING  private half lives in the GitHub `production` environment
- *                 secret `SPA_MANIFEST_SIGNING_KEY`. This is what the deploy
- *                 signs with TODAY.
- *   V2  INCOMING  private half lives in Infisical at
- *                 `prod:/sync/production/SPA_MANIFEST_SIGNING_KEY_V2`. Nothing
- *                 signs with it yet — it is pre-trusted so that when the deploy
- *                 switches over, clients already in the field accept it.
- *
- * A binary trusts the keys it was BUILT with, so the incoming key has to ship
- * and reach users BEFORE anything signs with it. That ordering is the whole
- * reason this list has two entries; retiring V1 on day one would brick every
- * client that had not yet updated.
- *
- * Retirement (#2958, on/after 2026-11-27, in this order):
- *   1. Point the deploy at V2 (`SPA_MANIFEST_SIGNING_KEY` <- the V2 private half).
- *   2. Confirm a real deploy verifies in the field.
- *   3. THEN delete `SPA_MANIFEST_PUBLIC_KEY_V1_PEM` and its array entry, and
- *      delete the GitHub secret. Doing 3 before 2 fails closed but takes the
- *      SPA cache down until the next client release.
+ * ── NEXT ROTATION ──────────────────────────────────────────────────────────
+ * A binary trusts the keys it was BUILT with, so an incoming key has to ship
+ * and reach users BEFORE anything signs with it:
+ *   1. Add the incoming key to `SPA_MANIFEST_PUBLIC_KEYS_PEM` and release.
+ *   2. Point the deploy at it and confirm that a real deploy verifies.
+ *   3. THEN delete the outgoing key here, and its private half.
  *
  * ── FAIL-CLOSED ────────────────────────────────────────────────────────────
  * With no non-blank key configured, `isSpaManifestKeyConfigured()` returns
@@ -38,25 +26,7 @@
  * signature check itself.
  */
 
-/** OUTGOING signer (#1870). Retire per #2958 once the deploy signs with V2. */
-export const SPA_MANIFEST_PUBLIC_KEY_V1_PEM = `
------BEGIN PUBLIC KEY-----
-MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAhed4jelYZcSwE6SFPkEG
-GgqCrxrOh4bjeU1xwCoBV/6eSucz+lJeSpdglGXxFgHgOP5/2dvAtbvhib+HHsNH
-ofIbODN2UYANMHDD2hYRQBFQJ8yfL1IhYSmRnOXw4JEdTSdFUQVX4Vs5f27VlH0n
-Fj13240pEMCPD49CX1bOvA2FvobLti2HJrDIwnH8q5rK/1PQjvh0xUqz2D3Bg5tS
-yaZEPNzelsdpc1ibiYciGTlbFHxNTMWU1mGFOdLyEWxV92nGgqwBdh3nqrnJ3gO6
-liofHz6apbhU/r1vDe1/n5f8QXH1eOIuVAV60Z8nWXRHtf2uDDJiIW20EosDnxDw
-dUZCV6cJLamaoIC7i3IIknZco41p2bnv9lLKGw9KmT0+ibczLbmNNblsRfcwip+S
-GDgAYQcatcZcD/sdAvYrvRU8Zk0dMasMEbD9mUeZRlANNlSi1a+1rr+7JhVWDFtZ
-vCwyNjJyEWC21Lt7vMQv8kyLL110tv0WIteoHNaYXqLmFFp1TY7dwRodXFPq7bFa
-cj7MUFmgLyE8Tma2dN1dar+cja2MLDWgSGBWnddtTnNwu7iuEUw/7ADQqkF2AtZw
-SNKLa1s7XpnQNQ6GYlffptBBiOARneZMhQO9uc7scHrxqHmQaLPFcvnDmX/oONad
-n0KoRpM0ehtGnDHzJtSt1DMCAwEAAQ==
------END PUBLIC KEY-----
-`;
-
-/** INCOMING signer (#2958). Pre-trusted; nothing signs with it yet. */
+/** The current signer (#2958). */
 export const SPA_MANIFEST_PUBLIC_KEY_V2_PEM = `
 -----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAkTKfO0U9umDgpHV03nv3
@@ -78,10 +48,7 @@ MN1ZVJ65hYR5QHN1Yi9ptVF3+AY8nz63WSCWvYbD7NQWOp+814Ua7H0J+fLYeZzi
  * Every public key the client accepts as a manifest signer, most-current first.
  * A manifest is trusted when its signature verifies under ANY entry.
  */
-export const SPA_MANIFEST_PUBLIC_KEYS_PEM: readonly string[] = [
-  SPA_MANIFEST_PUBLIC_KEY_V2_PEM,
-  SPA_MANIFEST_PUBLIC_KEY_V1_PEM,
-];
+export const SPA_MANIFEST_PUBLIC_KEYS_PEM: readonly string[] = [SPA_MANIFEST_PUBLIC_KEY_V2_PEM];
 
 /**
  * True only when at least one non-placeholder public key is configured.

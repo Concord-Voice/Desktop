@@ -2,7 +2,7 @@
 
 These private adapters preserve the small legacy API used by the dependency
 versions in Desktop's lockfile. Matching and filesystem traversal are delegated
-to upstream glob 14 and minimatch 11. They contain no matcher implementation and
+to upstream glob 15 and minimatch 11. They contain no matcher implementation and
 must not recreate minimatch's removed regular-expression internals.
 
 - `glob-compat`: ASAR 3 and electron-installer-common promisify callback glob;
@@ -51,6 +51,11 @@ Keep `install-links=true` in both workspaces: the adapters must be packed, not
 symlinked. npm can accept an incorrectly hoisted graph after override changes;
 a successful install alone is insufficient. The consumer-resolution test must
 pass after any lockfile regeneration. Preserve unrelated locked versions.
+The weekly `npm-lockfile-flush.yml` refresh names every locked package except
+`glob`, `minimatch` and their npm aliases (such as `glob-modern`): a bare
+`npm update` swaps these adapters for registry packages. Registry `glob` and
+`minimatch` copies therefore move only through Dependabot (a parent bump or a
+security update) or an override change in `desktop/package.json`.
 
 Both npm workspaces retain a seven-day minimum release age for newly resolved
 registry versions. Keep the locked patched versions and the existing install-links

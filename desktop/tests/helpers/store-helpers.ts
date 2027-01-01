@@ -27,6 +27,7 @@ import { useRichPresenceStore } from '../../src/renderer/stores/ui/richPresenceS
 import { useChangelogStore } from '../../src/renderer/stores/ui/changelogStore';
 import { useFriendOrgStore } from '../../src/renderer/stores/chat/friendOrgStore';
 import { usePresenceOverrideStore } from '../../src/renderer/stores/ui/presenceOverrideStore';
+import { usePresentationStore } from '../../src/renderer/stores/ui/presentationStore';
 import { useSettingsStore } from '../../src/renderer/stores/ui/settingsStore';
 import { useAudioSettingsStore } from '../../src/renderer/stores/audio/audioSettingsStore';
 import { useClientConfigStore } from '../../src/renderer/stores/ui/clientConfigStore';
@@ -45,7 +46,10 @@ import { useTTSSettingsStore } from '../../src/renderer/stores/audio/ttsSettings
 import { useVideoSettingsStore } from '../../src/renderer/stores/voice/videoSettingsStore';
 import { useTotpAcceptedStore } from '../../src/renderer/stores/auth/totpAcceptedStore';
 import { useAgeStatusStore } from '../../src/renderer/stores/auth/ageStatusStore';
+import { useJurisdictionGateStore } from '../../src/renderer/stores/auth/jurisdictionGateStore';
 import { useAirspaceStore } from '../../src/renderer/stores/directory/airspaceStore';
+import { clearAuthenticatedMediaCache } from '../../src/renderer/hooks/ui/useAuthenticatedMediaUrl';
+import { clearImageContrastBackdropCache } from '../../src/renderer/hooks/ui/useImageContrastBackdrop';
 
 interface InitialStateStore<State> {
   getInitialState(): State;
@@ -75,6 +79,7 @@ export function resetAllStores(): void {
   useAuthStore.getState().setRememberMe(true); // Reset to default
   useAuthStore.getState().setLoginNotice(null); // Not covered by clearAccessToken (by design)
   useAgeStatusStore.getState().reset();
+  useJurisdictionGateStore.getState().reset();
   useAirspaceStore.getState().reset();
   useUserStore.getState().clearUser();
   useServerStore.getState().clearServers();
@@ -86,6 +91,7 @@ export function resetAllStores(): void {
   useDMStore.getState().clearDMs();
   useFriendStore.getState().clearFriends();
   useConnectionStore.getState().reset();
+  usePresentationStore.getState().reset();
   usePrivacyStore.getState().clearPrivacy();
   useLinkPreviewStore.getState().reset();
   useSubscriptionStore.getState().reset();
@@ -148,6 +154,8 @@ export function resetAllStores(): void {
   resetToInitialState(useTTSSettingsStore);
   resetToInitialState(useVideoSettingsStore);
   useTotpAcceptedStore.getState().reset();
+  clearAuthenticatedMediaCache();
+  clearImageContrastBackdropCache();
 
   // Clear persisted state from localStorage AND sessionStorage
   // (pendingRegistrationStore persists to sessionStorage)

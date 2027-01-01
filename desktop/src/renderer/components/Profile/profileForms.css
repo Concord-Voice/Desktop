@@ -14,6 +14,10 @@
   margin-bottom: 24px;
 }
 
+.profile-section > .form-group + .form-group {
+  margin-top: 16px;
+}
+
 .profile-section-title {
   font-family: var(--font-display-stack);
   font-size: calc(18px * var(--font-scale, 1));
@@ -379,7 +383,7 @@
   padding: 6px 10px;
   border-radius: 6px;
   background: var(--bg-secondary, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--accent-secondary, var(--accent-primary));
+  border: 1px solid var(--border-color);
   color: var(--text-primary);
   font-size: 0.82rem;
 }

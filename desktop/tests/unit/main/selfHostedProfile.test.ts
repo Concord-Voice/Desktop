@@ -22,7 +22,9 @@ import {
   loadApprovedSelfHostedOrigins,
   profileIdForApiBase,
   profilePathsForApiBase,
+  ratchetApprovedServiceIdentity,
   serviceIdForApiBase,
+  verifyApprovedServiceIdentity,
 } from '../../../src/main/selfHostedProfile';
 
 describe('selfHostedProfile', () => {
@@ -227,5 +229,72 @@ describe('connection identity helpers', () => {
   it('returns a full sha256 hex dir key for self-hosted and empty for saas', () => {
     expect(dirKeyForApiBase('https://chat.example.com')).toMatch(/^[0-9a-f]{64}$/);
     expect(dirKeyForApiBase('https://api.concordvoice.chat')).toBe('');
+  });
+});
+
+describe('service identity pinning and anti-downgrade (Self-Hosted#112)', () => {
+  const UUID1 = '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071';
+  const UUID2 = '11111111-2222-4333-8444-555555555555';
+
+  beforeEach(() => {
+    _resetSelfHostedProfileForTesting();
+    fs.rmSync(path.join(dir, 'self-hosted-approvals.json'), { force: true });
+  });
+
+  it('ratchets legacy null -> uuid and enforces uuid1 -> uuid2 and uuid1 -> null refusal', () => {
+    const origin = 'https://identity-pin.example';
+    expect(commitSelfHostedApproval(origin, '203.0.113.10')).toBe(true);
+    expect(verifyApprovedServiceIdentity(origin, null)).toEqual({
+      status: 'matched',
+      pinnedServiceId: null,
+    });
+    expect(verifyApprovedServiceIdentity(origin, UUID1)).toEqual({
+      status: 'ratchet-eligible',
+      newServiceId: UUID1,
+    });
+    expect(ratchetApprovedServiceIdentity(origin, UUID1, 'Pinned Voice')).toBe(true);
+    expect(verifyApprovedServiceIdentity(origin, UUID1)).toEqual({
+      status: 'matched',
+      pinnedServiceId: UUID1,
+    });
+    // Changed UUID -> mismatch.
+    expect(verifyApprovedServiceIdentity(origin, UUID2)).toEqual({
+      status: 'mismatch',
+      pinnedServiceId: UUID1,
+      observedServiceId: UUID2,
+    });
+    // Downgrade to legacy (null) -> mismatch (anti-downgrade).
+    expect(verifyApprovedServiceIdentity(origin, null)).toEqual({
+      status: 'mismatch',
+      pinnedServiceId: UUID1,
+      observedServiceId: null,
+    });
+    // Defense-in-depth: commitSelfHostedApproval refuses overwrite/downgrade without explicit opt-in.
+    expect(commitSelfHostedApproval(origin, '192.168.1.20', { advertisedServiceId: UUID2 })).toBe(
+      false
+    );
+    expect(commitSelfHostedApproval(origin, '192.168.1.20', { advertisedServiceId: null })).toBe(
+      false
+    );
+    expect(
+      commitSelfHostedApproval(origin, '192.168.1.20', {
+        advertisedServiceId: UUID2,
+        allowIdentityReplacement: true,
+      })
+    ).toBe(true);
+    expect(verifyApprovedServiceIdentity(origin, UUID2)).toEqual({
+      status: 'matched',
+      pinnedServiceId: UUID2,
+    });
+  });
+
+  it('keeps distinct origins separate even when they advertise the same service.id', () => {
+    const originA = 'https://a.example';
+    const originB = 'https://b.example';
+    expect(commitSelfHostedApproval(originA, '203.0.113.10', { advertisedServiceId: UUID1 })).toBe(
+      true
+    );
+    expect(serviceIdForApiBase(originA)).not.toBe(serviceIdForApiBase(originB));
+    expect(isValidatedSelfHostedApiBase(originB)).toBe(false);
   });
 });

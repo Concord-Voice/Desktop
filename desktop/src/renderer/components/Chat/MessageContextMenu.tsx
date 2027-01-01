@@ -13,6 +13,7 @@ interface MessageContextMenuProps {
   onEdit?: () => void;
   onDelete: () => void;
   onReaction?: () => void;
+  onViewReactions?: () => void;
   onReply?: () => void;
   onPin?: () => void;
   isPinned?: boolean;
@@ -28,6 +29,7 @@ const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   onEdit,
   onDelete,
   onReaction,
+  onViewReactions,
   onReply,
   onPin,
   isPinned,
@@ -124,6 +126,28 @@ const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onViewReactions && (
+        <ContextMenu.Item
+          icon={
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M2 8s2.25-4 6-4 6 4 6 4-2.25 4-6 4-6-4-6-4z"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="8" cy="8" r="1.5" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+          }
+          label="View reactions"
+          onClick={() => {
+            onViewReactions();
+            onClose();
+          }}
+        />
+      )}
 
       {canModify && onEdit && (
         <ContextMenu.Item

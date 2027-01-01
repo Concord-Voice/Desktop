@@ -24,22 +24,26 @@ import type { PhoneMfaOffer } from '@/shared/phoneMfaOffer';
 import type { RuntimeServerSelection } from './runtimeServerBase';
 import type { AppleSignInResult } from '@/shared/appleSso';
 import type {
+  CVNetSSOIntent,
+  CVNetSSOSignInOptions,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompletionResult as IPCSSOCompletionResult,
   SSOCompleteRegistrationPayload,
+  SSOProvider,
   SSOSignInResult,
 } from '@/shared/sso';
 
 /** Upper bound on the #2394 abandon IPC, so a wedged main process cannot hang a registration submit. */
 const ABANDON_RESERVATION_TIMEOUT_MS = 3000;
 
-export type SSOProvider = 'google' | 'apple';
+export type { SSOProvider, CVNetSSOIntent, CVNetSSOSignInOptions };
 
 export interface SSOCompletionResult {
   accessToken: string;
   sessionId: string;
   credentialOwner: CredentialOwner;
+  existingAccountFallback?: true;
 }
 
 export type SSOLinkCompletionResult =
@@ -51,6 +55,7 @@ export type SSOResult =
       accessToken: string;
       sessionId: string;
       credentialOwner: CredentialOwner;
+      existingAccountFallback?: true;
     }
   | {
       kind: 'mfa_required';
@@ -72,6 +77,7 @@ export type SSOResult =
        * never returns to the renderer.
        */
       credentialOwner: CredentialOwner;
+      existingAccountFallback?: true;
     }
   | { kind: 'register_required'; ssoToken: string; email: string; name?: string }
   | { kind: 'link_available'; ssoToken: string; maskedEmail: string };
@@ -117,6 +123,7 @@ function unwrapCompletionResult(
     accessToken: result.accessToken,
     sessionId: result.sessionId,
     credentialOwner: result.credentialOwner,
+    ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
   };
 }
 
@@ -134,6 +141,7 @@ function mapSSOResult(result: SSOSignInResult): SSOResult {
         accessToken: result.accessToken,
         sessionId: result.sessionId,
         credentialOwner: result.credentialOwner,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
       };
     case 'mfa_challenge':
       return {
@@ -145,6 +153,7 @@ function mapSSOResult(result: SSOSignInResult): SSOResult {
         defaultMethod: result.defaultMethod,
         phoneMfa: result.phoneMfa,
         credentialOwner: result.credentialOwner,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
       };
     case 'sso_token':
       if (result.branch === 'new_user') {
@@ -173,19 +182,61 @@ function mapSSOResult(result: SSOSignInResult): SSOResult {
  * verification, and the /session POST in the main process; the renderer
  * receives only the final discriminated result mapped onto SSOResult.
  */
-export async function startSSOFlow(provider: SSOProvider, apiBase: string): Promise<SSOResult> {
+export async function startSSOFlow(
+  provider: Exclude<SSOProvider, 'cvnet'>,
+  apiBase: string,
+  serviceInviteCode?: string
+): Promise<SSOResult> {
   if (provider === 'apple') {
-    const result: AppleSignInResult = await globalThis.electron.sso.appleSignIn(apiBase);
+    const result: AppleSignInResult = await globalThis.electron.sso.appleSignIn(
+      apiBase,
+      serviceInviteCode
+    );
     return mapSSOResult(result);
   }
-  const result: SSOSignInResult = await globalThis.electron.sso.googleSignIn(apiBase);
+  const result: SSOSignInResult = await globalThis.electron.sso.googleSignIn(
+    apiBase,
+    serviceInviteCode
+  );
   return mapSSOResult(result);
 }
 
 /**
+ * Begin a consented service-scoped CVNet SSO flow on a self-hosted server.
+ * Fails closed when the Electron shell predates IPC contract v54.
+ */
+export async function startCVNetSSOFlow(
+  apiBase: string,
+  options: CVNetSSOSignInOptions
+): Promise<SSOResult> {
+  const invoke = globalThis.electron?.sso?.cvnetSignIn;
+  if (!invoke) {
+    throw new Error('cvnet_unavailable');
+  }
+  const result: SSOSignInResult = await invoke(apiBase, options);
+  return mapSSOResult(result);
+}
+
+/**
+ * Cancel an in-flight main-process SSO ceremony for the given provider.
+ * Best-effort: older shells without `cvnetCancel` simply no-op.
+ */
+export function cancelSSOFlow(provider: SSOProvider): void {
+  const sso = globalThis.electron?.sso;
+  if (!sso) return;
+  if (provider === 'cvnet') {
+    sso.cvnetCancel?.();
+  } else if (provider === 'apple') {
+    sso.appleCancel?.();
+  } else {
+    sso.googleCancel?.();
+  }
+}
+
+/**
  * Complete first-time SSO registration. Submits the user's chosen username,
- * passphrase, and E2EE key material (wrapped private key + salt + public key)
- * along with the short-lived `sso_token` returned by the callback step.
+ * login secret, and E2EE key material (wrapped private key + descriptor + salt +
+ * public key), never the passphrase, along with the short-lived `sso_token` returned by the callback step.
  *
  * Returns a renderer-safe access/session reference plus the opaque main-process
  * credential owner. The refresh token never crosses the IPC boundary.
@@ -202,7 +253,7 @@ export async function completeSSORegistration(
 
 /**
  * Link an SSO identity to an existing password-authenticated account.
- * The caller must provide the existing account password to authorize the link.
+ * The login secret of that account authorizes the link; the password stays here.
  */
 export async function completeSSOLink(
   params: SSOCompleteLinkPayload,

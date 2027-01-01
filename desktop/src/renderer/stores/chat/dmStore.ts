@@ -2,6 +2,16 @@ import { create } from 'zustand';
 import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
+import {
+  apiFetchInContext,
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  isAbortError,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import type { DangerousActionSendResult } from '../../components/Auth/DangerousActionStepUpDialog';
+import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError, isPendingKeyError } from '../../services/e2ee/e2eeErrors';
 import { fetchParticipantPublicKeys } from '../../services/e2ee/participantPublicKeys';
@@ -10,8 +20,12 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import { useChatStore } from './chatStore';
 import { useUnreadStore, pushRecentUnreadTarget, removeRecentUnreadTarget } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import type { CallEventPayload } from '../../types/chat';
+import { advanceLiveCall, endLiveCall, type CallEventRow } from '../../utils/messaging/liveCall';
+import { isValidUUID } from '../../utils/runtime/uuid';
 import type { ServerTag } from '../../types/server';
+import { PresenceStatusSchema } from '../../types/ws-events';
 import {
   hasMalformedExpirationPolicyListRow,
   mergeExpirationPolicy,
@@ -35,6 +49,7 @@ import {
  * without installing the terminal NOT_MEMBER revocation marker.
  */
 function discardConversationViewState(conversationId: string): void {
+  evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`);
   e2eeService.invalidateChannelKey(conversationId);
   useChatStore.getState().clearMessages(conversationId);
   // Do NOT prune activeDMCalls or voiceEventCursor on a nonterminal Hide (DS-2):
@@ -53,6 +68,9 @@ function purgeConversationAccessState(conversationId: string): void {
 }
 
 interface ConversationFetchJournal {
+  lifecycle: ReturnType<typeof captureAuthLifecycle>;
+  requestContext: ApiRequestContext;
+  controller: AbortController;
   baselineIds: Set<string>;
   removedIds: Set<string>;
   changedFieldsById: Map<string, Set<MutableConversationField>>;
@@ -141,6 +159,8 @@ export interface DMConversation {
   createdBy?: string;
   participants: DMParticipant[];
   lastMessage: DMLastMessage | null;
+  /** The server withheld the latest ciphertext until this conversation opens. */
+  lastMessageDeferred?: boolean;
   unreadCount: number;
   createdAt: string;
   expirationPolicy?: ExpirationPolicy;
@@ -158,12 +178,78 @@ function markConversationFetchUpdate(
   markConversationFetchMutation(conversationId, ...fields);
 }
 
-function sortConversationsByActivity(conversations: DMConversation[]): DMConversation[] {
+let orderRefresh: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+function cancelOrderRefresh(): void {
+  globalThis.clearTimeout(orderRefresh);
+  orderRefresh = undefined;
+}
+
+function scheduleOrderRefresh(): void {
+  if (orderRefresh) return;
+  const context = captureApiRequestContext();
+  orderRefresh = globalThis.setTimeout(() => {
+    orderRefresh = undefined;
+    if (apiRequestContextIsCurrent(context)) void useDMStore.getState().fetchConversations();
+  }, CONVERSATIONS_FRESH_MS);
+}
+
+function sortConversationsByActivity(
+  conversations: DMConversation[],
+  changed: Set<string>,
+  refresh = !hasLiveConversationFetch()
+): DMConversation[] {
+  const deferred = conversations.some((row) => row.lastMessageDeferred);
+  if (deferred && refresh) scheduleOrderRefresh();
   return conversations.sort((a, b) => {
+    // Creation time says nothing about deferred activity. Only move live rows,
+    // preserving the server's relative order for everything else.
+    if (deferred) {
+      const delta = Number(changed.has(b.id)) - Number(changed.has(a.id));
+      if (delta || !changed.has(a.id)) return delta;
+    }
     const aTime = a.lastMessage?.createdAt || a.createdAt;
     const bTime = b.lastMessage?.createdAt || b.createdAt;
     return new Date(bTime).getTime() - new Date(aTime).getTime();
   });
+}
+
+function isConversationListRow(value: unknown): value is Record<string, unknown> & { id: string } {
+  return isRecord(value) && typeof value.id === 'string' && value.id !== '';
+}
+
+async function readLegacyConversationCollection(
+  path: string,
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<unknown> {
+  const response = await apiFetchInContext(path, { signal }, context);
+  if (response.ok) return response.json();
+  const body: unknown = await response.json().catch(() => undefined);
+  const message = isRecord(body) && typeof body.error === 'string' ? body.error : '';
+  throw new Error(message || 'Failed to load conversations');
+}
+
+/** Read the complete negotiated DM collection before the store reconciles it.
+ * A restarted traversal always discards its staged rows, so a cursor-expiry
+ * response can never publish a prefix of the list. */
+async function fetchConversationCollection(
+  context: ApiRequestContext,
+  signal: AbortSignal
+): Promise<unknown> {
+  const path = '/api/v1/dm/conversations';
+  if (!isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities)) {
+    return readLegacyConversationCollection(path, context, signal);
+  }
+  const { readCollectionSnapshot } = await import('../../services/system/collectionPages');
+  const { items } = await readCollectionSnapshot({
+    path,
+    field: 'conversations',
+    context,
+    signal,
+    validateItem: isConversationListRow,
+  });
+  return { conversations: items };
 }
 
 function updateParticipantProfileInConversation(
@@ -249,9 +335,9 @@ const DM_KEY_DISTRIBUTE_LIMIT_HEADER = '40';
  *
  * Exposed to the callers deliberately. The check inside distributeChannelKeys
  * runs AFTER they have already fetched every participant's public key, and that
- * fetch has its own separate budget (RateLimitByUser 30/min on
- * GET /users/:id/public-key). A 10-member group therefore spent 10 of those 30
- * on each suppressed attempt, so three suppressed reopens exhausted the budget
+ * fetch has its own separate per-user budget (RateLimitByUser on
+ * GET /users/:id/public-key). It covers three full groups a minute, so three
+ * suppressed reopens of a full group exhausted the budget
  * that key wrapping needs once the distribution window reopens — a suppression
  * that made the recovery it was protecting harder.
  */
@@ -518,6 +604,10 @@ interface DMState {
   isLoading: boolean;
   error: string | null;
   invalidExpirationPolicyIds: Record<string, true>;
+  /** The newest call per conversation, from server call events (#98). */
+  liveCalls: Record<string, CallEventRow>;
+  /** Calls known to have ended. In memory only, so one ID per call this session. */
+  endedCallIds: Record<string, true>;
 
   // Removed in #1209: dmCallActive / dmCallConversationId / setDMCallActive
   // were never read by any component. DM call state lives on voiceStore
@@ -545,7 +635,11 @@ interface DMState {
    * Pass `null` to clear or roll back the stored `lastMessage` preview.
    * No-ops if the conversation isn't in state yet (covers initial-load races).
    */
-  bumpConversation: (conversationId: string, message: DMLastMessage | null) => void;
+  bumpConversation: (
+    conversationId: string,
+    message: DMLastMessage | null,
+    lastMessageDeferred?: boolean
+  ) => void;
   /** Add `by` (default 1) to a conversation's unread count. Both the failed
    *  open-time /read rollback and the leave-time unseen count ADD rather than
    *  set, so the order the two asynchronous writers land in cannot matter. */
@@ -559,6 +653,12 @@ interface DMState {
 
   clearDMs: () => void;
 
+  applyCallEvent: (conversationId: string, row: CallEventRow) => void;
+  /** Ends a call. Without a call ID, ends the answered call (an older media plane sends none). */
+  endCall: (conversationId: string, callId?: string) => void;
+  /** Drops a live row when a snapshot confirms no call, unless it changed since `seen`. */
+  confirmNoLiveCall: (conversationId: string, seen: CallEventRow | undefined) => void;
+
   // Group management actions
   addGroupMember: (conversationId: string, userId: string) => Promise<void>;
   removeGroupMember: (conversationId: string, userId: string) => Promise<void>;
@@ -569,12 +669,39 @@ interface DMState {
     role: 'admin' | 'member'
   ) => Promise<void>;
   deleteGroup: (conversationId: string) => Promise<void>;
+  deleteGroupWithStepUp: (
+    conversationId: string,
+    step?: { mfaCode?: string; stepUpToken?: string },
+    context?: ApiRequestContext
+  ) => Promise<DangerousActionSendResult>;
 }
 
 function queueConversationRefetchIfLoading(isLoading: boolean): boolean {
   if (!isLoading) return false;
   if (hasLiveConversationFetch()) conversationRefetchQueued = true;
   return true;
+}
+
+const CONVERSATIONS_FRESH_MS = 5_000;
+let lastAuthoritativeConversationFetch: {
+  lifecycle: ReturnType<typeof captureAuthLifecycle>;
+  fetchedAt: number;
+  validExpirationIds: Set<string>;
+} | null = null;
+
+function findLiveConversationJournalForLifecycle(
+  lifecycle: ReturnType<typeof captureAuthLifecycle>
+): ConversationFetchJournal | null {
+  for (const journal of conversationFetchJournals) {
+    if (
+      !journal.cleared &&
+      journal.lifecycle.authGeneration === lifecycle.authGeneration &&
+      isSameAuthLifecycle(lifecycle)
+    ) {
+      return journal;
+    }
+  }
+  return null;
 }
 
 function queueConversationFetch(
@@ -586,6 +713,17 @@ function queueConversationFetch(
       queued: true;
       result: Promise<ExpirationPolicyReadResult> | ExpirationPolicyReadResult | undefined;
     } {
+  if (read?.coalesceInitialMount && isLoading) {
+    const liveJournal = findLiveConversationJournalForLifecycle(read.lifecycle);
+    if (liveJournal) {
+      return {
+        queued: true,
+        result: new Promise<ExpirationPolicyReadResult>((resolve) => {
+          liveJournal.expirationReaders.push({ read, resolve });
+        }),
+      };
+    }
+  }
   if (!queueConversationRefetchIfLoading(isLoading)) return { queued: false };
   if (!read) return { queued: true, result: undefined };
   if (!hasLiveConversationFetch()) return { queued: true, result: { kind: 'superseded' } };
@@ -601,7 +739,11 @@ function isConversationFetchSuperseded(
   journal: ConversationFetchJournal,
   lifecycle: ReturnType<typeof captureAuthLifecycle>
 ): boolean {
-  return journal.cleared || !isSameAuthLifecycle(lifecycle);
+  return (
+    journal.cleared ||
+    !isSameAuthLifecycle(lifecycle) ||
+    !apiRequestContextIsCurrent(journal.requestContext)
+  );
 }
 
 function supersededConversationFetchResult(
@@ -620,17 +762,6 @@ function unavailableConversationFetchResult(
     isSameAuthLifecycle(queuedRead.lifecycle) ? { kind: 'unavailable' } : { kind: 'superseded' }
   );
   return read ? { kind: 'unavailable' } : undefined;
-}
-
-async function responseError(
-  response: Response,
-  journal: ConversationFetchJournal,
-  lifecycle: ReturnType<typeof captureAuthLifecycle>
-): Promise<Error | undefined> {
-  const data: unknown = await response.json().catch(() => undefined);
-  if (isConversationFetchSuperseded(journal, lifecycle)) return undefined;
-  const message = isRecord(data) && typeof data.error === 'string' ? data.error : '';
-  return new Error(message || 'Failed to load conversations');
 }
 
 function expirationReadResult(
@@ -661,6 +792,7 @@ type ConversationListKey = 'conversations' | 'activeConversationId' | 'invalidEx
 function completeConversationFetch(
   data: unknown,
   journal: ConversationFetchJournal,
+  lifecycle: ReturnType<typeof captureAuthLifecycle>,
   read: ExpirationPolicyReadRequest | undefined,
   set: (state: Partial<Pick<DMState, ConversationListKey | 'error'>>) => void,
   get: () => Pick<DMState, ConversationListKey>
@@ -680,6 +812,17 @@ function completeConversationFetch(
   }
   const rows = data.conversations.map((conversation) => conversation as Record<string, unknown>);
   set(reconcileConversationResponse(rows, journal, get()));
+  const validExpirationIds = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.id === 'string' && parseExpirationPolicyFromListRow(row)) {
+      validExpirationIds.add(row.id);
+    }
+  }
+  lastAuthoritativeConversationFetch = {
+    lifecycle,
+    fetchedAt: Date.now(),
+    validExpirationIds,
+  };
   const servedState = get();
   resolveExpirationReaders(journal.expirationReaders, (queuedRead) =>
     expirationReadResult(queuedRead, rows, servedState.conversations)
@@ -716,7 +859,7 @@ function reconcileConversationResponse(
     else delete invalidExpirationPolicyIds[row.id as string];
   }
 
-  let retainedOptimisticPreview = false;
+  const activity = new Set<string>();
   const conversations = rows
     .map((conversation) => mapConversation(conversation))
     .filter((conversation) => !journal.removedIds.has(conversation.id))
@@ -742,9 +885,9 @@ function reconcileConversationResponse(
         fetched.id,
         current.lastMessage
       );
-      if (keepsOptimisticPreview) retainedOptimisticPreview = true;
+      if (keepsOptimisticPreview) activity.add(fetched.id);
       const withRetainedPreview = keepsOptimisticPreview
-        ? { ...withExpirationPolicy, lastMessage: current.lastMessage }
+        ? { ...withExpirationPolicy, lastMessage: current.lastMessage, lastMessageDeferred: false }
         : withExpirationPolicy;
       const changedFields = journal.changedFieldsById.get(fetched.id);
       if (!changedFields) return withRetainedPreview;
@@ -753,11 +896,34 @@ function reconcileConversationResponse(
         withRetainedPreview
       );
     });
+  reconcileConversationOrder(conversations, currentState.conversations, journal, activity);
+
+  const activeConversationId =
+    currentState.activeConversationId &&
+    conversations.some((conversation) => conversation.id === currentState.activeConversationId)
+      ? currentState.activeConversationId
+      : null;
+
+  return { conversations, activeConversationId, invalidExpirationPolicyIds };
+}
+
+function reconcileConversationOrder(
+  conversations: DMConversation[],
+  current: DMConversation[],
+  journal: ConversationFetchJournal,
+  activity: Set<string>
+): void {
   const fetchedIds = new Set(conversations.map((conversation) => conversation.id));
 
-  for (const conversation of currentState.conversations) {
-    if (fetchedIds.has(conversation.id)) continue;
-    if (!journal.baselineIds.has(conversation.id) && !journal.removedIds.has(conversation.id)) {
+  let changed = false;
+  for (const conversation of current) {
+    const { id, lastMessage } = conversation;
+    const added = !journal.baselineIds.has(id);
+    const edited = journal.changedFieldsById.get(id)?.has('lastMessage');
+    if (added || edited) changed = true;
+    if (added || (edited && lastMessage)) activity.add(id);
+    if (fetchedIds.has(id)) continue;
+    if (added && !journal.removedIds.has(id)) {
       conversations.push(conversation);
       continue;
     }
@@ -767,24 +933,7 @@ function reconcileConversationResponse(
     discardConversationViewState(conversation.id);
   }
 
-  const hasPostFetchAddition = currentState.conversations.some(
-    (conversation) =>
-      !journal.baselineIds.has(conversation.id) && !journal.removedIds.has(conversation.id)
-  );
-  const hasChangedLastMessage = Array.from(journal.changedFieldsById.values()).some((fields) =>
-    fields.has('lastMessage')
-  );
-  if (hasChangedLastMessage || hasPostFetchAddition || retainedOptimisticPreview) {
-    sortConversationsByActivity(conversations);
-  }
-
-  const activeConversationId =
-    currentState.activeConversationId &&
-    conversations.some((conversation) => conversation.id === currentState.activeConversationId)
-      ? currentState.activeConversationId
-      : null;
-
-  return { conversations, activeConversationId, invalidExpirationPolicyIds };
+  if (changed || activity.size) sortConversationsByActivity(conversations, activity, changed);
 }
 
 function finishConversationFetch(journal: ConversationFetchJournal): {
@@ -798,6 +947,25 @@ function finishConversationFetch(journal: ConversationFetchJournal): {
   return { isLoading, shouldRefetch };
 }
 
+function readFreshCachedExpirationPolicy(
+  read: ExpirationPolicyReadRequest | undefined,
+  isLoading: boolean,
+  conversations: DMState['conversations']
+): ExpirationPolicyReadResult | null {
+  if (
+    !read?.coalesceInitialMount ||
+    isLoading ||
+    lastAuthoritativeConversationFetch === null ||
+    !isSameAuthLifecycle(lastAuthoritativeConversationFetch.lifecycle) ||
+    Date.now() - lastAuthoritativeConversationFetch.fetchedAt >= CONVERSATIONS_FRESH_MS ||
+    !lastAuthoritativeConversationFetch.validExpirationIds.has(read.targetId)
+  ) {
+    return null;
+  }
+  const policy = conversations.find((c) => c.id === read.targetId)?.expirationPolicy;
+  return policy ? { kind: 'fresh', policy } : null;
+}
+
 export const useDMStore = wrapStore(
   create<DMState>()(
     devtools(
@@ -808,15 +976,29 @@ export const useDMStore = wrapStore(
           isLoading: false,
           error: null,
           invalidExpirationPolicyIds: {},
+          liveCalls: {},
+          endedCallIds: {},
 
           fetchConversations: async (read?: ExpirationPolicyReadRequest) => {
             if (read && !isSameAuthLifecycle(read.lifecycle)) return { kind: 'superseded' };
+            const cachedRead = readFreshCachedExpirationPolicy(
+              read,
+              get().isLoading,
+              get().conversations
+            );
+            if (cachedRead) return cachedRead;
             const queued = queueConversationFetch(read, get().isLoading);
             if (queued.queued) return queued.result;
+            cancelOrderRefresh();
             const expirationReaders = pendingExpirationReaders;
             pendingExpirationReaders = [];
             const requestLifecycle = captureAuthLifecycle();
+            const requestContext = captureApiRequestContext();
+            const controller = new AbortController();
             const journal: ConversationFetchJournal = {
+              lifecycle: requestLifecycle,
+              requestContext,
+              controller,
               baselineIds: new Set(get().conversations.map((conversation) => conversation.id)),
               removedIds: new Set(),
               changedFieldsById: new Map(),
@@ -827,21 +1009,11 @@ export const useDMStore = wrapStore(
             set({ isLoading: true, error: null });
 
             try {
-              const response = await apiFetch('/api/v1/dm/conversations');
+              const data = await fetchConversationCollection(requestContext, controller.signal);
               if (isConversationFetchSuperseded(journal, requestLifecycle)) {
                 return supersededConversationFetchResult(journal, read);
               }
-              if (!response.ok) {
-                const error = await responseError(response, journal, requestLifecycle);
-                if (!error) return supersededConversationFetchResult(journal, read);
-                throw error;
-              }
-
-              const data: unknown = await response.json();
-              if (isConversationFetchSuperseded(journal, requestLifecycle)) {
-                return supersededConversationFetchResult(journal, read);
-              }
-              return completeConversationFetch(data, journal, read, set, get);
+              return completeConversationFetch(data, journal, requestLifecycle, read, set, get);
             } catch (error) {
               return failedConversationFetch(journal, requestLifecycle, read, error, set);
             } finally {
@@ -883,6 +1055,7 @@ export const useDMStore = wrapStore(
           },
 
           openDM: async (userId: string) => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch('/api/v1/dm/conversations', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -901,8 +1074,10 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             await ensureE2EEKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             // Add to list if not already present
             set((state) => {
@@ -917,6 +1092,7 @@ export const useDMStore = wrapStore(
           },
 
           createGroupDM: async (userIds: string[], name?: string) => {
+            const lifecycle = captureAuthLifecycle();
             const body: Record<string, unknown> = { user_ids: userIds };
             if (name) body.name = name;
 
@@ -933,8 +1109,10 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             await ensureE2EEKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             set((state) => ({
               conversations: [conv, ...state.conversations],
@@ -945,6 +1123,7 @@ export const useDMStore = wrapStore(
           },
 
           openPersonalThread: async () => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch('/api/v1/dm/conversations/personal', {
               method: 'POST',
             });
@@ -956,11 +1135,13 @@ export const useDMStore = wrapStore(
 
             const data = await response.json();
             const conv = mapConversation(data.conversation);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             // Ensure E2EE channel key exists for encrypted personal threads.
             // Not gated on isNewlyCreated — covers key distribution failures,
             // post-reset recovery, and first-open when E2EE wasn't ready at creation.
             await ensurePersonalThreadKey(conv);
+            if (!isSameAuthLifecycle(lifecycle)) return conv;
 
             set((state) => {
               const exists = state.conversations.some((c) => c.id === conv.id);
@@ -1002,7 +1183,9 @@ export const useDMStore = wrapStore(
           },
 
           removeConversation: (id: string) => {
+            lastAuthoritativeConversationFetch?.validExpirationIds.delete(id);
             for (const journal of conversationFetchJournals) journal.removedIds.add(id);
+            evictAuthenticatedMediaUrl(`/api/v1/media/dm-icons/${encodeURIComponent(id)}`);
             // Fence pending decrypts first, then purge every plaintext-bearing
             // in-memory representation for this conversation.
             purgeConversationAccessState(id);
@@ -1025,7 +1208,7 @@ export const useDMStore = wrapStore(
             })),
 
           updateLastMessage: (convId: string, message: DMLastMessage) => {
-            markConversationFetchMutation(convId, 'lastMessage');
+            markConversationFetchMutation(convId, 'lastMessage', 'lastMessageDeferred');
             set((state) => {
               const updated = state.conversations.map((c) => {
                 if (c.id !== convId) return c;
@@ -1037,21 +1220,30 @@ export const useDMStore = wrapStore(
                   (c.lastMessage?.content === message.content
                     ? c.lastMessage.keyVersion
                     : undefined);
-                return { ...c, lastMessage: { ...message, keyVersion } };
+                return {
+                  ...c,
+                  lastMessage: { ...message, keyVersion },
+                  lastMessageDeferred: false,
+                };
               });
-              return { conversations: sortConversationsByActivity(updated) };
+              return { conversations: sortConversationsByActivity(updated, new Set([convId])) };
             });
           },
 
-          bumpConversation: (conversationId: string, message: DMLastMessage | null) =>
+          bumpConversation: (conversationId, message, lastMessageDeferred = false) =>
             set((state) => {
               const exists = state.conversations.some((c) => c.id === conversationId);
               if (!exists) return state;
-              markConversationFetchMutation(conversationId, 'lastMessage');
+              markConversationFetchMutation(conversationId, 'lastMessage', 'lastMessageDeferred');
               const updated = state.conversations.map((c) =>
-                c.id === conversationId ? { ...c, lastMessage: message } : c
+                c.id === conversationId ? { ...c, lastMessage: message, lastMessageDeferred } : c
               );
-              return { conversations: sortConversationsByActivity(updated) };
+              return {
+                conversations: sortConversationsByActivity(
+                  updated,
+                  new Set(message ? [conversationId] : [])
+                ),
+              };
             }),
 
           incrementUnread: (convId: string, by = 1) => {
@@ -1085,7 +1277,9 @@ export const useDMStore = wrapStore(
           },
 
           clearDMs: () => {
+            cancelOrderRefresh();
             conversationRefetchQueued = false;
+            lastAuthoritativeConversationFetch = null;
             resolveExpirationReaders(pendingExpirationReaders, () => ({ kind: 'superseded' }));
             pendingExpirationReaders = [];
             // Module-scope, so `set()` cannot reach it and no store reset would
@@ -1099,6 +1293,7 @@ export const useDMStore = wrapStore(
             distributionLifecycleGeneration++;
             for (const journal of conversationFetchJournals) {
               journal.cleared = true;
+              journal.controller.abort();
               resolveExpirationReaders(journal.expirationReaders, () => ({ kind: 'superseded' }));
               journal.expirationReaders = [];
             }
@@ -1110,20 +1305,47 @@ export const useDMStore = wrapStore(
               activeConversationId: null,
               isLoading: false,
               invalidExpirationPolicyIds: {},
+              liveCalls: {},
+              endedCallIds: {},
             });
           },
 
+          applyCallEvent: (conversationId, row) =>
+            set((state) => advanceLiveCall(state, conversationId, row)),
+
+          endCall: (conversationId, callId) =>
+            set((state) => {
+              const current = state.liveCalls[conversationId];
+              const id =
+                callId ?? (current?.payload.status === 'answered' ? current.id : undefined);
+              return id ? endLiveCall(state, conversationId, id) : {};
+            }),
+
+          confirmNoLiveCall: (conversationId, seen) =>
+            set((state) => {
+              if (!seen || state.liveCalls[conversationId] !== seen) return {};
+              const { [conversationId]: _dropped, ...liveCalls } = state.liveCalls;
+              return { liveCalls };
+            }),
+
           addGroupMember: async (conversationId: string, userId: string) => {
-            const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}/members`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ user_id: userId }),
-            });
+            const lifecycle = captureAuthLifecycle();
+            const response = await apiFetch(
+              apiPath`/api/v1/dm/conversations/${conversationId}/members`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: userId }),
+              }
+            );
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to add member');
             }
             const data = await response.json();
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (data.conversation) {
               const conv = mapConversation(data.conversation);
               markConversationFetchUpdate(conv.id, conv);
@@ -1135,7 +1357,7 @@ export const useDMStore = wrapStore(
 
           removeGroupMember: async (conversationId: string, userId: string) => {
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'DELETE',
               }
@@ -1154,7 +1376,7 @@ export const useDMStore = wrapStore(
             if (!userId) throw new Error('Not authenticated');
 
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'DELETE',
               }
@@ -1174,16 +1396,19 @@ export const useDMStore = wrapStore(
             userId: string,
             role: 'admin' | 'member'
           ) => {
+            const lifecycle = captureAuthLifecycle();
             const response = await apiFetch(
-              `/api/v1/dm/conversations/${conversationId}/members/${userId}`,
+              apiPath`/api/v1/dm/conversations/${conversationId}/members/${userId}`,
               {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ role }),
               }
             );
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to update role');
             }
             // Optimistically update the participant's role
@@ -1201,14 +1426,56 @@ export const useDMStore = wrapStore(
           },
 
           deleteGroup: async (conversationId: string) => {
-            const response = await apiFetch(`/api/v1/dm/conversations/${conversationId}`, {
+            const lifecycle = captureAuthLifecycle();
+            const response = await apiFetch(apiPath`/api/v1/dm/conversations/${conversationId}`, {
               method: 'DELETE',
             });
+            if (!isSameAuthLifecycle(lifecycle)) return;
             if (!response.ok) {
               const data = await response.json();
+              if (!isSameAuthLifecycle(lifecycle)) return;
               throw new Error(data.error || 'Failed to delete group');
             }
+            if (!isSameAuthLifecycle(lifecycle)) return;
             get().removeConversation(conversationId);
+          },
+
+          deleteGroupWithStepUp: async (
+            conversationId: string,
+            step?: { mfaCode?: string; stepUpToken?: string },
+            context?: ApiRequestContext
+          ): Promise<DangerousActionSendResult> => {
+            const lifecycle = captureAuthLifecycle();
+            let payload: { mfa_code: string } | { step_up_token: string } | undefined;
+            if (step?.mfaCode !== undefined) {
+              payload = { mfa_code: step.mfaCode };
+            } else if (step?.stepUpToken !== undefined) {
+              payload = { step_up_token: step.stepUpToken };
+            }
+            let response: Response;
+            try {
+              response = await apiFetchInContext(
+                apiPath`/api/v1/dm/conversations/${conversationId}`,
+                {
+                  method: 'DELETE',
+                  ...(payload && {
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  }),
+                },
+                context
+              );
+            } catch (err) {
+              return isAbortError(err) ? { kind: 'aborted' } : { kind: 'transport' };
+            }
+            if (!isSameAuthLifecycle(lifecycle)) return { kind: 'aborted' };
+            if (response.ok) {
+              get().removeConversation(conversationId);
+              return { kind: 'ok' };
+            }
+            const body: unknown = await response.json().catch(() => null);
+            if (!isSameAuthLifecycle(lifecycle)) return { kind: 'aborted' };
+            return { kind: 'refused', status: response.status, body };
           },
         }),
         {
@@ -1217,6 +1484,15 @@ export const useDMStore = wrapStore(
             activeConversationId: state.activeConversationId,
           }),
           storage: createQuotaSafeStorage<Partial<DMState>>(),
+          merge: (persistedState, currentState) => {
+            const persisted = (persistedState ?? {}) as Partial<DMState>;
+            const activeConversationId =
+              typeof persisted.activeConversationId === 'string' &&
+              isValidUUID(persisted.activeConversationId)
+                ? persisted.activeConversationId
+                : null;
+            return { ...currentState, activeConversationId };
+          },
         }
       ),
       { name: 'DMStore' }
@@ -1234,7 +1510,8 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
         avatarUrl: p.avatar_url as string | undefined,
         colorScheme: p.color_scheme as string | undefined,
         serverTag: (p.server_tag as ServerTag | null | undefined) ?? undefined,
-        status: p.status as string | undefined,
+        // Components use the status as a CSS class, so only a known value may pass.
+        status: PresenceStatusSchema.safeParse(p.status).data,
         role: p.role === 'admin' || p.role === 'member' ? p.role : undefined,
       }))
     : [];
@@ -1250,6 +1527,7 @@ function mapConversation(c: Record<string, unknown>): DMConversation {
     iconUrl: (c.icon_url as string) || undefined,
     createdBy: (c.created_by as string) || undefined,
     participants,
+    lastMessageDeferred: c.last_message_deferred === true,
     lastMessage: lastMsg
       ? {
           content: lastMsg.content as string,

@@ -6,10 +6,15 @@ import {
   passwordStepUpRefusalMessage,
   STEP_UP_PASSWORD_PATH,
 } from '@/renderer/services/system/stepUpToken';
+import { proofOf } from '../../helpers/fakeConfirmPassword';
 
 // The password step-up exchange (#3509): the only request that carries an
 // own-rule password, and the one reader of the mint's refusals.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({ apiFetch: vi.fn() }));
 const mockApiFetch = vi.mocked(apiFetch);
 
@@ -34,11 +39,14 @@ describe('mintPasswordStepUpToken (#3509)', () => {
       token: 'tok',
     });
     expect(mockApiFetch).toHaveBeenCalledTimes(1);
-    expect(mockApiFetch).toHaveBeenCalledWith(STEP_UP_PASSWORD_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ current_password: FIXTURE_PW, purpose: 'dm.clear' }),
-    });
+    expect(mockApiFetch.mock.calls[0]?.slice(0, 2)).toEqual([
+      STEP_UP_PASSWORD_PATH,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose: 'dm.clear', current_password: proofOf(FIXTURE_PW) }),
+      },
+    ]);
     expect(STEP_UP_PASSWORD_PATH).toBe('/api/v1/auth/step-up/password');
   });
 
@@ -129,7 +137,7 @@ describe('mintPasswordStepUpToken (#3509)', () => {
     });
   });
 
-  it('admits the exchange against the caller context, and against none by default', async () => {
+  it('admits the exchange against the caller context, and against the current one by default', async () => {
     const context = captureApiRequestContext();
     mockApiFetch
       .mockResolvedValueOnce(response(200, { step_up_token: 'tok', expires_in: 60 }))
@@ -139,7 +147,7 @@ describe('mintPasswordStepUpToken (#3509)', () => {
     await mintPasswordStepUpToken(FIXTURE_PW, 'dm.clear');
 
     expect((mockApiFetch.mock.calls[0]?.[2] as { context?: unknown }).context).toBe(context);
-    expect(mockApiFetch.mock.calls[1]).toHaveLength(2);
+    expect((mockApiFetch.mock.calls[1]?.[2] as { context?: unknown }).context).toEqual(context);
   });
 
   it.each([404, 405])('names a %i as a server older than the endpoint', async (status) => {

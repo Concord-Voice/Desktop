@@ -7,7 +7,6 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  generateRegistrationKeys,
   generateChannelKey,
   wrapChannelKey,
   encryptMessage,
@@ -15,6 +14,7 @@ import {
   exportPublicKey,
   arrayBufferToBase64,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
@@ -24,6 +24,12 @@ vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: vi.fn(),
   safeJson: async (res: { json: () => Promise<unknown> }) => res.json(),
   API_BASE: 'http://localhost:8080',
+}));
+
+// Every recipient here is in the conversation. pendingKeyMembership.test.ts
+// covers the check itself.
+vi.mock('@/renderer/services/e2ee/pendingKeyMembership', () => ({
+  checkPendingKeyMembership: async () => 'member',
 }));
 
 import { apiFetch } from '@/renderer/services/system/apiClient';
@@ -57,8 +63,6 @@ describe('e2eeService — extended', () => {
 
   beforeEach(async () => {
     e2eeService.clearKeys();
-    // Reset rate limiter state (private field, not cleared by clearKeys)
-    (e2eeService as any).rateLimitedUntil = 0;
     vi.clearAllMocks();
     regKeys = await generateRegistrationKeys(testPassword);
   });
@@ -337,8 +341,10 @@ describe('e2eeService — extended', () => {
       expect(key).toBeDefined();
       expect(key.algorithm.name).toBe('AES-GCM');
 
-      // Verify the correct URL was called with version param
-      expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('version=3'));
+      // Verify the correct route was called with structured version param
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/keys/ch-v', undefined, {
+        query: { version: 3 },
+      });
     });
 
     it('uses main cache when version matches current', async () => {
@@ -466,18 +472,24 @@ describe('e2eeService — extended', () => {
       const epochTwo = await generateChannelKey();
       const wrappedOne = await wrapChannelKey(epochOne, regKeys.publicKey);
       const wrappedTwo = await wrapChannelKey(epochTwo, regKeys.publicKey);
-      mockApiFetch.mockImplementation(async (url: RequestInfo | URL) => {
-        if (String(url).endsWith('?version=1')) {
-          return (epochOneResponse ?? {
+      mockApiFetch.mockImplementation(
+        async (
+          _url: RequestInfo | URL,
+          _init?: RequestInit,
+          opts?: { query?: { version?: number } }
+        ) => {
+          if (opts?.query?.version === 1) {
+            return (epochOneResponse ?? {
+              ok: true,
+              json: () => Promise.resolve({ key: { wrapped_key: wrappedOne, key_version: 1 } }),
+            }) as Response;
+          }
+          return (currentResponse ?? {
             ok: true,
-            json: () => Promise.resolve({ key: { wrapped_key: wrappedOne, key_version: 1 } }),
+            json: () => Promise.resolve({ key: { wrapped_key: wrappedTwo, key_version: 2 } }),
           }) as Response;
         }
-        return (currentResponse ?? {
-          ok: true,
-          json: () => Promise.resolve({ key: { wrapped_key: wrappedTwo, key_version: 2 } }),
-        }) as Response;
-      });
+      );
       return { epochOne, epochTwo };
     }
 
@@ -489,7 +501,9 @@ describe('e2eeService — extended', () => {
     });
     const noEpochOneWrap = keyMiss(false);
     const versionFetches = () =>
-      mockApiFetch.mock.calls.filter(([url]) => String(url).endsWith('?version=1')).length;
+      mockApiFetch.mock.calls.filter(
+        ([, , opts]) => (opts as { query?: { version?: number } } | undefined)?.query?.version === 1
+      ).length;
 
     it('decrypts epoch-1 history with the epoch-1 key once the channel is at epoch 2', async () => {
       const { epochOne } = await twoEpochChannel();
@@ -501,7 +515,9 @@ describe('e2eeService — extended', () => {
       await expect(
         e2eeService.decryptForChannelWithVersion('ch-rotated', encrypted, 1)
       ).resolves.toBe('before the leave');
-      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/keys/ch-rotated?version=1');
+      expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/keys/ch-rotated', undefined, {
+        query: { version: 1 },
+      });
     });
 
     it('decrypts epoch-1 history on a cold cache once the channel is at epoch 2', async () => {
@@ -552,10 +568,16 @@ describe('e2eeService — extended', () => {
     it('does not settle as failed when the current-key fetch errored rather than opened', async () => {
       // A network failure is not "the current key cannot open this row".
       await twoEpochChannel();
-      mockApiFetch.mockImplementation(async (url: RequestInfo | URL) => {
-        if (String(url).endsWith('?version=1')) return keyMiss(true) as unknown as Response;
-        throw new TypeError('network down');
-      });
+      mockApiFetch.mockImplementation(
+        async (
+          _url: RequestInfo | URL,
+          _init?: RequestInit,
+          opts?: { query?: { version?: number } }
+        ) => {
+          if (opts?.query?.version === 1) return keyMiss(true) as unknown as Response;
+          throw new TypeError('network down');
+        }
+      );
       const encrypted = await encryptMessage('pre-join history', await generateChannelKey());
       await expect(
         e2eeService.decryptForChannelWithVersion('ch-netfail', encrypted, 1)
@@ -883,7 +905,8 @@ describe('e2eeService — extended', () => {
 
       // The v1 cache priming plus pending/public-key/v2/upload calls.
       expect(mockApiFetch.mock.calls).toHaveLength(5);
-      expect(mockApiFetch.mock.calls[3][0]).toBe('/api/v1/e2ee/keys/ch-pending?version=2');
+      expect(mockApiFetch.mock.calls[3][0]).toBe('/api/v1/e2ee/keys/ch-pending');
+      expect(mockApiFetch.mock.calls[3][2]).toEqual({ query: { version: 2 } });
 
       // #2420: the distribution POST echoes the recipient's public-key version the
       // CSK was wrapped against, activating the server-side recipient-freshness guard.
@@ -981,7 +1004,12 @@ describe('e2eeService — extended', () => {
       try {
         await e2eeService.processPendingKeyRequests();
 
-        expect(mockApiFetch.mock.calls.map(([url]) => url)).toEqual([
+        expect(
+          mockApiFetch.mock.calls.map(([url, , opts]) => {
+            const cursor = (opts as { query?: { cursor?: string } } | undefined)?.query?.cursor;
+            return cursor ? `${url}?cursor=${cursor}` : url;
+          })
+        ).toEqual([
           '/api/v1/e2ee/pending-keys',
           '/api/v1/e2ee/pending-keys?cursor=page-1',
           '/api/v1/e2ee/pending-keys?cursor=page-2',
@@ -1015,7 +1043,9 @@ describe('e2eeService — extended', () => {
 
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'early-user', channel_id: 'early-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map),
+          expect.anything()
         );
         expect((e2eeService as any).pendingKeyPageCursor).toBe('page-1');
       } finally {
@@ -1038,8 +1068,8 @@ describe('e2eeService — extended', () => {
         }
         return Promise.resolve('continue');
       });
-      mockApiFetch.mockImplementation((url) => {
-        const cursor = new URL(String(url), 'https://desktop.test').searchParams.get('cursor');
+      mockApiFetch.mockImplementation((_url, _init, opts?: { query?: { cursor?: string } }) => {
+        const cursor = opts?.query?.cursor ?? null;
         const page = cursor === null ? 1 : Number(cursor.replace('page-', '')) + 1;
         return Promise.resolve(
           pendingKeysPage(
@@ -1076,8 +1106,8 @@ describe('e2eeService — extended', () => {
           regKeys.keyDerivationSalt
         );
         const { processRequest, restore } = stubPendingKeyProcessor();
-        mockApiFetch.mockImplementation((url) => {
-          const cursor = new URL(String(url), 'https://desktop.test').searchParams.get('cursor');
+        mockApiFetch.mockImplementation((_url, _init, opts?: { query?: { cursor?: string } }) => {
+          const cursor = opts?.query?.cursor ?? null;
           if (cursor === 'page-20') {
             return Promise.resolve(
               pendingKeysPage(
@@ -1095,16 +1125,20 @@ describe('e2eeService — extended', () => {
           await e2eeService.processPendingKeyRequests();
 
           expect(mockApiFetch).toHaveBeenCalledTimes(20);
-          expect(mockApiFetch.mock.calls[19][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-19');
+          expect(mockApiFetch.mock.calls[19][0]).toBe('/api/v1/e2ee/pending-keys');
+          expect(mockApiFetch.mock.calls[19][2]).toEqual({ query: { cursor: 'page-19' } });
           expect(processRequest).not.toHaveBeenCalled();
 
           await vi.advanceTimersByTimeAsync(60_000);
 
           expect(mockApiFetch).toHaveBeenCalledTimes(21);
-          expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
+          expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys');
+          expect(mockApiFetch.mock.calls[20][2]).toEqual({ query: { cursor: 'page-20' } });
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'user-after-cap', channel_id: 'channel-after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1128,8 +1162,8 @@ describe('e2eeService — extended', () => {
           (e2eeService as any).schedulePendingKeyRetry(sessionGeneration);
           return Promise.resolve('stop');
         });
-        mockApiFetch.mockImplementation((url) => {
-          const cursor = new URL(String(url), 'https://desktop.test').searchParams.get('cursor');
+        mockApiFetch.mockImplementation((_url, _init, opts?: { query?: { cursor?: string } }) => {
+          const cursor = opts?.query?.cursor ?? null;
           if (cursor === 'page-20') {
             return Promise.resolve(
               pendingKeysPage([{ user_id: 'after-cap', channel_id: 'after-cap' }], null)
@@ -1152,10 +1186,13 @@ describe('e2eeService — extended', () => {
 
           await vi.advanceTimersByTimeAsync(60_000);
 
-          expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys?cursor=page-20');
+          expect(mockApiFetch.mock.calls[20][0]).toBe('/api/v1/e2ee/pending-keys');
+          expect(mockApiFetch.mock.calls[20][2]).toEqual({ query: { cursor: 'page-20' } });
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'after-cap', channel_id: 'after-cap' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1165,7 +1202,9 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenNthCalledWith(
             3,
             { user_id: 'early-user', channel_id: 'early-channel' },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1189,7 +1228,11 @@ describe('e2eeService — extended', () => {
       try {
         await e2eeService.processPendingKeyRequests();
 
-        expect(mockApiFetch).toHaveBeenCalledWith('/api/v1/e2ee/pending-keys');
+        expect(mockApiFetch).toHaveBeenCalledWith(
+          '/api/v1/e2ee/pending-keys',
+          undefined,
+          undefined
+        );
       } finally {
         mockApiFetch.mockReset();
       }
@@ -1220,13 +1263,20 @@ describe('e2eeService — extended', () => {
         try {
           await e2eeService.processPendingKeyRequests();
 
-          expect(mockApiFetch.mock.calls.map(([url]) => url)).toEqual([
+          expect(
+            mockApiFetch.mock.calls.map(([url, , opts]) => {
+              const cursor = (opts as { query?: { cursor?: string } } | undefined)?.query?.cursor;
+              return cursor ? `${url}?cursor=${cursor}` : url;
+            })
+          ).toEqual([
             '/api/v1/e2ee/pending-keys',
             '/api/v1/e2ee/pending-keys?cursor=expired-cursor',
           ]);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'stale-user', channel_id: 'stale-channel', key_version: 1 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
 
           await vi.advanceTimersByTimeAsync(60_000);
@@ -1235,7 +1285,9 @@ describe('e2eeService — extended', () => {
           expect(processRequest).toHaveBeenCalledTimes(2);
           expect(processRequest).toHaveBeenCalledWith(
             { user_id: 'fresh-user', channel_id: 'fresh-channel', key_version: 2 },
-            expect.any(Number)
+            expect.any(Number),
+            expect.any(Map),
+            expect.anything()
           );
         } finally {
           restore();
@@ -1263,7 +1315,9 @@ describe('e2eeService — extended', () => {
         expect(mockApiFetch).toHaveBeenCalledTimes(1);
         expect(processRequest).toHaveBeenCalledWith(
           { user_id: 'legacy-user', channel_id: 'legacy-channel' },
-          expect.any(Number)
+          expect.any(Number),
+          expect.any(Map),
+          expect.anything()
         );
       } finally {
         restore();
@@ -1810,9 +1864,10 @@ describe('e2eeService — extended', () => {
               : '/api/v1/users/user-new/public-key'
           );
           await vi.advanceTimersByTimeAsync(60_000);
-          expect(mockApiFetch.mock.calls[callsBeforeRetry][0]).toBe(
-            '/api/v1/e2ee/pending-keys?cursor=saved-cursor'
-          );
+          expect(mockApiFetch.mock.calls[callsBeforeRetry][0]).toBe('/api/v1/e2ee/pending-keys');
+          expect(mockApiFetch.mock.calls[callsBeforeRetry][2]).toEqual({
+            query: { cursor: 'saved-cursor' },
+          });
         } finally {
           vi.useRealTimers();
         }
@@ -2244,8 +2299,21 @@ describe('e2eeService — extended', () => {
 
       await expect(e2eeService.getChannelKey('ch-rate')).rejects.toThrow('E2EE key unavailable');
 
-      // Subsequent request should also fail (rate limited)
-      await expect(e2eeService.getChannelKey('ch-rate-2')).rejects.toThrow('E2EE key unavailable');
+      // Same channel is suppressed locally without another network call.
+      const callsAfterLimit = mockApiFetch.mock.calls.length;
+      await expect(e2eeService.getChannelKey('ch-rate')).rejects.toThrow('E2EE key unavailable');
+      expect(mockApiFetch.mock.calls).toHaveLength(callsAfterLimit);
+
+      // An unrelated channel is unaffected by ch-rate's 429.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 1 } }),
+      } as unknown as Response);
+      await expect(e2eeService.getChannelKey('ch-rate-2')).resolves.toBeDefined();
     });
   });
 
@@ -2850,9 +2918,7 @@ describe('e2eeService — extended', () => {
       const newerWrappedKey = await wrapChannelKey(newerSessionKey, regKeys.publicKey);
       mockApiFetch.mockResolvedValueOnce(keyResponse(newerWrappedKey, 2));
 
-      await expect(
-        e2eeService.getChannelKey('ch-new-session-after-rate-limit')
-      ).resolves.toBeDefined();
+      await expect(e2eeService.getChannelKey('ch-prior-rate-limit')).resolves.toBeDefined();
       expect(mockApiFetch).toHaveBeenCalledTimes(2);
     });
   });

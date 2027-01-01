@@ -153,6 +153,79 @@ describe('useExpirationPolicy', () => {
     await waitFor(() => expect(result.current.policy?.windowSeconds).toBe(2592000));
   });
 
+  it('keeps both legacy policy consumers ready when recovery refreshes them together', async () => {
+    // Mutation: replacing one legacy read marks that consumer unavailable, or its late
+    // response replaces the more recent list used by the other consumer.
+    useChannelStore.setState({ currentServerId: 'server-1' });
+    const stale = deferred<void>();
+    let reads = 0;
+    server.use(
+      http.get(`${API}/api/v1/servers/server-1/channels`, async () => {
+        const index = ++reads;
+        if (index === 3) await stale.promise;
+        return HttpResponse.json({
+          channels: [
+            {
+              ...channelRow,
+              name: `snapshot-${index}`,
+              expiration_revision: index,
+            },
+          ],
+        });
+      })
+    );
+    const useChannelPolicy = () =>
+      useExpirationPolicy({ kind: 'channel', id: 'channel-1' }, 'server-1');
+    const chat = renderHook(useChannelPolicy);
+    await waitFor(() => expect(chat.result.current.policyState).toBe('ready'));
+    const modal = renderHook(useChannelPolicy);
+    await waitFor(() => expect(modal.result.current.policyState).toBe('ready'));
+    try {
+      act(() => {
+        globalThis.dispatchEvent(new Event('connection-recovered'));
+      });
+      await waitFor(() => {
+        expect(chat.result.current.policyState).toBe('ready');
+        expect(modal.result.current.policyState).toBe('ready');
+        expect(chat.result.current.policy?.revision).toBe(4);
+        expect(modal.result.current.policy?.revision).toBe(4);
+      });
+    } finally {
+      stale.resolve();
+    }
+    expect(useChannelStore.getState().channels[0].name).toBe('snapshot-4');
+  });
+
+  it('supersedes overlapping refreshes from one policy consumer', async () => {
+    const started = deferred<void>();
+    const stale = deferred<void>();
+    let reads = 0;
+    server.use(
+      http.get(`${API}/api/v1/servers/server-1/channels`, async () => {
+        if (++reads === 2) {
+          started.resolve();
+          await stale.promise;
+        }
+        return HttpResponse.json({ channels: [channelRow] });
+      })
+    );
+    const { result } = renderHook(() =>
+      useExpirationPolicy({ kind: 'channel', id: 'channel-1' }, 'server-1')
+    );
+    await waitFor(() => expect(result.current.policyState).toBe('ready'));
+    try {
+      await act(async () => {
+        const first = result.current.onRefresh();
+        await started.promise;
+        await expect(result.current.onRefresh()).resolves.toMatchObject({ kind: 'fresh' });
+        await expect(first).resolves.toEqual({ kind: 'superseded' });
+      });
+    } finally {
+      stale.resolve();
+    }
+    expect(result.current.policyState).toBe('ready');
+  });
+
   it('refreshes the active policy after connection recovery', async () => {
     useChannelStore.setState({ currentServerId: 'server-1' });
     usePermissionStore.setState({

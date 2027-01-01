@@ -12,6 +12,7 @@
  */
 
 import { apiFetch } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 
 /** Relocate a voice participant to another voice channel in the same server. */
 export async function moveVoiceParticipant(
@@ -19,7 +20,7 @@ export async function moveVoiceParticipant(
   userId: string,
   targetChannelId: string
 ): Promise<Response> {
-  return apiFetch(`/api/v1/servers/${serverId}/voice/${userId}/move`, {
+  return apiFetch(apiPath`/api/v1/servers/${serverId}/voice/${userId}/move`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_channel_id: targetChannelId }),
@@ -31,7 +32,7 @@ export async function disconnectVoiceParticipant(
   serverId: string,
   userId: string
 ): Promise<Response> {
-  return apiFetch(`/api/v1/servers/${serverId}/voice/${userId}/disconnect`, {
+  return apiFetch(apiPath`/api/v1/servers/${serverId}/voice/${userId}/disconnect`, {
     method: 'POST',
   });
 }

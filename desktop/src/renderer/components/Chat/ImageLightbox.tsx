@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Pause, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Copy, Download, Pause, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import './ImageLightbox.css';
 import { keyTargetsForeignModal } from '../../utils/ui/keyTargetsForeignModal';
 
@@ -30,6 +30,11 @@ export interface ImageLightboxProps {
    * the native Save-As flow (it holds the attachment id / mime to name the file).
    */
   onSave?: () => void;
+  onCopy: () => void;
+  /** Result of the last copy, shown in the toolbar while it is set. */
+  copyNote: string | null;
+  /** Right-click on the image. The caller owns the menu. */
+  onImageContextMenu: (e: React.MouseEvent) => void;
 }
 
 const MIN_SCALE = 1;
@@ -40,7 +45,8 @@ const clampScale = (s: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE
 /**
  * Full-screen image viewer for message attachments (#1729). Click an inline
  * image to open; scroll / the toolbar buttons / double-click zoom; drag to pan
- * when zoomed. Escape, the toolbar ✕, or a backdrop click dismiss it.
+ * when zoomed. Escape, the toolbar ✕, or a backdrop click call `onClose`; the
+ * caller closes its own image menu first if one is open.
  *
  * Accessibility: rendered as a native `<dialog open>` (semantic dialog, no
  * `role`). Interactive affordances live on real interactive elements — the
@@ -50,7 +56,16 @@ const clampScale = (s: number): number => Math.min(MAX_SCALE, Math.max(MIN_SCALE
  * document.body so the fixed overlay always covers the viewport. `open` (not
  * `showModal()`) keeps it jsdom-testable; modality is enforced by the focus trap.
  */
-const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose, onSave }) => {
+const ImageLightbox: React.FC<ImageLightboxProps> = ({
+  src,
+  alt,
+  paused,
+  onClose,
+  onSave,
+  onCopy,
+  copyNote,
+  onImageContextMenu,
+}) => {
   const overlayRef = useRef<HTMLDialogElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const [scale, setScale] = useState(MIN_SCALE);
@@ -89,9 +104,9 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
   // Focus trap — keep Tab within the overlay. A document listener (rather than a
   // JSX handler on the non-interactive <dialog>) so the trap composes with the
   // native dialog semantics. The tabindex=-1 backdrop is excluded from the ring.
-  // ponytail: no keyTargetsForeignModal gate here. The trap acts only while
-  // focus is on its own first or last control, so a key in a dialog in front
-  // (or on <body>) never reaches a branch that moves focus.
+  // Focus on <body> is pulled back in: a closed image menu leaves it there. Only
+  // that branch needs the keyTargetsForeignModal gate. The other two act while
+  // focus is on the trap's own first or last control, never in a dialog in front.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Tab') return;
@@ -101,7 +116,11 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
       if (!focusables || focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+      if (document.activeElement === document.body) {
+        if (keyTargetsForeignModal(e, overlayRef.current)) return;
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -164,6 +183,7 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
         onClick={onClose}
       />
       <div className="image-lightbox-toolbar">
+        <output className="attachment-copy-note">{copyNote}</output>
         <button
           type="button"
           className="image-lightbox-btn"
@@ -193,6 +213,14 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
           aria-label="Reset zoom"
         >
           <RotateCcw size={18} />
+        </button>
+        <button
+          type="button"
+          className="image-lightbox-btn"
+          onClick={onCopy}
+          aria-label="Copy image"
+        >
+          <Copy size={18} />
         </button>
         {onSave && (
           <button
@@ -231,6 +259,7 @@ const ImageLightbox: React.FC<ImageLightboxProps> = ({ src, alt, paused, onClose
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
             cursor: scale > MIN_SCALE ? 'grab' : 'default',
           }}
+          onContextMenu={onImageContextMenu}
           onDoubleClick={onDoubleClick}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}

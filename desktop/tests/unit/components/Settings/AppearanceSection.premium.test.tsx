@@ -44,6 +44,8 @@ describe('AppearanceSection - custom scheme access', () => {
     expandColorSchemeSection();
 
     expect(customAddButton().closest('.premium-gate')).toBeNull();
+    expect(screen.queryByText('Supersonic')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Supersonic feature')).not.toBeInTheDocument();
     expect(screen.queryByText('Premium')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Premium feature')).not.toBeInTheDocument();
   });

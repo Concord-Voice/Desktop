@@ -114,7 +114,11 @@ if (typeof window !== 'undefined') {
       // continuing would leave the revoked token on the keychain), so omitting
       // them here made every password-change test exercise the failure path.
       storeRefreshToken: vi.fn().mockResolvedValue(1),
-      storeE2EEKeys: vi.fn().mockResolvedValue(true),
+      stageRegistrationE2EEKeys: vi.fn().mockResolvedValue({
+        ok: true,
+        registrationNonce: '00000000-0000-4000-8000-000000000001',
+      }),
+      storeE2EEKeys: vi.fn().mockResolvedValue(false),
       storeE2EEKeysIfOwner: vi.fn().mockResolvedValue(true),
     },
     writable: true,

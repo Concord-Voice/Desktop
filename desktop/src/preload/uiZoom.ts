@@ -18,9 +18,9 @@
  * WHAT IT GRANTS, stated so it is neither oversold nor undersold. The caller can
  * set its OWN frame's zoom inside [0.5, 2]. That is no more than CSS `zoom` or a
  * `transform` on its own document already allows: no IPC channel, no
- * main-process handler, no other window (a measured Electron spike found the zoom
- * does not propagate to the same-origin PiP window). Hence no sender check —
- * there is no sender; this runs in the frame it zooms.
+ * main-process handler, no other window (the zoom does not reach the call pop-out,
+ * which shares the origin: `scripts/pip-child-window-probe`, header item 4). Hence no
+ * sender check — there is no sender; this runs in the frame it zooms.
  *
  * WHY ITS OWN MODULE rather than inline in `preload.ts`: the same reason as
  * `audiocapRelay.ts`. `scripts/build-preload.mjs` bundles with

@@ -6,7 +6,7 @@
 //   - `event.senderFrame` (read once) is its webContents' current main frame:
 //     no parent, not detached, and the `mainFrame`'s own `frameTreeNodeId`;
 //   - `event.sender` is bound in the registry, and the binding agrees with the
-//     record's own membership (primary = record.webContents, PiP ∈ record.pips);
+//     record (`record.webContents`);
 //   - the binding's role is one the caller allows;
 //   - the frame URL is permitted for the connection's KIND — a CVNet document
 //     (remote SPA or its spa-cache copy) inside a self-hosted view admits nothing.
@@ -24,7 +24,6 @@ import {
   boundRecordFor,
   foreground,
   getService,
-  pipSpaOriginFor,
   refOf,
   type BindingRole,
   type ConnectionRecord,
@@ -46,7 +45,6 @@ export interface ConnectionSender {
   readonly role: BindingRole;
 }
 
-const ANY_ROLE: readonly BindingRole[] = ['primary', 'pip'];
 const PRIMARY_ONLY: readonly BindingRole[] = ['primary'];
 
 /** The frame's URL, or null when reading it throws (a disposed frame). */
@@ -122,30 +120,9 @@ function uncommittedFrameUrl(contents: WebContents, frame: WebFrameMain): string
 }
 
 /**
- * The remote-SPA origin a sender's frame URL is checked against. A caller that
- * supplies none (`undefined`) or a current origin of `null` admits no remote SPA
- * for anyone. Otherwise a primary is checked against the CURRENT origin, and a PiP
- * against it only while it EQUALS the origin main loaded that PiP from (pinned at
- * bind). Both must hold: the pin keeps a PiP opened before an SPA origin change
- * from being admitted under a new origin it was never loaded from, and the
- * current origin revokes a PiP once the remote SPA is turned off or moves. An
- * unpinned or mismatched PiP gets null (fail closed); the packaged `app://` and
- * dev documents are still admitted with null by `isPermittedFrameUrlForKind`.
- */
-function spaOriginForSender(
-  wc: IpcMainEvent['sender'],
-  role: BindingRole,
-  remoteSpaOrigin: string | null = null
-): string | null {
-  if (remoteSpaOrigin === null || role !== 'pip') return remoteSpaOrigin;
-  return pipSpaOriginFor(wc) === remoteSpaOrigin ? remoteSpaOrigin : null;
-}
-
-/**
- * The admitted connection sender, or null. `roles` defaults to both; an empty
+ * The admitted connection sender, or null. `roles` defaults to the primary; an empty
  * list admits nothing. `remoteSpaOrigin` matters only for `saas` and defaults to
- * null, so the remote SPA is admitted only when the caller supplies its origin;
- * a PiP only while its pinned origin is that current one (`spaOriginForSender`).
+ * null, so the remote SPA is admitted only when the caller supplies its origin.
  * `admitUncommitted` (connection:whoAmI only, D1): a main frame with NO committed
  * URL is checked against its in-flight navigation's URL (`uncommittedFrameUrl`)
  * under the same kind allowlist; without it, or with nothing in flight, it is refused.
@@ -153,13 +130,13 @@ function spaOriginForSender(
 export function requireConnectionSender(
   event: IpcMainEvent | IpcMainInvokeEvent,
   opts?: { roles?: readonly BindingRole[]; admitUncommitted?: boolean },
-  remoteSpaOrigin?: string | null
+  remoteSpaOrigin: string | null = null
 ): ConnectionSender | null {
   const frame = senderMainFrame(event);
   if (frame === null) return null;
   const bound = boundRecordFor(event.sender);
   if (!bound) return null;
-  const roles = opts?.roles ?? ANY_ROLE;
+  const roles = opts?.roles ?? PRIMARY_ONLY;
   if (!roles.includes(bound.role)) return null;
   const service = getService(bound.record.serviceId);
   if (!service) return null;
@@ -168,8 +145,7 @@ export function requireConnectionSender(
     committed === '' && opts?.admitUncommitted === true
       ? uncommittedFrameUrl(event.sender, frame)
       : committed;
-  const spa = spaOriginForSender(event.sender, bound.role, remoteSpaOrigin);
-  if (url === null || !isPermittedFrameUrlForKind(url, service.kind, spa)) {
+  if (url === null || !isPermittedFrameUrlForKind(url, service.kind, remoteSpaOrigin)) {
     return null;
   }
   return Object.freeze({

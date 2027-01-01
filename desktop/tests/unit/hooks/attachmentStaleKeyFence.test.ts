@@ -17,11 +17,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import {
-  generateRegistrationKeys,
-  generateChannelKey,
-  wrapChannelKey,
-} from '@/renderer/utils/crypto/crypto';
+import { generateChannelKey, wrapChannelKey } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { decryptAttachmentBlob } from '@/renderer/utils/crypto/attachmentChunkedCrypto';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
@@ -141,7 +138,6 @@ async function runUpload(files: File[]): Promise<{ ids: string[] | undefined; st
 describe('attachment upload after a processed key_revocation', () => {
   beforeEach(() => {
     e2eeService.clearKeys();
-    (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
     useE2EEStore.getState().reset();
     useClientConfigStore.getState().setChunkedUploadCapability({ status: 'loading' });
     h.apiFetch.mockReset();

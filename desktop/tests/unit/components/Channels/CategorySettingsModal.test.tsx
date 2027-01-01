@@ -3,6 +3,7 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import { usePermissionStore, type ChannelOverride } from '@/renderer/stores/chat/permissionStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { server } from '../../../mocks/server';
 import { http, HttpResponse } from 'msw';
 import type { ChannelGroup } from '@/renderer/types/chat';
@@ -168,6 +169,31 @@ describe('CategorySettingsModal', () => {
     });
   });
 
+  it('uses native status output while negotiated overrides are incomplete', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: { features: { collectionPagesV1: true } } as never,
+    });
+    usePermissionStore.setState({
+      overrideReadStates: { 'category:cat-1': { status: 'loading' } },
+    });
+    renderModal();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading permission overrides…');
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('retains an alert and an explicit retry after a negotiated override read fails', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: { features: { collectionPagesV1: true } } as never,
+    });
+    usePermissionStore.setState({
+      overrideReadStates: { 'category:cat-1': { status: 'error', retryAfter: '30 seconds' } },
+    });
+    renderModal();
+    expect(screen.getByRole('alert')).toHaveTextContent('Retry after 30 seconds.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mockFetchCategoryOverrides).toHaveBeenCalledTimes(2);
+  });
+
   it('renders nothing when closed', () => {
     const { container } = render(
       <CategorySettingsModal
@@ -191,8 +217,12 @@ describe('CategorySettingsModal', () => {
   });
 
   it('fetches category overrides and roles when opened', () => {
-    renderModal();
-    expect(mockFetchCategoryOverrides).toHaveBeenCalledWith('cat-1');
+    const view = renderModal();
+    expect(mockFetchCategoryOverrides).toHaveBeenCalledWith('cat-1', expect.any(AbortSignal));
+    const signal = mockFetchCategoryOverrides.mock.calls.at(-1)![1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    view.unmount();
+    expect(signal.aborted).toBe(true);
     expect(mockFetchRoles).toHaveBeenCalledWith('server-1');
   });
 

@@ -20,12 +20,13 @@ export function isSettingsOverlayDismissBlocked(open: SettingsOverlayKind | null
 }
 
 /** The Server Settings left-nav sections (`ServerSettingsPage`). */
-export type ServerSettingsSection = 'general' | 'airspace' | 'roles' | 'members' | 'boost';
+export type ServerSettingsSection =
+  'general' | 'boost' | 'airspace' | 'members' | 'roles' | 'invites' | 'safety';
 
 export interface SettingsOverlayPayload {
   /** Required when kind === 'server'. */
   serverId?: string;
-  /** The Server Settings section to open at; omitted, General. */
+  /** The Server Settings section to open at; omitted, Overview (`general`). */
   section?: ServerSettingsSection;
 }
 

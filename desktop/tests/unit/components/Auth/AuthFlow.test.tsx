@@ -131,6 +131,15 @@ vi.mock('@/renderer/components/Auth/SSOAccountLinkConfirm', () => ({
   default: () => <div data-testid="sso-link-confirm">Link your Google account</div>,
 }));
 
+vi.mock('@/renderer/components/Auth/SignupMFASetup', () => ({
+  default: ({ onComplete, onSkip }: any) => (
+    <div data-testid="signup-mfa-setup">
+      <button onClick={onComplete}>Complete MFA</button>
+      {onSkip && <button onClick={onSkip}>Skip MFA</button>}
+    </div>
+  ),
+}));
+
 import AuthFlow from '@/renderer/components/Auth/AuthFlow';
 
 describe('AuthFlow', () => {
@@ -168,10 +177,10 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('login')).toBeInTheDocument();
   });
 
-  it('shows server input when self-hosted mode selected', () => {
+  it('shows server input when self-hosted mode selected', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    expect(screen.getByTestId('server-input')).toBeInTheDocument();
+    expect(await screen.findByTestId('server-input')).toBeInTheDocument();
   });
 
   it('navigates back to connection selector', () => {
@@ -198,19 +207,19 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('register')).toBeInTheDocument();
   });
 
-  it('routes self-hosted connect into the real login screen and sets the runtime API base', () => {
+  it('routes self-hosted connect into the real login screen and sets the runtime API base', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    fireEvent.click(screen.getByText('Connect'));
+    fireEvent.click(await screen.findByText('Connect'));
     expect(screen.getByTestId('login')).toBeInTheDocument();
     expect(getApiBase()).toBe('https://my.server.com');
     expect(runtimeRefreshBases).toEqual(['https://my.server.com']);
   });
 
-  it('resets the runtime API base when backing out of self-hosted login', () => {
+  it('resets the runtime API base when backing out of self-hosted login', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Self-Hosted'));
-    fireEvent.click(screen.getByText('Connect'));
+    fireEvent.click(await screen.findByText('Connect'));
     fireEvent.click(screen.getByText('Back'));
 
     expect(screen.getByTestId('connection-selector')).toBeInTheDocument();
@@ -237,12 +246,16 @@ describe('AuthFlow', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
-  it('navigates to /app/dms after email verification success', () => {
+  it('routes to mfa-setup after email verification success and navigates to /app/dms on complete', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Hosted'));
     fireEvent.click(screen.getByText('Register Success'));
     fireEvent.click(screen.getByText('Verify Success'));
 
+    expect(await screen.findByTestId('signup-mfa-setup')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('Complete MFA'));
     expect(mockNavigate).toHaveBeenCalledWith('/app/dms');
   });
 
@@ -275,12 +288,12 @@ describe('AuthFlow', () => {
     expect(screen.getByTestId('email-verification')).toBeInTheDocument();
   });
 
-  it('shows forgot-password step when onForgotPassword triggered', () => {
+  it('shows forgot-password step when onForgotPassword triggered', async () => {
     render(<AuthFlow />);
     fireEvent.click(screen.getByText('Select Login'));
     fireEvent.click(screen.getByText('Forgot Password'));
 
-    expect(screen.getByTestId('account-recovery')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-recovery')).toBeInTheDocument();
   });
 
   it('returns to login from forgot-password on back', () => {
@@ -392,5 +405,51 @@ describe('AuthFlow', () => {
     render(<AuthFlow />);
     expect(screen.getByText(/sign-in failed/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['oauth_timeout', /sign-in timed out/i],
+    ['redis_unavailable', /service temporarily unavailable/i],
+    ['oauth_cancelled', /sign-in cancelled/i],
+    ['sso_mfa_failed', /verification failed/i],
+    ['service_invite_required', /invite code needed/i],
+    ['service_invite_invalid', /invite code not accepted/i],
+    ['cvnet_sso_disabled', /concord voice sign-in is disabled/i],
+    ['cvnet_unavailable', /concord voice sign-in unavailable/i],
+    ['cvnet_verification_unavailable', /concord voice sign-in unavailable/i],
+    ['cvnet_exchange_rejected', /sign-in could not be verified/i],
+    ['cvnet_id_token_invalid', /sign-in could not be verified/i],
+    ['oauth_email_unverified', /email not verified/i],
+    ['account_disabled', /account disabled/i],
+  ] as const)('SSO error screen maps %s to expected title', (code, expectedTitle) => {
+    useSSOStore.getState().setState({
+      phase: 'error',
+      message: code,
+    });
+
+    render(<AuthFlow />);
+    expect(screen.getByText(expectedTitle)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(useSSOStore.getState().state.phase).toBe('idle');
+  });
+
+  it('renders CVNetSSOConsent for cvnet_consent phase and authenticating panel with Cancel', () => {
+    useSSOStore.getState().setState({ phase: 'cvnet_consent', intent: 'sign_in' });
+    const { rerender } = render(<AuthFlow />);
+    expect(screen.getByRole('heading', { name: /with concord voice/i })).toBeInTheDocument();
+
+    useSSOStore.getState().setState({ phase: 'authenticating', provider: 'cvnet' });
+    rerender(<AuthFlow />);
+    expect(screen.getByRole('status')).toHaveTextContent(/waiting for sign-in/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
+  });
+
+  it('returns to connection selector when clicking Join Concord Voice in Self-Hosted view', async () => {
+    render(<AuthFlow />);
+    fireEvent.click(screen.getByText('Select Self-Hosted'));
+    const joinBtn = await screen.findByRole('button', { name: /Join Concord Voice/i });
+    fireEvent.click(joinBtn);
+    expect(screen.getByText('Select Hosted')).toBeInTheDocument();
   });
 });

@@ -11,6 +11,7 @@ import { useSettingsNavStore } from '@/renderer/stores/ui/settingsNavStore';
 import { useSettingsOverlayStore } from '@/renderer/stores/ui/settingsOverlayStore';
 
 import type * as PurgeApiModule from '@/renderer/services/messaging/purgeApi';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 // The DM/group purge step-up stage on the shared credentials stage
 // (StepUpCredentials + useStepUpFactor, purpose `dm.purge`, password always
 // shown, a failed read blocks, backup allowed). Every test mocks
@@ -32,6 +33,10 @@ import type * as PurgeApiModule from '@/renderer/services/messaging/purgeApi';
 // A passthrough spy: the real purgeMessages runs, and the second argument (the
 // hook's request context) becomes observable. Deliberately a `vi.fn(impl)`, not
 // a `vi.spyOn`, so `vi.restoreAllMocks` below leaves it alone.
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/purgeApi', async (importOriginal) => {
   const actual = await importOriginal<typeof PurgeApiModule>();
   return { ...actual, purgeMessages: vi.fn(actual.purgeMessages) };
@@ -451,7 +456,11 @@ describe('PurgeMessagesModal — what the read decides', () => {
     await user.type(passwordField(), FIXTURE_PW);
     await user.click(primary());
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ range: '7d', current_password: FIXTURE_PW, include_pinned: false });
+    expect(bodies[0]).toEqual({
+      range: '7d',
+      current_password: proofOf(FIXTURE_PW),
+      include_pinned: false,
+    });
   });
 
   // Mutant: `unsupported` blocking #1. A server that predates the route is
@@ -471,7 +480,11 @@ describe('PurgeMessagesModal — what the read decides', () => {
     await user.type(passwordField(), FIXTURE_PW);
     await user.click(primary());
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ range: '7d', current_password: FIXTURE_PW, include_pinned: false });
+    expect(bodies[0]).toEqual({
+      range: '7d',
+      current_password: proofOf(FIXTURE_PW),
+      include_pinned: false,
+    });
   });
 
   // Mutant: `unavailable` falling through to the password leg on #1. The purge
@@ -608,7 +621,7 @@ describe('PurgeMessagesModal — what the read decides', () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
       range: '7d',
-      current_password: FIXTURE_PW,
+      current_password: proofOf(FIXTURE_PW),
       mfa_code: 'ABCD1234',
       include_pinned: false,
     });
@@ -669,7 +682,7 @@ describe('PurgeMessagesModal — single-shot submission', () => {
     expect(bodies[0]).toEqual({
       range: '7d',
       include_pinned: false,
-      current_password: FIXTURE_PW,
+      current_password: proofOf(FIXTURE_PW),
       mfa_code: FIXTURE_OTP,
     });
     expect(
@@ -752,7 +765,7 @@ describe('PurgeMessagesModal — single-shot submission', () => {
     expect(bodies[1]).toEqual({
       range: '7d',
       include_pinned: false,
-      current_password: FIXTURE_PW,
+      current_password: proofOf(FIXTURE_PW),
       mfa_code: FIXTURE_OTP,
     });
   });
@@ -1128,7 +1141,7 @@ describe('PurgeMessagesModal — security key', () => {
     expect(ceremony.finishes).toHaveLength(1);
     expect(bodies[0]).toEqual({
       range: '7d',
-      current_password: FIXTURE_PW,
+      current_password: proofOf(FIXTURE_PW),
       mfa_code: FIXTURE_TOKEN,
       include_pinned: false,
     });

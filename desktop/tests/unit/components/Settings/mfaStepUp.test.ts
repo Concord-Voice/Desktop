@@ -1,3 +1,4 @@
+import { confirmation, proofOf } from '../../../helpers/fakeConfirmPassword';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../mocks/server';
@@ -14,6 +15,11 @@ import {
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { captureApiRequestContext } from '@/renderer/services/system/requestContext';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
+
 const PATH = '/api/v1/mfa/email-sms/disable';
 
 // Step-up fixture values. Bound to constants so the credential-named keys below
@@ -28,6 +34,21 @@ afterAll(() => server.close());
 
 beforeEach(() => {
   resetAllStores();
+});
+
+it('says why a confirmation was never sent', async () => {
+  confirmation.stopped = 'Sign in again.';
+  const result = await submitMfaStepUp(
+    PATH,
+    'POST',
+    {},
+    { password: FIXTURE_PW, mfaCode: FIXTURE_OTP }
+  ).finally(() => {
+    confirmation.stopped = null;
+  });
+  expect(result).toEqual({ kind: 'notSent', message: 'Sign in again.' });
+  expect(stepUpBanner(result)).toBe('Sign in again.');
+  expect(toStepUpSubmitOutcome(result)).toEqual({ kind: 'answered' });
 });
 
 describe('mapMfaStepUpResponse — one case per kind', () => {
@@ -175,7 +196,7 @@ describe('submitMfaStepUp — request shape', () => {
     );
     const result = await submitMfaStepUp(PATH, 'POST', {}, { password: FIXTURE_PW, mfaCode: '' });
     expect(result.kind).toBe('accepted');
-    expect(body).toEqual({ password: FIXTURE_PW });
+    expect(body).toEqual({ password: proofOf(FIXTURE_PW) });
   });
 
   it('includes mfa_code in the body when it is non-empty', async () => {
@@ -193,7 +214,7 @@ describe('submitMfaStepUp — request shape', () => {
       { password: FIXTURE_PW, mfaCode: FIXTURE_OTP }
     );
     expect(result.kind).toBe('accepted');
-    expect(body).toEqual({ password: FIXTURE_PW, mfa_code: FIXTURE_OTP });
+    expect(body).toEqual({ password: proofOf(FIXTURE_PW), mfa_code: FIXTURE_OTP });
   });
 
   it('merges the extra body fields with the credentials', async () => {
@@ -210,7 +231,7 @@ describe('submitMfaStepUp — request shape', () => {
       { email: 'a@b.com' },
       { password: FIXTURE_PW, mfaCode: '' }
     );
-    expect(body).toEqual({ email: 'a@b.com', password: FIXTURE_PW });
+    expect(body).toEqual({ email: 'a@b.com', password: proofOf(FIXTURE_PW) });
   });
 
   it('a rejected fetch maps to networkError', async () => {
@@ -234,7 +255,7 @@ describe('submitMfaStepUp — request shape', () => {
       { password: FIXTURE_PW, mfaCode: FIXTURE_OTP },
       { codeField: 'code' }
     );
-    expect(body).toEqual({ password: FIXTURE_PW, code: FIXTURE_OTP });
+    expect(body).toEqual({ password: proofOf(FIXTURE_PW), code: FIXTURE_OTP });
   });
 });
 
@@ -309,7 +330,7 @@ describe("submitMfaStepUp — the run's capture (C82)", () => {
       })
     );
     await submitMfaStepUp(PATH, 'POST', {}, { password: FIXTURE_PW, mfaCode: undefined });
-    expect(body).toEqual({ password: FIXTURE_PW });
+    expect(body).toEqual({ password: proofOf(FIXTURE_PW) });
   });
 });
 

@@ -22,10 +22,10 @@ function Harness({
 }
 
 describe('useScreenTileVideo', () => {
-  let playSpy: ReturnType<typeof vi.fn>;
+  let playSpy: ReturnType<typeof vi.fn<() => Promise<void>>>;
 
   beforeEach(() => {
-    playSpy = vi.fn().mockResolvedValue(undefined);
+    playSpy = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(playSpy);
     useRenderStateReporterMock.mockClear();
   });

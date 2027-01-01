@@ -15,6 +15,10 @@ import { FIXTURE_PW, MINT_PATH, MINTED_TOKEN } from '../../helpers/stepUpTokenWi
 // as an account that signed in while the password was being exchanged. The
 // real apiFetch runs here, against msw, because the guard is in it.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },

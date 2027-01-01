@@ -240,21 +240,21 @@ describe('Account profile and Security password forms', () => {
   it('updates new password on input change', () => {
     render(<SecuritySection />);
     const input = screen.getByPlaceholderText('Enter your new password');
-    fireEvent.change(input, { target: { value: 'newpass123456' } });
-    expect(screen.getByDisplayValue('newpass123456')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'Newpass123456' } });
+    expect(screen.getByDisplayValue('Newpass123456')).toBeInTheDocument();
   });
 
   it('updates confirm password on input change', () => {
     render(<SecuritySection />);
     const input = screen.getByPlaceholderText('Confirm your new password');
-    fireEvent.change(input, { target: { value: 'newpass123456' } });
-    expect(screen.getByDisplayValue('newpass123456')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'Newpass123456' } });
+    expect(screen.getByDisplayValue('Newpass123456')).toBeInTheDocument();
   });
 
   it('shows password strength indicator', () => {
     render(<SecuritySection />);
     const input = screen.getByPlaceholderText('Enter your new password');
-    fireEvent.change(input, { target: { value: 'newpass123456' } });
+    fireEvent.change(input, { target: { value: 'Newpass123456' } });
     expect(screen.getByTestId('password-strength')).toBeInTheDocument();
     expect(screen.getByText('strength-shown')).toBeInTheDocument();
   });
@@ -336,7 +336,7 @@ describe('Account profile and Security password forms', () => {
       target: { value: 'oldpass123456' },
     });
     fireEvent.change(screen.getByPlaceholderText('Enter your new password'), {
-      target: { value: 'newpass123456' },
+      target: { value: 'Newpass123456' },
     });
     fireEvent.change(screen.getByPlaceholderText('Confirm your new password'), {
       target: { value: 'mismatch123456' },
@@ -361,7 +361,7 @@ describe('Account profile and Security password forms', () => {
     const changePwdButtons = screen.getAllByText('Change Password');
     const submitBtn = changePwdButtons[changePwdButtons.length - 1];
     fireEvent.click(submitBtn);
-    expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
   });
 
   // The general error banner is the only announcement a screen-reader user gets
@@ -379,10 +379,10 @@ describe('Account profile and Security password forms', () => {
       target: { value: 'oldpass123456' },
     });
     fireEvent.change(screen.getByPlaceholderText('Enter your new password'), {
-      target: { value: 'newpass123456' },
+      target: { value: 'Newpass123456' },
     });
     fireEvent.change(screen.getByPlaceholderText('Confirm your new password'), {
-      target: { value: 'newpass123456' },
+      target: { value: 'Newpass123456' },
     });
     const changePwdButtons = screen.getAllByText('Change Password');
     fireEvent.click(changePwdButtons[changePwdButtons.length - 1]);
@@ -390,7 +390,7 @@ describe('Account profile and Security password forms', () => {
     const passwordSection = document.getElementById('section-password') as HTMLElement;
     const banner = await within(passwordSection).findByRole('alert');
     expect(banner).toHaveTextContent('Current password is incorrect');
-    expect(changePassword).toHaveBeenCalledWith('oldpass123456', 'newpass123456');
+    expect(changePassword).toHaveBeenCalledWith('oldpass123456', 'Newpass123456');
   });
 
   it('hides add link button when at max links', () => {

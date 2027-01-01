@@ -31,6 +31,7 @@ import {
   base64ToArrayBuffer,
 } from '../../utils/crypto/crypto';
 import { apiFetch, safeJson } from '../system/apiClient';
+import { apiPath } from '../system/apiPath';
 import {
   DMRotationError,
   E2EEEpochClaimStaleError,
@@ -40,6 +41,8 @@ import {
 } from './e2eeErrors';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
 import { fetchParticipantPublicKeys } from './participantPublicKeys';
+import { checkPendingKeyMembership, type PendingKeyLookups } from './pendingKeyMembership';
+import { VersionedKeyFetchBudget, isEpochAboveCeiling } from './versionedKeyFetchBudget';
 
 // Session lifetime — keys cached until explicit invalidation (rotation) or logout/close.
 // Lazy fetch + hold: each channel's key is fetched on first visit and held for the session.
@@ -48,6 +51,7 @@ const CHANNEL_KEY_CACHE_TTL = Number.MAX_SAFE_INTEGER;
 // not fetched again. Cleared early by invalidateChannelKey, which every
 // key-arrival path calls, so the window only ever delays a repeat refusal.
 const MISSING_KEY_BACKOFF_MS = 30_000;
+const MAX_KEY_MISS_BACKOFF_ENTRIES = 256;
 const PENDING_KEY_RETRY_DELAY_MS = 60_000;
 const PENDING_KEY_MAX_PAGES = 20;
 
@@ -156,9 +160,19 @@ function isRecipientKeyVersion(value: unknown): value is number {
 interface WrappedPendingKey {
   wrappedKey: string;
   keyFingerprint: string;
+  keyVersion: number;
 }
 
 type PendingKeyAction = 'continue' | 'stop' | 'rate-limited';
+
+/** One conversation's upload. Every recipient's wrap must hold the same key. */
+interface PendingKeyBatch {
+  keyFingerprints: Set<string>;
+  /** Epoch of the wrapped key. Unset until a wrap is added. */
+  keyVersion?: number;
+  wrappedKeys: Record<string, string>;
+  wrappedKeyVersions: Record<string, number>;
+}
 type PendingKeyStepResult<T> = { action: 'process'; data: T } | { action: PendingKeyAction };
 
 function pendingKeyResponseIsRetryable(res: Response): boolean {
@@ -170,6 +184,8 @@ export interface E2EESessionKeys {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  /** The split credential that the two keys come from. Absent for a legacy session. */
+  credentialDescriptor?: string;
 }
 
 /**
@@ -245,7 +261,7 @@ class E2EEService {
   // stays at the auth surfaces (their pre-admit gates), keeping this service
   // auth-store-agnostic.
   private initAttemptSequence = 0;
-  private rateLimitedUntil: number = 0; // timestamp when rate limit expires
+  private readonly fetchBudget = new VersionedKeyFetchBudget();
 
   // #1878: authoritative CSK-rotation signal. Fires when a strictly-higher
   // channel key version is observed/cached — the sender re-base trigger. The
@@ -265,10 +281,10 @@ class E2EEService {
    * Derives keys using Argon2id, exports raw bytes for safeStorage,
    * then re-imports as non-extractable for runtime security.
    *
-   * The `keyDerivationAlg` parameter is retained for API/forward-compat but
-   * currently only Argon2id is supported. PBKDF2 was removed after a server-side
-   * DB purge that eliminated all legacy PBKDF2-wrapped keys; the previous
-   * silent-downgrade fallback could mask network failures.
+   * No production code calls this: it opens a legacy key without the check of what this
+   * device knows about the account (ADR-0051). The sign-in uses `initializeFromDerivedKeys`.
+   * ponytail: kept for about 130 calls in tests, and auth-text-source.test.ts keeps it out of
+   * `src`. Move those tests to `initializeFromDerivedKeys`, then delete it.
    */
   async initialize(
     password: string,
@@ -320,6 +336,40 @@ class E2EEService {
       guard
     );
     // No periodic cleanup needed — session-scoped cache (keys stay until rotation or logout)
+  }
+
+  /**
+   * initialize() for a split credential, whose keys the caller already derived. Same guards
+   * and receipt. Rejects with an `OperationError` when `wrap` does not open the account key.
+   */
+  async initializeFromDerivedKeys(
+    keys: { wrap: CryptoKey; prefs: CryptoKey; descriptor: string },
+    wrappedPrivateKeyBase64: string,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<E2EEInitializationReceipt | null> {
+    if (!initializationIsCurrent(guard)) return null;
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Before the attempt number is taken, so that a stale caller cannot cancel a newer one.
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
+    const attempt = ++this.initAttemptSequence;
+    const opened = await this.openPrivateKeyForCommit(
+      wrappedPrivateKeyBase64,
+      keys.wrap,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return null;
+    return this.finalizeKeys(
+      keys.wrap,
+      keys.prefs,
+      wrappedPrivateKeyBase64,
+      startGeneration,
+      attempt,
+      guard,
+      keys.descriptor
+    );
   }
 
   /**
@@ -379,6 +429,27 @@ class E2EEService {
   }
 
   /**
+   * Prove that `wrappingKey` opens the private key; reject when it does not.
+   * Returns assertInitCommitCurrent's answer. That check runs before a failed
+   * unwrap is reported, so a teardown is never mistaken for a wrong password.
+   */
+  private async openPrivateKeyForCommit(
+    wrappedPrivateKeyBase64: string,
+    wrappingKey: CryptoKey,
+    startGeneration: number,
+    attempt: number,
+    guard?: E2EEInitializationGuard
+  ): Promise<boolean> {
+    try {
+      await unwrapPrivateKey(base64ToArrayBuffer(wrappedPrivateKeyBase64), wrappingKey);
+    } catch (err) {
+      if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return false;
+      throw err;
+    }
+    return this.assertInitCommitCurrent(startGeneration, attempt, guard);
+  }
+
+  /**
    * Standard Argon2id initialization path.
    */
   private async initializeWithArgon2id(
@@ -391,6 +462,15 @@ class E2EEService {
   ): Promise<E2EEInitializationReceipt | null> {
     const exportableWrapping = await deriveKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
+    // Only opening the key shows a wrong password: Argon2id accepts any.
+    const opened = await this.openPrivateKeyForCommit(
+      wrappedPrivateKeyBase64,
+      exportableWrapping,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return null;
     const exportablePrefs = await derivePreferencesKeyArgon2idExportable(password, salt);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
 
@@ -413,7 +493,8 @@ class E2EEService {
     wrappedPrivateKeyBase64: string,
     startGeneration: number,
     attempt: number,
-    guard?: E2EEInitializationGuard
+    guard?: E2EEInitializationGuard,
+    credentialDescriptor?: string
   ): Promise<E2EEInitializationReceipt | null> {
     const wrappingRaw = await crypto.subtle.exportKey('raw', exportableWrapping);
     if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return null;
@@ -443,6 +524,7 @@ class E2EEService {
       wrappingKeyBase64: arrayBufferToBase64(wrappingRaw),
       preferencesKeyBase64: arrayBufferToBase64(prefsRaw),
       wrappedPrivateKeyBase64,
+      ...(credentialDescriptor === undefined ? {} : { credentialDescriptor }),
     };
 
     // Commit the complete keyset synchronously so cancellation or an account
@@ -469,21 +551,25 @@ class E2EEService {
    * Initialize from stored session keys (restored from safeStorage).
    * Imports raw key bytes as non-extractable CryptoKey objects.
    */
-  async initializeFromStoredKeys(keys: E2EESessionKeys): Promise<void> {
+  async initializeFromStoredKeys(
+    keys: E2EESessionKeys,
+    guard?: E2EEInitializationGuard,
+    sinceEpoch?: number
+  ): Promise<void> {
     // Same commit fence as initialize()/finalizeKeys(): snapshot the generation
     // before the importKey awaits, re-import into LOCALS, and only publish the
     // singleton fields once no teardown fired. Restore has no Argon2id window
-    // (only two fast importKey ops), but it is the same publish surface — a
+    // (only fast WebCrypto ops), but it is the same publish surface — a
     // 401 -> nuclearReset landing between the two awaits would otherwise leave a
     // ready=true / wrappingKey=null split-brain and resurrect sessionKeys for
-    // the torn-down account (CWE-212, #2199). This mirrors finalizeKeys' commit
-    // discipline; this path takes no guard, so the generation check is the fence.
-    // keyClearGeneration (destruction-only), NOT keySessionGeneration — see the
-    // field comment (same-session recoveryReset must not abort a commit).
-    const startGeneration = this.keyClearGeneration;
-    // This restore is now the newest initialization attempt — a still-pending
-    // earlier attempt (or one that starts later) supersedes/aborts per the
-    // initAttemptSequence contract (Codex P1, PR #2337).
+    // the torn-down account (CWE-212, #2199). keyClearGeneration
+    // (destruction-only), NOT keySessionGeneration — same-session recoveryReset
+    // must not abort a commit.
+    const startGeneration = sinceEpoch ?? this.keyClearGeneration;
+    // Check guard and teardown epoch BEFORE claiming initAttemptSequence so a
+    // stale restore can never abort a newer login's in-flight derivation.
+    if (!initializationIsCurrent(guard)) return;
+    if (this.keyClearGeneration !== startGeneration) throw new E2EEInitTeardownError();
     const attempt = ++this.initAttemptSequence;
     const wrappingRaw = base64ToArrayBuffer(keys.wrappingKeyBase64);
     const prefsRaw = base64ToArrayBuffer(keys.preferencesKeyBase64);
@@ -495,7 +581,17 @@ class E2EEService {
       false,
       ['wrapKey', 'unwrapKey']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
+    // Older versions stored the keys of a wrong passphrase. Rejecting them here
+    // makes session restore ask for the passphrase again.
+    const opened = await this.openPrivateKeyForCommit(
+      keys.wrappedPrivateKeyBase64,
+      wrappingKey,
+      startGeneration,
+      attempt,
+      guard
+    );
+    if (!opened) return;
     const preferencesKey = await crypto.subtle.importKey(
       'raw',
       prefsRaw,
@@ -503,7 +599,7 @@ class E2EEService {
       false,
       ['encrypt', 'decrypt']
     );
-    if (!this.assertInitCommitCurrent(startGeneration, attempt)) return;
+    if (!this.assertInitCommitCurrent(startGeneration, attempt, guard)) return;
 
     // Synchronous commit — no await between the gate above and setReady().
     this.wrappingKey = wrappingKey;
@@ -669,15 +765,7 @@ class E2EEService {
     const body = await safeJson<ErrorResponseShape>(res).catch((): ErrorResponseShape => ({}));
     this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
     if (res.status === 429) {
-      // Number.isFinite is load-bearing, not defensive dressing. Retry-After
-      // is spec-legal as an HTTP-date, which parseInt turns into NaN — and
-      // `Date.now() + NaN` is NaN, for which `Date.now() < NaN` is always
-      // false. The guard would then be silently INERT rather than falling back
-      // to the default beside it. (#1218 review; dmStore's copy of this read
-      // carries the same check.)
-      const parsed = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
-      const retryAfter = Number.isFinite(parsed) && parsed >= 0 ? parsed : 30;
-      this.rateLimitedUntil = Date.now() + retryAfter * 1000;
+      this.fetchBudget.recordGetRateLimit(channelId, res.headers.get('Retry-After'));
     }
     const code = body.code ?? 'NO_KEY_YET';
     const pending = body.pending ?? false;
@@ -842,8 +930,8 @@ class E2EEService {
       throw new E2EEKeyUnavailableError(miss.code, miss.pending, miss.successorEpoch);
     }
 
-    // If we're rate-limited, don't fire another request
-    if (Date.now() < this.rateLimitedUntil) {
+    // If this channel is rate-limited, don't fire another request
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
       throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
     }
 
@@ -904,12 +992,12 @@ class E2EEService {
     ) {
       return;
     }
-    this.keyMissBackoff.set(channelId, {
-      until: Date.now() + MISSING_KEY_BACKOFF_MS,
-      code: err.code,
-      pending: err.pending,
-      successorEpoch: err.successorEpoch,
-    });
+    // A 429 already recorded its own Retry-After lockout for this channel; do
+    // not also pollute keyMissBackoff with a 30s entry.
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
+      return;
+    }
+    this.recordKeyMiss(channelId, err);
     if (err.code !== 'REVOKED_EPOCH' || typeof globalThis.dispatchEvent !== 'function') return;
     const highestSeen = this.getHighestSeenKeyVersion(channelId);
     const newEpoch = err.successorEpoch ?? (highestSeen > 0 ? highestSeen + 1 : 0);
@@ -1001,14 +1089,13 @@ class E2EEService {
    *
    * Idempotent: server uses ON CONFLICT DO NOTHING.
    *
-   * Honors rateLimitedUntil per the existing pattern in getChannelKey
-   * (line 323-326) — no-op if rate-limited.
+   * Honors per-channel rewrap rate-limit state — no-op if rate-limited.
    *
    * Throws on non-2xx, non-429 responses; callers in the
    * fetchAndUnwrapChannelKey path use `.catch(() => {})` to ignore.
    */
   async requestRewrap(contextId: string): Promise<void> {
-    if (Date.now() < this.rateLimitedUntil) {
+    if (this.fetchBudget.isRewrapRateLimited(contextId)) {
       return;
     }
 
@@ -1017,10 +1104,7 @@ class E2EEService {
     });
 
     if (res.status === 429) {
-      // See throwKeyFetchError above for why the finite check matters.
-      const parsed = Number.parseInt(res.headers.get('Retry-After') ?? '', 10);
-      const retryAfter = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
-      this.rateLimitedUntil = Date.now() + retryAfter * 1000;
+      this.fetchBudget.recordRewrapRateLimit(contextId, res.headers.get('Retry-After'));
       return;
     }
 
@@ -1087,9 +1171,21 @@ class E2EEService {
     const wrappedKeys = new Map<string, string>();
 
     for (const [userId, publicKeyBase64] of memberPublicKeys) {
-      const publicKey = await importPublicKey(publicKeyBase64);
-      const wrapped = await wrapChannelKey(channelKey, publicKey);
-      wrappedKeys.set(userId, wrapped);
+      try {
+        const publicKey = await importPublicKey(publicKeyBase64);
+        const wrapped = await wrapChannelKey(channelKey, publicKey);
+        wrappedKeys.set(userId, wrapped);
+      } catch (err) {
+        console.warn(
+          '[E2EE] Skipping member with invalid public key during channel key creation:',
+          userId,
+          err instanceof Error ? err.message : 'unknown'
+        );
+      }
+    }
+
+    if (memberPublicKeys.size > 0 && wrappedKeys.size === 0) {
+      throw new Error('Failed to wrap channel key for any channel member');
     }
 
     return wrappedKeys;
@@ -1108,16 +1204,16 @@ class E2EEService {
     channelId: string,
     memberPublicKeyBase64: string,
     keyVersion?: number
-  ): Promise<{ wrappedKey: string; keyFingerprint: string }> {
-    // Get the unwrapped channel key
-    const channelKey =
+  ): Promise<WrappedPendingKey> {
+    // The key and its epoch are read together, so they always match.
+    const material =
       keyVersion !== undefined && keyVersion > 0
-        ? await this.getChannelKeyByVersion(channelId, keyVersion)
-        : await this.getChannelKey(channelId);
+        ? { channelKey: await this.getChannelKeyByVersion(channelId, keyVersion), keyVersion }
+        : await this.getChannelKeyMaterial(channelId);
     const memberPublicKey = await importPublicKey(memberPublicKeyBase64);
 
     // Export and re-wrap for the new member
-    const rawKey = await exportChannelKey(channelKey);
+    const rawKey = await exportChannelKey(material.channelKey);
     const tempKey = await crypto.subtle.importKey(
       'raw',
       rawKey,
@@ -1126,6 +1222,7 @@ class E2EEService {
       ['encrypt', 'decrypt']
     );
     return {
+      keyVersion: material.keyVersion,
       wrappedKey: await wrapChannelKey(tempKey, memberPublicKey),
       keyFingerprint: arrayBufferToBase64(await crypto.subtle.digest('SHA-256', rawKey)),
     };
@@ -1179,13 +1276,19 @@ class E2EEService {
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
 
     try {
+      const lookups: PendingKeyLookups = new Map();
       const page = await this.fetchPendingKeyRequests(sessionGeneration);
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
       console.debug('[E2EE] Pending key requests:', page.requests.length);
 
       let stopped = false;
-      for (const request of page.requests) {
-        const action = await this.processPendingKeyRequest(request, sessionGeneration);
+      for (const { requests, guard } of this.groupPendingKeyRequests(page.requests)) {
+        const action = await this.processPendingKeyGroup(
+          requests,
+          sessionGeneration,
+          lookups,
+          guard
+        );
         if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return;
         if (action === 'rate-limited') {
           this.pendingKeyRequestRerun = false;
@@ -1203,6 +1306,32 @@ class E2EEService {
       });
       this.schedulePendingKeyRetry(sessionGeneration);
     }
+  }
+
+  /**
+   * One group per upload. The guards are taken before any member list is read: a
+   * list is read once per sweep, so a key change after that, such as a removal,
+   * voids the checks made with it.
+   */
+  private groupPendingKeyRequests(
+    requests: PendingKeyRequest[]
+  ): Iterable<{ requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }> {
+    const groups = new Map<
+      string,
+      { requests: PendingKeyRequest[]; guard: E2EEChannelOperationGuard }
+    >();
+    for (const request of requests) {
+      const groupKey = JSON.stringify([request.channel_id, request.key_version]);
+      const group = groups.get(groupKey);
+      if (group) group.requests.push(request);
+      else {
+        groups.set(groupKey, {
+          requests: [request],
+          guard: this.createChannelOperationGuard(request.channel_id),
+        });
+      }
+    }
+    return groups.values();
   }
 
   private finishPendingKeySweep(
@@ -1253,10 +1382,13 @@ class E2EEService {
     cursor: string | null,
     sessionGeneration: number
   ): Promise<PendingKeyRequestsResponse | 'expired' | null> {
-    const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
     let res: Response;
     try {
-      res = await apiFetch(`/api/v1/e2ee/pending-keys${query}`);
+      res = await apiFetch(
+        '/api/v1/e2ee/pending-keys',
+        undefined,
+        cursor === null ? undefined : { query: { cursor } }
+      );
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return null;
       console.warn('[E2EE] pending-keys request failed', { error: (err as Error).message });
@@ -1303,17 +1435,92 @@ class E2EEService {
     }
   }
 
+  /**
+   * Serves every waiting recipient of one conversation with one upload. A
+   * recipient who fails a step is left out and the rest are still served. A rate
+   * limit ends the checks, and the recipients who already passed them are sent.
+   */
+  private async processPendingKeyGroup(
+    requests: PendingKeyRequest[],
+    sessionGeneration: number,
+    lookups: PendingKeyLookups,
+    guard: E2EEChannelOperationGuard
+  ): Promise<PendingKeyAction> {
+    const batch: PendingKeyBatch = {
+      keyFingerprints: new Set(),
+      wrappedKeys: {},
+      wrappedKeyVersions: {},
+    };
+    let result: PendingKeyAction = 'continue';
+    for (const request of requests) {
+      const action = await this.processPendingKeyRequest(
+        request,
+        sessionGeneration,
+        lookups,
+        batch
+      );
+      if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
+      if (action !== 'continue') result = action;
+      if (action === 'rate-limited') break;
+    }
+
+    const [keyFingerprint, ...otherKeys] = batch.keyFingerprints;
+    if (keyFingerprint === undefined) return result;
+    if (otherKeys.length > 0) {
+      // The key changed while the wraps were made, and one upload carries one
+      // epoch. Send nothing and start again.
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return result === 'rate-limited' ? result : 'stop';
+    }
+    const action = await this.uploadPendingKeys(
+      requests[0],
+      keyFingerprint,
+      batch,
+      sessionGeneration,
+      guard
+    );
+    return result === 'rate-limited' || action === 'continue' ? result : action;
+  }
+
+  /** Checks one recipient, wraps the key for them and adds it to `batch`. */
   private async processPendingKeyRequest(
     request: PendingKeyRequest,
-    sessionGeneration: number
+    sessionGeneration: number,
+    lookups: PendingKeyLookups,
+    batch: PendingKeyBatch
   ): Promise<PendingKeyAction> {
+    const membership = await checkPendingKeyMembership(
+      request.channel_id,
+      request.user_id,
+      lookups,
+      () => this.isPendingKeyRequestSessionCurrent(sessionGeneration)
+    );
+    if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
+    if (membership === 'rate-limited') return 'rate-limited';
+    if (membership === 'unavailable') {
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return 'stop';
+    }
+    if (membership === 'not-member') {
+      // Terminal for this sweep: no key fetch, no wrap, no upload, no retry timer.
+      console.warn('[E2EE] Refused a pending key request for a user outside the conversation', {
+        channelId: request.channel_id,
+        userId: request.user_id,
+      });
+      return 'continue';
+    }
+
     const recipientKey = await this.fetchPendingRecipientPublicKey(request, sessionGeneration);
     if (recipientKey.action !== 'process') return recipientKey.action;
 
     const wrappedKey = await this.wrapPendingKey(request, recipientKey.data, sessionGeneration);
     if (wrappedKey.action !== 'process') return wrappedKey.action;
 
-    return this.uploadPendingKey(request, recipientKey.data, wrappedKey.data, sessionGeneration);
+    batch.keyFingerprints.add(wrappedKey.data.keyFingerprint);
+    batch.keyVersion = wrappedKey.data.keyVersion;
+    batch.wrappedKeys[request.user_id] = wrappedKey.data.wrappedKey;
+    batch.wrappedKeyVersions[request.user_id] = recipientKey.data.key_version;
+    return 'continue';
   }
 
   private async fetchPendingRecipientPublicKey(
@@ -1404,13 +1611,14 @@ class E2EEService {
     }
   }
 
-  private async uploadPendingKey(
-    request: PendingKeyRequest,
-    recipientKey: PendingRecipientPublicKey,
-    wrappedKey: WrappedPendingKey,
-    sessionGeneration: number
+  private async uploadPendingKeys(
+    { channel_id, key_version }: PendingKeyRequest,
+    keyFingerprint: string,
+    batch: PendingKeyBatch,
+    sessionGeneration: number,
+    guard: E2EEChannelOperationGuard
   ): Promise<PendingKeyAction> {
-    // Echo the recipient's public-key version the CSK was wrapped against (#2420)
+    // Echo each recipient's public-key version the CSK was wrapped against (#2420)
     // so the server can skip + self-heal a wrap that raced a concurrent key reset.
     // fetchPendingRecipientPublicKey admits only a positive version, and the
     // server requires one for every wrapped recipient.
@@ -1420,40 +1628,49 @@ class E2EEService {
       key_version?: number;
       wrapped_key_versions: Record<string, number>;
     } = {
-      wrapped_keys: { [request.user_id]: wrappedKey.wrappedKey },
-      key_fingerprint: wrappedKey.keyFingerprint,
-      wrapped_key_versions: { [request.user_id]: recipientKey.key_version },
+      wrapped_keys: batch.wrappedKeys,
+      key_fingerprint: keyFingerprint,
+      wrapped_key_versions: batch.wrappedKeyVersions,
     };
-    if (request.key_version !== undefined && request.key_version > 0) {
-      uploadBody.key_version = request.key_version;
+    // The server stores an upload without a version under the newest epoch, so
+    // always name the epoch of the wrapped key: it refuses one it has replaced.
+    if (batch.keyVersion !== undefined && batch.keyVersion > 0) {
+      uploadBody.key_version = batch.keyVersion;
     }
+    const recipients = Object.keys(batch.wrappedKeys);
 
     let res: Response;
     try {
-      res = await apiFetch(`/api/v1/e2ee/keys/${request.channel_id}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(uploadBody),
-      });
+      res = await apiFetch(
+        `/api/v1/e2ee/keys/${channel_id}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(uploadBody),
+        },
+        // Runs right before every send, a retry included, so a key that changed
+        // since the sweep began is never sent.
+        { assertBeforeDispatch: () => guard.assertCurrent() }
+      );
     } catch (err) {
       if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
       console.warn('[E2EE] Failed to upload pending key distribution', {
-        channelId: request.channel_id,
-        userId: request.user_id,
+        channelId: channel_id,
+        recipients,
         error: (err as Error).message,
       });
       this.schedulePendingKeyRetry(sessionGeneration);
       return 'stop';
     }
     if (!this.isPendingKeyRequestSessionCurrent(sessionGeneration)) return 'stop';
-    console.debug(
-      '[E2EE] Key distributed for',
-      request.user_id,
-      'channel',
-      request.channel_id,
-      res.status
-    );
+    console.debug('[E2EE] Key distributed for', recipients, 'channel', channel_id, res.status);
     if (res.status === 429) return 'rate-limited';
+    if (res.status === 409 && key_version === undefined) {
+      // The request asked for the newest key and the cached one is no longer it.
+      this.invalidateChannelKey(channel_id);
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return 'stop';
+    }
     if (!res.ok && pendingKeyResponseIsRetryable(res)) {
       this.schedulePendingKeyRetry(sessionGeneration);
       return 'stop';
@@ -1543,51 +1760,75 @@ class E2EEService {
    * `${channelId}:v${version}` — isolated from the current-key material fetches,
    * so the two paths never collide (#1878).
    */
+  private findCachedChannelKeyEntry(channelId: string, version: number): CachedWrappedKey | null {
+    const mainCached = this.channelKeyCache.get(channelId);
+    if (mainCached?.wrappedKey && mainCached.keyVersion === version) {
+      return mainCached;
+    }
+    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
+    if (versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL) {
+      return versionCached;
+    }
+    return null;
+  }
+
+  private async unwrapCachedChannelKeyEntry(
+    entry: CachedWrappedKey,
+    channelId: string,
+    version: number,
+    sessionGeneration: number,
+    channelGeneration: number
+  ): Promise<CryptoKey> {
+    const wrappedKey = entry.wrappedKey;
+    entry.lastUsed = Date.now();
+    const privateKey = await this.derivePrivateKey();
+    this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+    this.noteChannelVersion(channelId, version); // #1878
+    const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
+    this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+    return channelKey;
+  }
+
   async getChannelKeyByVersion(channelId: string, version: number): Promise<CryptoKey> {
-    if (!channelId) {
+    if (!channelId || !Number.isSafeInteger(version) || version < 1) {
       throw new E2EEKeyUnavailableError('INVALID_REQUEST', false);
     }
     const sessionGeneration = this.keySessionGeneration;
     const channelGeneration = this.getChannelKeyGeneration(channelId);
 
-    // Check if this is the current version — use main cache.
-    // Guard against empty wrappedKey (cache-poison marker slot).
-    const mainCached = this.channelKeyCache.get(channelId);
-    if (mainCached?.wrappedKey && mainCached.keyVersion === version) {
-      const wrappedKey = mainCached.wrappedKey;
-      mainCached.lastUsed = Date.now();
-      const privateKey = await this.derivePrivateKey();
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      this.noteChannelVersion(channelId, version); // #1878
-      const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      return channelKey;
+    const cachedEntry = this.findCachedChannelKeyEntry(channelId, version);
+    if (cachedEntry) {
+      return this.unwrapCachedChannelKeyEntry(
+        cachedEntry,
+        channelId,
+        version,
+        sessionGeneration,
+        channelGeneration
+      );
     }
 
-    // Check versioned cache
-    const versionCached = this.versionedKeyCache.get(channelId)?.get(version);
-    if (versionCached?.wrappedKey && Date.now() - versionCached.lastUsed < CHANNEL_KEY_CACHE_TTL) {
-      const wrappedKey = versionCached.wrappedKey;
-      versionCached.lastUsed = Date.now();
-      const privateKey = await this.derivePrivateKey();
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      this.noteChannelVersion(channelId, version); // #1878
-      const channelKey = await unwrapChannelKey(wrappedKey, privateKey);
-      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
-      return channelKey;
-    }
-
-    // A version the server just refused is not asked for again inside the
-    // backoff window, exactly as the current-key path does. Without it a row
-    // labelled with an epoch the caller never held re-fetched (and re-fired
-    // requestRewrap) on every re-decrypt, and one 429 from that stream set the
-    // shared rateLimitedUntil and failed every other channel's fetches.
     const missKey = `${channelId}:v${version}`;
-    this.assertVersionNotBackedOff(missKey);
+    this.assertVersionFetchAdmissible(channelId, version, missKey);
 
-    // If we're rate-limited, don't fire another request
-    if (Date.now() < this.rateLimitedUntil) {
-      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    // Wait on an in-flight bare current-key fetch first so cold-start preview
+    // decryption and chat-area loading don't issue a duplicate request when the
+    // bare fetch resolves to the requested version. pendingVersionedKeyFetches
+    // remains isolated from pendingKeyFetches (#1878).
+    const barePending = this.pendingKeyFetches.get(channelId);
+    if (barePending) {
+      await barePending.catch(() => undefined);
+      this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
+      const refreshedEntry = this.findCachedChannelKeyEntry(channelId, version);
+      if (refreshedEntry) {
+        return this.unwrapCachedChannelKeyEntry(
+          refreshedEntry,
+          channelId,
+          version,
+          sessionGeneration,
+          channelGeneration
+        );
+      }
+      this.assertVersionFetchAdmissible(channelId, version, missKey);
     }
 
     // #1878: by-version in-flight dedup lives in a dedicated map isolated from
@@ -1597,6 +1838,9 @@ class E2EEService {
     const inflight = this.pendingVersionedKeyFetches.get(dedupKey);
     if (inflight) {
       return inflight;
+    }
+    if (!this.fetchBudget.tryConsumeVersionedFetch(channelId)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
     }
     const fetchPromise = this.fetchChannelKeyByVersion(
       channelId,
@@ -1608,28 +1852,71 @@ class E2EEService {
     try {
       return await fetchPromise;
     } catch (err) {
-      // Record a real refusal only. A fetch that invalidation superseded
-      // rejects with the same code, and recording it would block the
-      // replacement fetch the invalidation started (see noteKeyMiss).
-      if (
-        err instanceof E2EEKeyUnavailableError &&
-        (err.code === 'NO_KEY_YET' || err.code === 'REVOKED_EPOCH') &&
-        sessionGeneration === this.keySessionGeneration &&
-        channelGeneration === this.getChannelKeyGeneration(channelId)
-      ) {
-        this.pruneExpiredKeyMisses();
-        this.keyMissBackoff.set(missKey, {
-          until: Date.now() + MISSING_KEY_BACKOFF_MS,
-          code: err.code,
-          pending: err.pending,
-          successorEpoch: err.successorEpoch,
-        });
-      }
+      this.recordVersionedKeyMiss(missKey, channelId, err, sessionGeneration, channelGeneration);
       throw err;
     } finally {
       if (this.pendingVersionedKeyFetches.get(dedupKey) === fetchPromise) {
         this.pendingVersionedKeyFetches.delete(dedupKey);
       }
+    }
+  }
+
+  private assertVersionWithinCeiling(channelId: string, version: number): void {
+    const knownEpoch = Math.max(
+      this.getHighestSeenKeyVersion(channelId),
+      this.getChannelKeyVersion(channelId)
+    );
+    if (isEpochAboveCeiling(version, knownEpoch)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    }
+  }
+
+  private assertVersionFetchAdmissible(channelId: string, version: number, missKey: string): void {
+    this.assertVersionWithinCeiling(channelId, version);
+    // A version the server just refused is not asked for again inside the
+    // backoff window, and a 429 locks out only the channel that triggered it.
+    this.assertVersionNotBackedOff(missKey);
+    if (this.fetchBudget.isGetRateLimited(channelId)) {
+      throw new E2EEKeyUnavailableError('NO_KEY_YET', false);
+    }
+  }
+
+  private recordKeyMiss(key: string, err: E2EEKeyUnavailableError): void {
+    this.pruneExpiredKeyMisses();
+    if (!this.keyMissBackoff.has(key)) {
+      while (this.keyMissBackoff.size >= MAX_KEY_MISS_BACKOFF_ENTRIES) {
+        const oldestKey = this.keyMissBackoff.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        this.keyMissBackoff.delete(oldestKey);
+      }
+    }
+    this.keyMissBackoff.set(key, {
+      until: Date.now() + MISSING_KEY_BACKOFF_MS,
+      code: err.code,
+      pending: err.pending,
+      successorEpoch: err.successorEpoch,
+    });
+  }
+
+  private recordVersionedKeyMiss(
+    missKey: string,
+    channelId: string,
+    err: unknown,
+    sessionGeneration: number,
+    channelGeneration: number
+  ): void {
+    // Record a real refusal only. A fetch that invalidation superseded rejects
+    // with the same code, and a 429 already recorded its own Retry-After lockout.
+    if (
+      err instanceof E2EEKeyUnavailableError &&
+      (err.code === 'NO_KEY_YET' || err.code === 'REVOKED_EPOCH') &&
+      !this.fetchBudget.isGetRateLimited(channelId) &&
+      sessionGeneration === this.keySessionGeneration &&
+      channelGeneration === this.getChannelKeyGeneration(channelId)
+    ) {
+      this.recordKeyMiss(missKey, err);
     }
   }
 
@@ -1675,7 +1962,9 @@ class E2EEService {
     channelGeneration: number
   ): Promise<CryptoKey> {
     // Fetch specific version from server
-    const res = await apiFetch(`/api/v1/e2ee/keys/${channelId}?version=${version}`);
+    const res = await apiFetch(apiPath`/api/v1/e2ee/keys/${channelId}`, undefined, {
+      query: { version },
+    });
     this.assertCurrentKeyContext(sessionGeneration, channelId, channelGeneration);
     if (!res.ok) {
       await this.throwKeyFetchError(res, sessionGeneration, channelId, channelGeneration);
@@ -1949,13 +2238,14 @@ class E2EEService {
 
   /**
    * Manual seal-and-rotate for a DM conversation. Generates the successor key,
-   * wraps it for EVERY participant, and posts the batch to the DM rotate route,
-   * which commits the wraps and the revocation of the current epoch in one
-   * transaction — or refuses. The server-channel path records the revocation
-   * first and lets any member's rotation coordinator establish the successor;
-   * for a DM that coordinator used to resolve members through a server the
-   * conversation does not have and returned silently, so a rotation posted
-   * without its wraps revoked the only epoch anyone held (prod, 2026-09-17).
+   * wraps it for every participant that HAS a public key, and posts the batch to
+   * the DM rotate route, which commits the wraps and the revocation of the
+   * current epoch in one transaction — or refuses. The server-channel path
+   * records the revocation first and lets any member's rotation coordinator
+   * establish the successor; for a DM that coordinator used to resolve members
+   * through a server the conversation does not have and returned silently, so a
+   * rotation posted without its wraps revoked the only epoch anyone held (prod,
+   * 2026-09-17).
    *
    * Resolves to the server's Response so the caller keeps useRotateKey's
    * status mapping (429 retry-after, the server's error text); throws
@@ -1991,9 +2281,20 @@ class E2EEService {
       keys: memberPublicKeys,
       versions,
       missing,
+      absent,
     } = await fetchParticipantPublicKeys([...new Set(participantIds)]);
     operationGuard.assertCurrent();
-    if (missing.length > 0) throw new DMRotationError('A participant has no encryption key yet');
+    // A participant the server confirms is keyless is omitted: the server counts
+    // only keyed participants toward completeness, and a late enroller is served
+    // through the pending queue. A failed lookup is not proof of keylessness.
+    if (missing.length > absent.length || memberPublicKeys.size === 0)
+      throw new DMRotationError("Couldn't read a participant's encryption key; try again");
+    if (absent.length > 0) {
+      console.warn('[E2EE] DM key rotation omitted participants without a public key', {
+        conversationId,
+        omitted: absent.length,
+      });
+    }
     // This path is always an established-epoch rotation, so every wrap must
     // carry its recipient's identity-key version — that is what activates the
     // server's #2420 recipient-freshness guard. A key fetched without a
@@ -2120,7 +2421,7 @@ class E2EEService {
     // Destruction marker for the init-commit fence (assertInitCommitCurrent):
     // bumped ONLY here, never in fencePendingOperations — see the field comment.
     this.keyClearGeneration += 1;
-    this.rateLimitedUntil = 0;
+    this.fetchBudget.reset();
     this.wrappingKey = null;
     this.preferencesKey = null;
     this.wrappedPrivateKey = '';

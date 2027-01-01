@@ -378,7 +378,7 @@ const ProfileInfoForm: React.FC = () => {
     if (!file || file.size <= limit) return null;
     return `This file is ${formatFileSize(file.size)}. Free limit ${formatFileSize(
       limit
-    )}. Premium raises it to ${formatFileSize(limit * PREMIUM_IMAGE_MULTIPLIER)}.`;
+    )}. Supersonic raises it to ${formatFileSize(limit * PREMIUM_IMAGE_MULTIPLIER)}.`;
   };
 
   const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -563,7 +563,7 @@ const ProfileInfoForm: React.FC = () => {
             {formatDate(usernameChangeEligibleAt.toISOString())}.
             {/* L8 (#1301): premium cadence upsell — informational note. */}
             {showPremiumCadenceUpsell && (
-              <span className="username-cadence-upsell"> Premium: every 3 months.</span>
+              <span className="username-cadence-upsell"> Supersonic: every 3 months.</span>
             )}
           </span>
         ) : (
@@ -571,7 +571,7 @@ const ProfileInfoForm: React.FC = () => {
             {username.trim().length}/{USERNAME_MAX} characters. {usernameCadenceCopy}
             {/* L8 (#1301): premium cadence upsell — informational note. */}
             {showPremiumCadenceUpsell && (
-              <span className="username-cadence-upsell"> Premium: every 3 months.</span>
+              <span className="username-cadence-upsell"> Supersonic: every 3 months.</span>
             )}
           </span>
         )}

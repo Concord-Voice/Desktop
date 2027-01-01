@@ -129,6 +129,58 @@ describe('dmMessageSender.sendDMMessage', () => {
     );
   });
 
+  it.each(['encryption', 'transport', 'newer preview'])(
+    'restores a deferred preview only while the failed send still owns it (%s)',
+    async (failure) => {
+      useDMStore.setState({
+        conversations: [
+          {
+            id: 'dm-conv-1',
+            isGroup: false,
+            isPersonal: false,
+            name: null,
+            participants: [],
+            lastMessage: null,
+            lastMessageDeferred: true,
+            unreadCount: 0,
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      });
+      if (failure === 'transport') {
+        mockEncryptForChannelWithVersion.mockResolvedValueOnce({
+          ciphertext: 'encrypted-base64-content-that-is-long-enough-for-validation',
+          keyVersion: 1,
+        });
+        mockSendDMMessage.mockImplementationOnce(() => {
+          throw new Error('offline');
+        });
+      } else {
+        mockEncryptForChannelWithVersion.mockRejectedValueOnce(new Error('encryption failed'));
+      }
+      try {
+        sendDMMessage('dm-conv-1', 'optimistic');
+        expect(useDMStore.getState().conversations[0].lastMessageDeferred).toBe(false);
+        const newer = { content: 'newer', userId: 'friend', createdAt: '2026-01-02T00:00:00Z' };
+        if (failure === 'newer preview')
+          useDMStore.getState().updateLastMessage('dm-conv-1', newer);
+        await vi.waitFor(() => {
+          expect(useChatStore.getState().messagesByChannel.get('dm-conv-1')?.[0].status).toBe(
+            'failed'
+          );
+        });
+        expect(useDMStore.getState().conversations[0]).toMatchObject({
+          lastMessage: failure === 'newer preview' ? newer : null,
+          lastMessageDeferred: failure !== 'newer preview',
+        });
+      } finally {
+        // Clear the scheduled order refresh without exercising membership teardown.
+        useDMStore.setState({ conversations: [] });
+        useDMStore.getState().clearDMs();
+      }
+    }
+  );
+
   it('carries the attachment MIME into the optimistic preview so a PDF reads as a Doc', () => {
     mockGetState.mockReturnValue(ConnectionState.DISCONNECTED);
     useDMStore.setState({

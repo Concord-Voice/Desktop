@@ -528,7 +528,7 @@ describe('inviteStore', () => {
   describe('getInviteInfo', () => {
     it('fetches invite info by code', async () => {
       server.use(
-        http.get(`${API_BASE}/api/v1/invites/MYCODE`, () => {
+        http.post(`${API_BASE}/api/v1/invites/preview`, () => {
           return HttpResponse.json({ server_name: 'Cool', member_count: 42, is_valid: true });
         })
       );
@@ -537,6 +537,9 @@ describe('inviteStore', () => {
 
     it('returns null for invalid code', async () => {
       server.use(
+        http.post(`${API_BASE}/api/v1/invites/preview`, () => {
+          return HttpResponse.json({ error: 'Invalid invite code' }, { status: 404 });
+        }),
         http.get(`${API_BASE}/api/v1/invites/BAD`, () => {
           return HttpResponse.json({ error: 'Invalid invite code' }, { status: 404 });
         })

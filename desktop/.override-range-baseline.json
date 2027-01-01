@@ -4,14 +4,8 @@
     {
       "consumer": "node_modules/@electron/asar",
       "dep": "glob",
-      "range": "^13.0.2",
-      "resolved": "14.0.6"
-    },
-    {
-      "consumer": "node_modules/@electron/asar",
-      "dep": "minimatch",
-      "range": "^10.0.1",
-      "resolved": "11.0.10"
+      "range": "^14.0.2",
+      "resolved": "15.0.14"
     },
     {
       "consumer": "node_modules/@electron/rebuild",
@@ -23,13 +17,13 @@
       "consumer": "node_modules/@microsoft/eslint-formatter-sarif",
       "dep": "eslint",
       "range": "^8.9.0",
-      "resolved": "10.16.0"
+      "resolved": "10.17.0"
     },
     {
       "consumer": "node_modules/app-builder-lib",
       "dep": "minimatch",
       "range": "^10.2.5",
-      "resolved": "11.0.10"
+      "resolved": "11.0.25"
     },
     {
       "consumer": "node_modules/app-builder-lib",
@@ -41,13 +35,13 @@
       "consumer": "node_modules/app-builder-lib",
       "dep": "tar",
       "range": "^7.5.7",
-      "resolved": "8.1.3"
+      "resolved": "8.2.2"
     },
     {
       "consumer": "node_modules/app-builder-lib/node_modules/@electron/universal",
       "dep": "minimatch",
       "range": "^9.0.3",
-      "resolved": "11.0.10"
+      "resolved": "11.0.25"
     },
     {
       "consumer": "node_modules/electron-updater",
@@ -56,16 +50,16 @@
       "resolved": "7.8.6"
     },
     {
-      "consumer": "node_modules/engine.io-client",
-      "dep": "ws",
-      "range": "~8.20.1",
-      "resolved": "8.23.1"
-    },
-    {
       "consumer": "node_modules/global-agent",
       "dep": "roarr",
       "range": "^2.15.3",
       "resolved": "3.3.0"
+    },
+    {
+      "consumer": "node_modules/lowlight",
+      "dep": "highlight.js",
+      "range": "~11.11.0",
+      "resolved": "11.13.0"
     }
   ]
 }

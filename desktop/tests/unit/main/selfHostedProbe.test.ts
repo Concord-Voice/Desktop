@@ -14,6 +14,7 @@ import {
 } from '@/main/selfHostedProfile';
 import {
   normalizeSelfHostedUrl,
+  discoverSelfHostedMedia,
   parseAdvertisedMediaOrigin,
   parseCapabilities,
   parseClientConfig,
@@ -45,6 +46,9 @@ describe('selfHostedProbe', () => {
     expect(normalizeSelfHostedUrl(' homelab.lan:8443/path ')).toEqual({
       ok: true,
       apiBase: 'https://homelab.lan:8443',
+      hostname: 'homelab.lan',
+      effectivePort: 8443,
+      hasExplicitPort: true,
     });
   });
 
@@ -105,6 +109,9 @@ describe('selfHostedProbe', () => {
     expect(normalizeSelfHostedUrl(`https://${atLimit}`)).toEqual({
       ok: true,
       apiBase: `https://${atLimit}`,
+      hostname: atLimit,
+      effectivePort: 443,
+      hasExplicitPort: false,
     });
   });
 
@@ -113,6 +120,9 @@ describe('selfHostedProbe', () => {
     expect(normalizeSelfHostedUrl(`https://homelab.lan/${'p'.repeat(400)}`)).toEqual({
       ok: true,
       apiBase: 'https://homelab.lan',
+      hostname: 'homelab.lan',
+      effectivePort: 443,
+      hasExplicitPort: false,
     });
   });
 
@@ -128,6 +138,9 @@ describe('selfHostedProbe', () => {
     expect(normalizeSelfHostedUrl('http://localhost:8080/setup')).toEqual({
       ok: true,
       apiBase: 'http://localhost:8080',
+      hostname: 'localhost',
+      effectivePort: 8080,
+      hasExplicitPort: true,
     });
   });
 
@@ -136,6 +149,7 @@ describe('selfHostedProbe', () => {
     async (hop) => {
       const busy = Object.assign(new Error('probe lookup busy'), { code: PROBE_LOOKUP_BUSY });
       const fetcher = vi.fn();
+      fetcher.mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404));
       if (hop === 'capabilities')
         fetcher.mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }));
       fetcher.mockRejectedValueOnce(busy);
@@ -148,7 +162,10 @@ describe('selfHostedProbe', () => {
   );
 
   it('fails when /client/config cannot be fetched', async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(jsonResponse({ error: 'nope' }, 500));
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
+      .mockResolvedValueOnce(jsonResponse({ error: 'nope' }, 500));
 
     await expect(probeSelfHostedServer('https://homelab.lan', fetcher)).resolves.toEqual({
       status: 'error',
@@ -163,6 +180,7 @@ describe('selfHostedProbe', () => {
   it('fails when a probe response resolves on a different origin', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }, 200, 'https://evil.test/x'));
 
     await expect(probeSelfHostedServer('https://homelab.lan', fetcher)).resolves.toEqual({
@@ -175,6 +193,7 @@ describe('selfHostedProbe', () => {
   it('fails when /server/capabilities cannot be fetched', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }))
       .mockResolvedValueOnce(jsonResponse({ error: 'nope' }, 404));
 
@@ -190,16 +209,20 @@ describe('selfHostedProbe', () => {
     const capabilities = { auth: { oauthProviders: ['google'] } };
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse(clientConfig))
       .mockResolvedValueOnce(jsonResponse(capabilities));
 
-    await expect(probeSelfHostedServer('https://homelab.lan/path', fetcher)).resolves.toEqual({
-      status: 'ok',
-      apiBase: 'https://homelab.lan',
-      clientConfig,
-      capabilities,
-    });
-    expect(fetcher).toHaveBeenNthCalledWith(2, 'https://homelab.lan/api/v1/server/capabilities', {
+    await expect(probeSelfHostedServer('https://homelab.lan/path', fetcher)).resolves.toMatchObject(
+      {
+        status: 'ok',
+        apiBase: 'https://homelab.lan',
+        clientConfig,
+        capabilities,
+        descriptor: { source: 'legacy-adapter', service: { id: null } },
+      }
+    );
+    expect(fetcher).toHaveBeenNthCalledWith(3, 'https://homelab.lan/api/v1/server/capabilities', {
       headers: { Accept: 'application/json' },
     });
     expect(isValidatedSelfHostedApiBase('https://homelab.lan')).toBe(false); // probe no longer mints (#2354)
@@ -209,10 +232,16 @@ describe('selfHostedProbe', () => {
     expect(normalizeSelfHostedUrl('http://127.0.0.2:8080')).toEqual({
       ok: true,
       apiBase: 'http://127.0.0.2:8080',
+      hostname: '127.0.0.2',
+      effectivePort: 8080,
+      hasExplicitPort: true,
     });
     expect(normalizeSelfHostedUrl('http://[::1]:8080')).toEqual({
       ok: true,
       apiBase: 'http://[::1]:8080',
+      hostname: '[::1]',
+      effectivePort: 8080,
+      hasExplicitPort: true,
     });
     // A non-loopback literal still requires HTTPS.
     expect(normalizeSelfHostedUrl('http://10.0.0.5:8080')).toMatchObject({
@@ -253,7 +282,10 @@ describe('selfHostedProbe', () => {
   });
 
   it('fails when a probe response carries no url (mandatory origin pin)', async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }, 200, ''));
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
+      .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }, 200, ''));
 
     await expect(probeSelfHostedServer('https://homelab.lan', fetcher)).resolves.toMatchObject({
       status: 'error',
@@ -299,6 +331,7 @@ describe('selfHostedProbe', () => {
   it('maps a tier-1 denied egress on the capabilities hop too', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }))
       .mockRejectedValueOnce(new EgressDeniedError({ tier: 'tier1', reason: 'multicast' }));
 
@@ -312,6 +345,7 @@ describe('selfHostedProbe', () => {
   it('maps a tier-2 denied egress on the capabilities hop to origin_not_approved', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }))
       .mockRejectedValueOnce(new EgressDeniedError({ tier: 'tier2', reason: 'private' }));
 
@@ -326,7 +360,10 @@ describe('selfHostedProbe', () => {
   });
 
   it('rejects a client config that is not an object even when the fetch succeeds', async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(jsonResponse('<html>not json</html>'));
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
+      .mockResolvedValueOnce(jsonResponse('<html>not json</html>'));
 
     await expect(probeSelfHostedServer('https://homelab.lan', fetcher)).resolves.toEqual({
       status: 'error',
@@ -338,6 +375,7 @@ describe('selfHostedProbe', () => {
   it('rejects a capabilities payload that is not an object', async () => {
     const fetcher = vi
       .fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404))
       .mockResolvedValueOnce(jsonResponse({ spaIpcContract: 17 }))
       .mockResolvedValueOnce(jsonResponse(['not', 'an', 'object']));
 
@@ -345,6 +383,153 @@ describe('selfHostedProbe', () => {
       status: 'error',
       code: 'capabilities_failed',
       message: 'The server did not respond like a Concord server.',
+    });
+  });
+
+  it('uses /api/v1/service/descriptor directly and preserves mediaPlaneUrl for media admission', async () => {
+    const descriptor = {
+      schemaVersion: 1,
+      protocolVersion: 1,
+      service: {
+        id: '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071',
+        displayName: 'Home Voice',
+        version: '0.5.1',
+        instanceType: 'self-hosted',
+      },
+      compatibility: {
+        protocolVersion: 1,
+        supportedProtocolVersions: [1],
+        minDesktopVersion: '0.5.0',
+      },
+      registration: {
+        mode: 'open',
+        emailVerificationRequired: true,
+        mfaRequiredAtSignup: false,
+      },
+      auth: { mfaMethods: ['totp'], passkeysSupported: false, oauthProviders: [] },
+      capabilities: {
+        media: true,
+        gifsEnabled: false,
+        e2eeEnforcedEverywhere: true,
+        voiceTiersSupported: false,
+        entitlementMode: 'self-hosted-unlocked',
+        chunkedAttachmentUpload: true,
+        mfaEnforcedDangerousActions: true,
+        purgeKeepsPinned: true,
+        expirationPinnedPolicySupported: true,
+        serverTagsSupported: true,
+        vanityInvitesSupported: true,
+        airspaceSupported: true,
+        linkPreviewPolicySync: true,
+      },
+      media: { signalingUrl: 'https://media.homelab.lan', turn: {} },
+    };
+    const fetcher = vi.fn().mockResolvedValueOnce(jsonResponse(descriptor));
+    const res = await probeSelfHostedServer('https://homelab.lan', fetcher, '0.5.1', 43);
+    expect(res.status).toBe('ok');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    if (res.status === 'ok') {
+      expect(parseAdvertisedMediaOrigin(res.clientConfig)).toBe('https://media.homelab.lan');
+      expect(res.descriptor?.service.id).toBe('8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071');
+    }
+
+    const discover = (turn: object) =>
+      discoverSelfHostedMedia(
+        'https://homelab.lan',
+        vi.fn().mockResolvedValueOnce(
+          jsonResponse({
+            ...descriptor,
+            compatibility: { protocolVersion: 1, supportedProtocolVersions: [1] },
+            media: { ...descriptor.media, turn },
+          })
+        )
+      );
+    const mediaOrigin = 'https://media.homelab.lan';
+    await expect(discover({ host: 'turn.homelab.lan' })).resolves.toEqual({
+      mediaOrigin,
+      relayHost: 'turn.homelab.lan',
+    });
+    await expect(discover({ host: 'turn.homelab.lan:22' })).resolves.toEqual({
+      mediaOrigin,
+      relayHost: null,
+    });
+    await expect(discover({})).resolves.toEqual({ mediaOrigin, relayHost: null });
+  });
+
+  it('fails closed without legacy fallback on malformed 200, unsupported schemaVersion, or 500', async () => {
+    const malformed = vi.fn().mockResolvedValueOnce(jsonResponse({ schemaVersion: 1, bad: true }));
+    await expect(probeSelfHostedServer('https://homelab.lan', malformed)).resolves.toMatchObject({
+      status: 'error',
+      code: 'descriptor_invalid',
+    });
+    expect(malformed).toHaveBeenCalledTimes(1);
+
+    const unsupported = vi.fn().mockResolvedValueOnce(jsonResponse({ schemaVersion: 2 }));
+    await expect(probeSelfHostedServer('https://homelab.lan', unsupported)).resolves.toMatchObject({
+      status: 'error',
+      code: 'unsupported_descriptor',
+    });
+    expect(unsupported).toHaveBeenCalledTimes(1);
+
+    const err500 = vi.fn().mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500));
+    await expect(probeSelfHostedServer('https://homelab.lan', err500)).resolves.toMatchObject({
+      status: 'error',
+      code: 'descriptor_failed',
+    });
+    expect(err500).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns incompatible when desktop, IPC, SPA, or protocol floors are unmet', async () => {
+    const descriptor = {
+      schemaVersion: 1,
+      protocolVersion: 2,
+      service: {
+        id: '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071',
+        displayName: 'Future Voice',
+        version: '9.0.0',
+        instanceType: 'self-hosted',
+      },
+      compatibility: {
+        protocolVersion: 2,
+        supportedProtocolVersions: [2],
+        minDesktopVersion: '99.0.0',
+        minIpcContract: 999,
+        minSpaVersion: '99.0.0',
+      },
+      registration: {
+        mode: 'open',
+        emailVerificationRequired: true,
+        mfaRequiredAtSignup: false,
+      },
+      auth: { mfaMethods: ['totp'], passkeysSupported: false, oauthProviders: [] },
+      capabilities: {
+        media: true,
+        gifsEnabled: false,
+        e2eeEnforcedEverywhere: true,
+        voiceTiersSupported: false,
+        entitlementMode: 'self-hosted-unlocked',
+        chunkedAttachmentUpload: true,
+        mfaEnforcedDangerousActions: true,
+        purgeKeepsPinned: true,
+        expirationPinnedPolicySupported: true,
+        serverTagsSupported: true,
+        vanityInvitesSupported: true,
+        airspaceSupported: true,
+        linkPreviewPolicySync: true,
+      },
+      media: { turn: {} },
+    };
+    const fetcher = vi.fn().mockResolvedValueOnce(jsonResponse(descriptor));
+    const res = await probeSelfHostedServer('https://homelab.lan', fetcher, '0.5.1', 43);
+    expect(res).toMatchObject({
+      status: 'incompatible',
+      apiBase: 'https://homelab.lan',
+      reasons: [
+        'protocol_unsupported',
+        'desktop_version_too_old',
+        'ipc_contract_too_old',
+        'spa_version_too_old',
+      ],
     });
   });
 });

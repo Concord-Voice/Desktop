@@ -132,4 +132,27 @@ describe('ChangeEmail', () => {
       expect(screen.getByText('Too many email changes — wait 15 minutes.')).toBeInTheDocument();
     });
   });
+
+  it('refuses to submit when the pending registration belongs to another server', async () => {
+    usePendingRegistrationStore.setState({ apiBase: 'https://other.example' });
+
+    render(<ChangeEmail onDone={mockOnDone} onCancel={mockOnCancel} />);
+    fireEvent.change(screen.getByLabelText('New email'), {
+      target: { value: 'new@example.com' },
+    });
+    fireEvent.submit(
+      screen.getByRole('button', { name: 'Send code to new email' }).closest('form')!
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'This pending registration belongs to a different server. Please start over.'
+        )
+      ).toBeInTheDocument();
+    });
+    expect(usePendingRegistrationStore.getState().pendingId).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockOnDone).not.toHaveBeenCalled();
+  });
 });

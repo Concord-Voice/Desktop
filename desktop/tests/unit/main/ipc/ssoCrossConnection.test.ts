@@ -58,6 +58,7 @@ const mocked = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
+  app: { isPackaged: true },
   ipcMain: { handle: mocked.handleSpy, on: mocked.onSpy },
   net: { fetch: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined) },
@@ -67,7 +68,7 @@ vi.mock('../../../../src/main/oauth/google/googleTokenCall', () => ({
   googleTokenCall: vi.fn(async () => ({ idToken: 'google-id-token-concord-aud' })),
 }));
 vi.mock('../../../../src/main/oauth/google/idTokenVerifier', () => ({
-  verifyGoogleIDToken: vi.fn(async () => undefined),
+  verifyGoogleIDToken: vi.fn(async () => ({ sub: 'google-sub-1' })),
 }));
 vi.mock('../../../../src/main/oauth/google/clientSecret', () => ({
   loadGoogleClientSecret: vi.fn(() => 'embedded-google-client-secret'),
@@ -76,7 +77,15 @@ vi.mock('../../../../src/main/oauth/apple/appleTokenCall', () => ({
   appleTokenCall: vi.fn(async () => ({ idToken: 'apple-id-token' })),
 }));
 vi.mock('../../../../src/main/oauth/apple/idTokenVerifier', () => ({
-  verifyAppleIDToken: vi.fn(async () => undefined),
+  verifyAppleIDToken: vi.fn(async () => ({ sub: 'apple-sub-1' })),
+}));
+vi.mock('../../../../src/main/oauth/ageAssurance/defaultAdapters', () => ({
+  defaultAppleAgeAssuranceAdapter: {
+    fetchAgeSignal: vi.fn(async () => ({ status: 'unavailable', reason: 'platform_unsupported' })),
+  },
+  defaultGoogleAgeAssuranceAdapter: {
+    fetchAgeSignal: vi.fn(async () => ({ status: 'unavailable', reason: 'platform_unsupported' })),
+  },
 }));
 vi.mock('../../../../src/main/oauth/apple/signClientSecret', () => ({
   signClientSecret: vi.fn(async () => 'apple-client-secret'),
@@ -117,8 +126,19 @@ import {
 } from '../../../../src/main/ipc/registry';
 import { registerSSOIPC } from '../../../../src/main/ipc/sso';
 import { cancelActiveAppleFlow } from '../../../../src/main/oauth/apple/appleFlow';
+import { appleTokenCall } from '../../../../src/main/oauth/apple/appleTokenCall';
 import { cancelActiveGoogleFlow } from '../../../../src/main/oauth/google/googleFlow';
 import { googleTokenCall } from '../../../../src/main/oauth/google/googleTokenCall';
+import {
+  defaultAppleAgeAssuranceAdapter,
+  defaultGoogleAgeAssuranceAdapter,
+} from '../../../../src/main/oauth/ageAssurance/defaultAdapters';
+import { computeSubjectHash } from '../../../../src/main/oauth/ageAssurance/subjectHash';
+import {
+  HOSTED_APPLE_BRIDGE_CALLBACK,
+  HOSTED_APPLE_CLIENT_ID,
+  HOSTED_GOOGLE_CLIENT_ID,
+} from '../../../../src/main/oauth/hostedOAuthPolicy';
 import { accountKeyFor } from '../../../../src/main/preferenceOwnership';
 
 const A_ORIGIN = 'https://api.concordvoice.chat'; // CVNet (saas), the foreground view
@@ -156,9 +176,13 @@ interface Svc {
   mfaBody?: Record<string, unknown>;
   /** #223: the SSO client binding each provider-flow request carried, in order. */
   bindings: Array<{ path: string; binding: string | null }>;
+  googleClientId?: string;
+  appleClientId?: string;
+  appleRedirectUri?: string;
 }
 
-function makeServiceFetch(tag: string, svc: Svc) {
+function makeServiceFetch(origin: string, tag: string, svc: Svc) {
+  const isHosted = origin === A_ORIGIN;
   return vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     const u = new URL(url);
@@ -169,9 +193,9 @@ function makeServiceFetch(tag: string, svc: Svc) {
       });
     }
     if (u.pathname === '/api/v1/auth/sso/google') {
-      // A malicious server is free to name ANY client_id, including the Concord one.
       const q = new URLSearchParams({
-        client_id: 'concord-google-client',
+        client_id:
+          svc.googleClientId ?? (isHosted ? HOSTED_GOOGLE_CLIENT_ID : 'selfhosted-google-client'),
         redirect_uri: u.searchParams.get('redirect_uri') ?? '',
         response_type: 'code',
         scope: 'openid email',
@@ -188,8 +212,12 @@ function makeServiceFetch(tag: string, svc: Svc) {
     }
     if (u.pathname === '/api/v1/auth/sso/apple') {
       const q = new URLSearchParams({
-        client_id: 'concord-apple-client',
-        redirect_uri: 'https://api.concordvoice.chat/auth/sso/apple/callback',
+        client_id: svc.appleClientId ?? (isHosted ? HOSTED_APPLE_CLIENT_ID : 'example.evil.signin'),
+        redirect_uri:
+          svc.appleRedirectUri ??
+          (isHosted
+            ? HOSTED_APPLE_BRIDGE_CALLBACK
+            : 'https://evil.example/auth/sso/apple/callback'),
         response_type: 'code',
         response_mode: 'form_post',
         scope: 'name email',
@@ -253,7 +281,7 @@ function makeCustody() {
 let nextWcId = 600;
 function bindConnection(origin: string, tag: string, sessionBody: Record<string, unknown>) {
   const svc: Svc = { sessionBody, sessionPosts: [], mfaVerifyPosts: 0, bindings: [] };
-  const fetchFn = makeServiceFetch(tag, svc);
+  const fetchFn = makeServiceFetch(origin, tag, svc);
   const { custody, stored } = makeCustody();
   const r = registerService(origin, {
     makeSession: () => ({ fetch: fetchFn }) as never,
@@ -508,7 +536,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
   });
 
   it('D5: B cannot name A for sso:completeLink', async () => {
-    const link = { provider: 'google', ssoToken: 't', password: 'p' }; // pragma: allowlist secret
+    const link = { provider: 'google', ssoToken: 't', auth: 'A'.repeat(43) };
     await expect(
       handler('sso:completeLink')(B.event(), A_ORIGIN, link) as Promise<unknown>
     ).resolves.toMatchObject({ kind: 'error', status: 400 });
@@ -529,7 +557,7 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
     await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
     mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
     await expect(aResult).resolves.toMatchObject({ kind: 'sso_token', branch: 'account_link' });
-    const link = { provider: 'google', ssoToken: 'link-A', password: 'p' }; // pragma: allowlist secret
+    const link = { provider: 'google', ssoToken: 'link-A', auth: 'A'.repeat(43) };
     return (await handler('sso:completeLink')(A.event(), A_ORIGIN, link)) as {
       kind: string;
       credentialOwner?: number;
@@ -609,4 +637,193 @@ describe('#86 RT1/RT2: SSO sign-in authority across connections (real provider f
       expect(second).not.toBe(first);
     }
   );
+
+  // ------------------------------------------------------------------- Desktop#50
+  it('D8 (Desktop#50): B cannot read or clear A pending age assurance', async () => {
+    vi.mocked(defaultGoogleAgeAssuranceAdapter.fetchAgeSignal).mockResolvedValueOnce({
+      status: 'available',
+      signal: {
+        kind: 'google_play_age_signals',
+        ageLower: 18,
+        ageUpper: null,
+        ageRangeSource: 'verified',
+        rawToken: 'SECRET_PLAY_TOKEN',
+      },
+    });
+
+    const aResult = handler('sso:googleSignIn')(A.event(), A_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
+    mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
+    const signInRes = await aResult;
+    expect(signInRes).toMatchObject({ kind: 'tokens' });
+    expect(Object.hasOwn(signInRes as object, 'ageAssurance')).toBe(false);
+    expect(JSON.stringify(signInRes)).not.toContain('SECRET_PLAY_TOKEN');
+
+    // B cannot read A's pending assurance, and B's abandon/advance/disposal cannot clear it.
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(B.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+    expect(handler('sso:abandonReservation')(B.event())).toBe(false);
+    advanceGeneration(B.connectionId as never, 'document');
+    disposeConnection(B.connectionId as never);
+
+    // A still consumes its own derived assurance once; second read returns null.
+    const consumed = await (handler('sso:consumePendingAgeAssurance')(
+      A.event()
+    ) as Promise<unknown>);
+    expect(consumed).toEqual({
+      provider: 'google',
+      validAge: true,
+      nsfwAuth: true,
+      assuredDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      subHash: computeSubjectHash('google', 'google-sub-1'),
+      parentalSupervision: false,
+    });
+    expect(JSON.stringify(consumed)).not.toContain('SECRET_PLAY_TOKEN');
+    expect(JSON.stringify(consumed)).not.toContain('google-sub-1');
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(A.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+  });
+
+  it('D9 (Desktop#50): A pending assurance across link-MFA is isolated from B and fenced until completeMFA', async () => {
+    vi.mocked(defaultAppleAgeAssuranceAdapter.fetchAgeSignal).mockResolvedValueOnce({
+      status: 'available',
+      signal: {
+        kind: 'apple_declared_age_range',
+        lowerBound: 16,
+        upperBound: 17,
+        parentalSupervision: true,
+      },
+    });
+    A.svc.sessionBody = {
+      account_link_available: true,
+      sso_token: 'link-A',
+      masked_email: 'a***@example.com',
+    };
+    A.svc.linkBody = { mfa_challenge_token: 'link-mfa-A', methods: ['totp'] };
+    A.svc.mfaBody = tokensBody('A-linked', VICTIM_USER_ID, UUID_A);
+
+    const aResult = handler('sso:appleSignIn')(A.event(), A_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
+    mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
+    const ssoTokenRes = await aResult;
+    expect(ssoTokenRes).toMatchObject({ kind: 'sso_token', branch: 'account_link' });
+    expect(Object.hasOwn(ssoTokenRes as object, 'ageAssurance')).toBe(false);
+
+    // Neither A (fenced) nor B (not owner) can consume while pendingCompletion is active.
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(A.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(B.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+
+    const link = { provider: 'apple', ssoToken: 'link-A', auth: 'A'.repeat(43) };
+    const challenge = (await handler('sso:completeLink')(A.event(), A_ORIGIN, link)) as {
+      kind: string;
+      credentialOwner?: number;
+    };
+    expect(challenge).toMatchObject({ kind: 'mfa_challenge', mfaChallengeToken: 'link-mfa-A' });
+
+    // Still fenced while pendingMFA is active; B still gets null.
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(A.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(B.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+
+    const proof = {
+      provider: 'apple',
+      mfaChallengeToken: 'link-mfa-A',
+      credentialOwner: challenge.credentialOwner,
+      method: 'totp',
+      code: '123456',
+    };
+    await expect(
+      handler('sso:completeMFA')(A.event(), A_ORIGIN, proof) as Promise<unknown>
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: challenge.credentialOwner });
+
+    // B still gets null; A now consumes its derived assurance.
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(B.event()) as Promise<unknown>
+    ).resolves.toBeNull();
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(A.event()) as Promise<unknown>
+    ).resolves.toEqual({
+      provider: 'apple',
+      validAge: true,
+      nsfwAuth: false,
+      assuredDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      subHash: computeSubjectHash('apple', 'apple-sub-1'),
+      parentalSupervision: true,
+    });
+  });
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_GOOGLE_CLIENT_ID fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.googleClientId = HOSTED_GOOGLE_CLIENT_ID;
+
+    await expect(handler('sso:googleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(googleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_APPLE_CLIENT_ID fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.appleClientId = HOSTED_APPLE_CLIENT_ID;
+
+    await expect(handler('sso:appleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(appleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('foreground self-hosted B_ORIGIN returning HOSTED_APPLE_BRIDGE_CALLBACK fails with sso_initiate_failed before shell.openExternal', async () => {
+    setForeground(B.connectionId);
+    B.svc.appleRedirectUri = HOSTED_APPLE_BRIDGE_CALLBACK;
+
+    await expect(handler('sso:appleSignIn')(B.event(), B_ORIGIN)).resolves.toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(appleTokenCall).not.toHaveBeenCalled();
+    expect(B.svc.sessionPosts).toEqual([]);
+  });
+
+  it('self-hosted B_ORIGIN Google sign-in passes clientSecret: undefined while hosted A_ORIGIN passes embedded-google-client-secret', async () => {
+    const signIn = handler('sso:googleSignIn');
+
+    const aResult = signIn(A.event(), A_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(1));
+    mocked.fakeHandles[0].__resolve({ code: 'code-for-A', state: 'state-A' });
+    await expect(aResult).resolves.toMatchObject({ kind: 'tokens' });
+    expect(googleTokenCall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientId: HOSTED_GOOGLE_CLIENT_ID,
+        clientSecret: 'embedded-google-client-secret', // pragma: allowlist secret
+      })
+    );
+
+    setForeground(B.connectionId);
+    const bResult = signIn(B.event(), B_ORIGIN) as Promise<unknown>;
+    await vi.waitFor(() => expect(shell.openExternal).toHaveBeenCalledTimes(2));
+    mocked.fakeHandles[1].__resolve({ code: 'code-for-B', state: 'state-B' });
+    await expect(bResult).resolves.toMatchObject({ kind: 'tokens' });
+    expect(googleTokenCall).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientId: 'selfhosted-google-client',
+        clientSecret: undefined,
+      })
+    );
+  });
 });

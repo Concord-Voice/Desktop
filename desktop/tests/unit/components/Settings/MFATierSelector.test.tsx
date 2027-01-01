@@ -6,6 +6,7 @@ import { deferred } from '../../../helpers/deferred';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { apiRequestContextIsCurrent } from '@/renderer/services/system/requestContext';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 // ── Service mock ─────────────────────────────────────────────────────────────
 vi.mock('@/renderer/services/system/apiClient', () => ({
@@ -46,10 +47,6 @@ vi.mock('@/renderer/components/Settings/ToggleSwitch', () => ({
 
 vi.mock('@/renderer/components/Auth/RecoveryApprovalModal', () => ({
   default: () => <div data-testid="recovery-approval-modal" />,
-}));
-
-vi.mock('@/renderer/components/Settings/RecoveryCircle', () => ({
-  default: () => <div data-testid="recovery-circle" />,
 }));
 
 vi.mock('@/renderer/components/Settings/MFA.css', () => ({}));
@@ -152,20 +149,24 @@ describe('MFATierSelector', () => {
 
   // ── Basic rendering ──────────────────────────────────────────────────────
 
-  it('renders all four MFA tier cards', () => {
+  it('renders all three Option B MFA tier cards', () => {
     render(<MFATierSelector {...defaultProps} />);
-    expect(screen.getByText(/Maximum — Hardware Keys/)).toBeInTheDocument();
-    expect(screen.getByText(/Strong — Platform Authenticator/)).toBeInTheDocument();
-    expect(screen.getByText(/Standard — Authenticator App/)).toBeInTheDocument();
-    expect(screen.getByText(/Last Resort — Email/)).toBeInTheDocument();
+    expect(screen.getByText('Passkeys & Security Keys')).toBeInTheDocument();
+    expect(screen.getByText('Strong · Recommended')).toBeInTheDocument();
+    expect(screen.getByText('Authenticator App')).toBeInTheDocument();
+    expect(screen.getByText('Standard')).toBeInTheDocument();
+    expect(screen.getByText('Email / Phone')).toBeInTheDocument();
+    expect(screen.getByText('Last Resort')).toBeInTheDocument();
   });
 
   it('renders tier descriptions', () => {
     render(<MFATierSelector {...defaultProps} />);
-    expect(screen.getByText(/Fort Knox mode/)).toBeInTheDocument();
-    expect(screen.getByText(/Your device IS the key/)).toBeInTheDocument();
-    expect(screen.getByText(/The classic\. 6 digits/)).toBeInTheDocument();
-    expect(screen.getByText(/Better than nothing/)).toBeInTheDocument();
+    expect(screen.getByText(/Phishing-resistant FIDO2 protection/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/your account password still unlocks encrypted messages/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/6-digit codes every 30 seconds/)).toBeInTheDocument();
+    expect(screen.getByText(/Use email or phone codes/)).toBeInTheDocument();
   });
 
   it('renders method tags for each tier', () => {
@@ -194,32 +195,33 @@ describe('MFATierSelector', () => {
 
   it('renders Set Up button for standard tier when not active', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
-    const setupButtons = screen.getAllByText('Set Up');
-    // Maximum, Strong, and Standard should each have Set Up (Last Resort is locked)
-    expect(setupButtons).toHaveLength(3);
+    expect(
+      screen.getByRole('button', { name: 'Set Up Passkey or Security Key' })
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Set Up' })).toHaveLength(1);
   });
 
   it('calls onSetupTOTP when standard tier Set Up is clicked', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
-    // The standard tier is the third Set Up button
-    const setupButtons = screen.getAllByText('Set Up');
-    // Standard is the 3rd in order (Maximum, Strong, Standard)
-    fireEvent.click(setupButtons[2]);
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up' }));
     expect(defaultProps.onSetupTOTP).toHaveBeenCalled();
   });
 
-  it('calls onSetupWebAuthn with hardware when maximum tier Set Up is clicked', () => {
+  it('calls onSetupWebAuthn when unified Passkeys & Security Keys Set Up is clicked', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
-    const setupButtons = screen.getAllByText('Set Up');
-    fireEvent.click(setupButtons[0]); // Maximum is first
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up Passkey or Security Key' }));
     expect(defaultProps.onSetupWebAuthn).toHaveBeenCalledWith('hardware');
   });
 
-  it('calls onSetupWebAuthn with platform when strong tier Set Up is clicked', () => {
+  it('starts with a passkey on a server that supports them', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: { auth: { passkeysSupported: true } } as unknown as ReturnType<
+        typeof useClientConfigStore.getState
+      >['serverCapabilities'],
+    });
     render(<MFATierSelector {...defaultProps} activeMethods={[]} />);
-    const setupButtons = screen.getAllByText('Set Up');
-    fireEvent.click(setupButtons[1]); // Strong is second
-    expect(defaultProps.onSetupWebAuthn).toHaveBeenCalledWith('platform');
+    fireEvent.click(screen.getByRole('button', { name: 'Set Up Passkey or Security Key' }));
+    expect(defaultProps.onSetupWebAuthn).toHaveBeenCalledWith('passkey');
   });
 
   it('calls onSetupEmailSms when last resort Set Up is clicked', () => {
@@ -250,8 +252,21 @@ describe('MFATierSelector', () => {
   });
 
   it('shows Reset button for active TOTP tier', () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    expect(screen.getByText('Reset')).toBeInTheDocument();
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    expect(screen.getByText('Revoke')).toBeInTheDocument();
   });
 
   it('shows Disable button for active email/SMS tier', () => {
@@ -261,7 +276,7 @@ describe('MFATierSelector', () => {
 
   // ── WebAuthn credentials ─────────────────────────────────────────────────
 
-  it('displays WebAuthn hardware credentials in maximum tier', () => {
+  it('displays WebAuthn hardware credentials in consolidated Passkeys & Security Keys card', () => {
     render(
       <MFATierSelector
         {...defaultProps}
@@ -278,7 +293,8 @@ describe('MFATierSelector', () => {
       />
     );
     expect(screen.getByText('My YubiKey')).toBeInTheDocument();
-    expect(screen.getByText('Revoke')).toBeInTheDocument();
+    expect(screen.getByText('Security Key')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument();
   });
 
   it('shows + Add Another Key button for WebAuthn tiers', () => {
@@ -296,17 +312,30 @@ describe('MFATierSelector', () => {
         ]}
       />
     );
-    expect(screen.getByText('+ Add Another Key')).toBeInTheDocument();
+    expect(screen.getByText('+ Add Passkey or Security Key')).toBeInTheDocument();
   });
 
   // ── Action modal ─────────────────────────────────────────────────────────
 
   it('opens action modal when Reset TOTP is clicked', () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
-    expect(screen.getByText('Reset TOTP')).toBeInTheDocument();
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(screen.getByText('Revoke Authenticator App')).toBeInTheDocument();
     expect(
-      screen.getByText(/This will remove your authenticator app enrollment/)
+      screen.getByText(/permanently remove your authenticator app and delete/)
     ).toBeInTheDocument();
   });
 
@@ -320,7 +349,7 @@ describe('MFATierSelector', () => {
     render(
       <MFATierSelector
         {...defaultProps}
-        activeMethods={['webauthn']}
+        activeMethods={['totp', 'webauthn']}
         webauthnCredentials={[
           {
             id: 'cred-1',
@@ -331,27 +360,66 @@ describe('MFATierSelector', () => {
         ]}
       />
     );
-    fireEvent.click(screen.getByText('Revoke'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(screen.getByText(/Revoke "My YubiKey"/)).toBeInTheDocument();
   });
 
   it('closes action modal when Cancel is clicked', () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
-    expect(screen.getByText('Reset TOTP')).toBeInTheDocument();
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(screen.getByText('Revoke Authenticator App')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Cancel'));
-    expect(screen.queryByText('Reset TOTP')).not.toBeInTheDocument();
+    expect(screen.queryByText('Revoke Authenticator App')).not.toBeInTheDocument();
   });
 
   it('shows a labelled password field in the action modal', () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password');
   });
 
   it('keeps Confirm aria-disabled, not natively disabled, while the password is empty', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     const confirm = screen.getByRole('button', { name: 'Confirm' });
     expect(confirm).toHaveAttribute('aria-disabled', 'true');
     expect(confirm).not.toBeDisabled();
@@ -362,8 +430,21 @@ describe('MFATierSelector', () => {
   });
 
   it('enables Reset TOTP Confirm once the password and an authenticator code are entered', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     typePassword('mypassword');
     const code = await screen.findByLabelText('Authenticator app code');
     expect(screen.getByRole('button', { name: 'Confirm' })).toHaveAttribute(
@@ -375,8 +456,21 @@ describe('MFATierSelector', () => {
   });
 
   it('calls onResetTOTP with the password, the code and the run capture when Confirm is clicked', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    fireEvent.click(screen.getByText('Reset'));
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     typePassword('mypassword');
     typeCode(await screen.findByLabelText('Authenticator app code'));
     await submitConfirm();
@@ -395,8 +489,22 @@ describe('MFATierSelector', () => {
       kind: 'failed',
       message: 'The authenticator app could not be reset. Try again.',
     });
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} onResetTOTP={failReset} />);
-    fireEvent.click(screen.getByText('Reset'));
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        webauthnCredentials={[
+          {
+            id: 'k-2',
+            credential_name: 'Backup Key',
+            credential_type: 'hardware',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+        onResetTOTP={failReset}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     typePassword('mypassword');
     typeCode(await screen.findByLabelText('Authenticator app code'));
     await submitConfirm();
@@ -438,12 +546,7 @@ describe('MFATierSelector', () => {
     await vi.waitFor(() => expect(screen.getByText('Recovery Circle')).toBeInTheDocument());
   });
 
-  it('shows Set Up Recovery Circle button by default', async () => {
-    render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await vi.waitFor(() => expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument());
-  });
-
-  it('#3676 describes a saved circle truthfully while retaining management', async () => {
+  it('#3676 shows a saved circle but does not offer to change it while paused', async () => {
     vi.mocked(apiFetch).mockImplementation(async (path) =>
       path === '/api/v1/mfa/recovery-circle'
         ? json({
@@ -455,45 +558,71 @@ describe('MFATierSelector', () => {
         : json({})
     );
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Reconfigure' });
+    expect(await screen.findByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(screen.getByText('@alice')).toBeInTheDocument();
     expect(screen.getByText('@bob')).toBeInTheDocument();
     expect(screen.getByText('@charlie')).toBeInTheDocument();
-    expect(screen.getByText('Saved configuration: 2 of 3 contacts.')).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
+        "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Reconfigure' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconfigure' })).not.toBeInTheDocument();
   });
 
-  it('#3676 permits saving an unconfigured circle while explaining paused recovery', async () => {
+  it('#3676 does not offer to set up a circle while paused', async () => {
     vi.mocked(apiFetch).mockResolvedValue(json({ has_circle: false }));
     render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-    await screen.findByRole('button', { name: 'Set Up Recovery Circle' });
     expect(
-      screen.getByText(
-        'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'
+      await screen.findByText(
+        "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."
       )
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Set Up Recovery Circle' }));
-    expect(screen.getByTestId('recovery-circle')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Set Up Recovery Circle' })
+    ).not.toBeInTheDocument();
   });
 
   // ── Sole MFA protection ──────────────────────────────────────────────────
 
-  it('disables Reset button when TOTP is sole MFA and Email/SMS is active', () => {
+  it('marks Revoke aria-disabled when TOTP is sole real MFA factor', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} />);
-    expect(screen.getByText('Reset')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Revoke' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('shows warning hint when sole MFA protection is active', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} />);
     expect(
-      screen.getByText(/Disable Email\/SMS before resetting your only MFA method/)
+      screen.getByText(/A minimum of one authenticator app, passkey, or security key is required/)
     ).toBeInTheDocument();
+  });
+
+  it('renders Passkey and Synced badges from server metadata and supports Reveal/Rotate/Rename', () => {
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'webauthn']}
+        authenticatorName="My Work App"
+        onRenameTOTP={vi.fn().mockResolvedValue({ ok: true })}
+        webauthnCredentials={[
+          {
+            id: 'cred-pk',
+            credential_name: 'MacBook Passkey',
+            credential_type: 'platform',
+            is_passkey: true,
+            backup_eligible: true,
+            backup_state: true,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+    expect(screen.getByText('My Work App')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reveal' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rotate' })).toBeInTheDocument();
+    expect(screen.getByText('Passkey')).toBeInTheDocument();
+    expect(screen.getByText('Synced')).toBeInTheDocument();
   });
 
   // ── Backup email ─────────────────────────────────────────────────────────
@@ -600,7 +729,7 @@ describe('MFATierSelector', () => {
 
   it('shows hardened mode toggle for active last-resort tier', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} />);
-    expect(screen.getByText(/Hardened mode/)).toBeInTheDocument();
+    expect(screen.getByText('Hardened Mode')).toBeInTheDocument();
   });
 
   // SMS is not offered yet: the server refuses SMS enrolment outside dev/test.
@@ -611,27 +740,105 @@ describe('MFATierSelector', () => {
     expect(screen.getByText('Email code')).not.toHaveTextContent('Coming soon');
   });
 
-  // Hardened mode needs an SMS code, so its toggle is dormant: focusable,
-  // aria-disabled, described by its tag, never checked, and inert on click.
-  it('keeps the hardened toggle dormant until SMS ships', () => {
-    const onToggleRecoveryHardened = vi.fn();
+  it('leaves pairing off when the server has no explicit pairing policy', () => {
+    render(
+      <MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} recoveryHardened />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText('This server does not support paired sign-in.')).toBeInTheDocument();
+  });
+
+  it('offers independent email setup with phone enrolled and requires both before pairing', () => {
+    const props = {
+      ...defaultProps,
+      phoneMfaSetup: <div>Phone verification</div>,
+      phoneEnrolled: true,
+      emailPhoneHardened: false,
+    };
+    const view = render(<MFATierSelector {...props} activeMethods={['totp', 'sms']} />);
+    expect(screen.getByRole('button', { name: 'Set up email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeDisabled();
+    view.rerender(<MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} />);
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeEnabled();
+    view.rerender(
+      <MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} emailPhoneHardened />
+    );
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Hardened Mode' })).toBeEnabled();
+  });
+
+  it('explains that unpairing restores the previous recovery setting', () => {
     render(
       <MFATierSelector
         {...defaultProps}
-        activeMethods={['totp', 'email']}
-        onToggleRecoveryHardened={onToggleRecoveryHardened}
+        activeMethods={['totp', 'email', 'sms']}
+        phoneMfaSetup={<div>Phone verification</div>}
+        phoneEnrolled
+        emailPhoneHardened
+        recoveryHardened
       />
     );
-    const toggle = screen.getAllByTestId('toggle-switch')[1];
-    expect(toggle).not.toBeChecked();
-    expect(toggle).toHaveAttribute('aria-disabled', 'true');
-    expect(toggle).not.toBeDisabled();
-    const describedBy = toggle.getAttribute('aria-describedby');
-    expect(describedBy && document.getElementById(describedBy)).toHaveTextContent('Coming soon');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hardened Mode' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.'
+    );
+  });
 
+  it('keeps Hardened Mode off and disabled when phone verification is disabled on the server', () => {
+    const view = render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email', 'sms']}
+        emailPhoneHardened
+        recoveryHardened
+      />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(
+        /Hardened Mode stays off while phone verification is disabled on this server\./
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Your existing recovery policy still requires both codes\./)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Email recovery only' })).toBeEnabled();
+
+    view.rerender(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email']}
+        emailPhoneHardened={false}
+        recoveryHardened
+      />
+    );
+    expect(
+      screen.queryByText(/Your existing recovery policy still requires both codes\./)
+    ).not.toBeInTheDocument();
+  });
+
+  it('defaults Hardened Mode to off and opens confirmation dialog when toggled on with phone and email enabled', () => {
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email', 'sms']}
+        phoneMfaSetup={<div>Phone verification</div>}
+        phoneEnrolled
+        emailPhoneHardened={false}
+      />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeEnabled();
     fireEvent.click(toggle);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(onToggleRecoveryHardened).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Enable Hardened Mode' })).toBeInTheDocument();
   });
 
   it('shows recovery-only preview text for eligible but inactive tiers', () => {
@@ -645,8 +852,21 @@ describe('MFATierSelector', () => {
 
   describe('action modal — dialog role and focus trap', () => {
     it('renders with role dialog and moves initial focus to the password field', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
 
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       const password = screen.getByLabelText('Password');
@@ -667,8 +887,21 @@ describe('MFATierSelector', () => {
       ).filter((el) => !el.hasAttribute('disabled'));
 
     it('Shift+Tab from the first focusable element wraps to the last', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
 
       const dialog = screen.getByRole('dialog');
       const password = screen.getByLabelText('Password');
@@ -685,8 +918,21 @@ describe('MFATierSelector', () => {
     });
 
     it('Tab from the last focusable element wraps to the first', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
 
       const dialog = screen.getByRole('dialog');
       const password = screen.getByLabelText('Password');
@@ -825,16 +1071,42 @@ describe('MFATierSelector', () => {
   describe('action modal — backup code', () => {
     it('offers a backup code beside TOTP when the read reports one', async () => {
       serveApi({ read: readOffers(['totp'], true) });
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       expect(
         await screen.findByRole('button', { name: 'Use a backup code instead' })
       ).toBeInTheDocument();
     });
 
     it('does not offer one when the read reports none', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       await screen.findByLabelText('Authenticator app code');
       expect(
         screen.queryByRole('button', { name: 'Use a backup code instead' })
@@ -844,8 +1116,21 @@ describe('MFATierSelector', () => {
     // regression: a typed backup code was never sent unless Enter was pressed
     it('keeps Confirm down when only the password has been entered', async () => {
       serveApi({ read: readOffers(['totp'], true) });
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword('mypassword');
       await screen.findByLabelText('Authenticator app code');
       expect(screen.getByRole('button', { name: 'Confirm' })).toHaveAttribute(
@@ -856,8 +1141,21 @@ describe('MFATierSelector', () => {
 
     it('calls onResetTOTP with the typed backup code, never an empty string', async () => {
       serveApi({ read: readOffers(['totp'], true) });
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword('mypassword');
       fireEvent.click(await screen.findByRole('button', { name: 'Use a backup code instead' }));
       fireEvent.change(screen.getByLabelText('Backup code'), { target: { value: 'EXCI3G5F' } });
@@ -889,8 +1187,21 @@ describe('MFATierSelector', () => {
       ['a server without the route', readStatus(404)],
     ])('still asks for the authenticator code after %s', async (_name, read) => {
       serveApi({ read });
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword('pw');
       const code = await screen.findByLabelText('Authenticator app code');
       await waitFor(() => expect(readCalls()).toHaveLength(1));
@@ -915,8 +1226,21 @@ describe('MFATierSelector', () => {
 
     it('adds to the floor when the read offers a security key, and keeps both reachable', async () => {
       serveApi({ read: readOffers(['webauthn']) });
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'webauthn']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'cred-1',
+              credential_name: 'Key A',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Use authenticator app instead' }));
       expect(screen.getByLabelText('Authenticator app code')).toBeInTheDocument();
       expect(
@@ -946,7 +1270,7 @@ describe('MFATierSelector', () => {
           onRevokeWebAuthnKey={onRevokeWebAuthnKey}
         />
       );
-      fireEvent.click(screen.getByText('Revoke'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
       return onRevokeWebAuthnKey;
     };
 
@@ -994,17 +1318,10 @@ describe('MFATierSelector', () => {
     });
 
     it('names the TOTP disable route for Reset', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'webauthn']} />);
-      expect(await purposeOf(() => fireEvent.click(screen.getByText('Reset')), 'Confirm')).toBe(
-        'mfa_settings.totp_disable'
-      );
-    });
-
-    it('names the WebAuthn delete route for Revoke', async () => {
       render(
         <MFATierSelector
           {...defaultProps}
-          activeMethods={['webauthn']}
+          activeMethods={['totp', 'webauthn']}
           webauthnCredentials={[
             {
               id: 'cred-1',
@@ -1015,9 +1332,35 @@ describe('MFATierSelector', () => {
           ]}
         />
       );
-      expect(await purposeOf(() => fireEvent.click(screen.getByText('Revoke')), 'Confirm')).toBe(
-        'mfa_settings.webauthn_delete'
+      expect(
+        await purposeOf(
+          () => fireEvent.click(screen.getByRole('button', { name: 'Revoke' })),
+          'Confirm'
+        )
+      ).toBe('mfa_settings.totp_disable');
+    });
+
+    it('names the WebAuthn delete route for Revoke', async () => {
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'cred-1',
+              credential_name: 'Key A',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
       );
+      expect(
+        await purposeOf(
+          () => fireEvent.click(screen.getByRole('button', { name: 'Remove' })),
+          'Confirm'
+        )
+      ).toBe('mfa_settings.webauthn_delete');
     });
 
     it('names the recovery-only route for the recovery-only toggle', async () => {
@@ -1243,9 +1586,21 @@ describe('MFATierSelector', () => {
     it('reset-totp → onResetTOTP(password, code, context), then closes', async () => {
       const onResetTOTP = accepted();
       render(
-        <MFATierSelector {...defaultProps} activeMethods={['totp']} onResetTOTP={onResetTOTP} />
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+          onResetTOTP={onResetTOTP}
+        />
       );
-      fireEvent.click(screen.getByText('Reset'));
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword();
       typeCode(await screen.findByLabelText('Authenticator app code'));
       await submitConfirm();
@@ -1258,7 +1613,7 @@ describe('MFATierSelector', () => {
       render(
         <MFATierSelector
           {...defaultProps}
-          activeMethods={['webauthn']}
+          activeMethods={['totp', 'webauthn']}
           webauthnCredentials={[
             {
               id: 'cred-1',
@@ -1270,7 +1625,7 @@ describe('MFATierSelector', () => {
           onRevokeWebAuthnKey={onRevokeWebAuthnKey}
         />
       );
-      fireEvent.click(screen.getByText('Revoke'));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
       typePassword();
       typeCode(await screen.findByLabelText('Authenticator app code'));
       await submitConfirm();
@@ -1326,9 +1681,21 @@ describe('MFATierSelector', () => {
         'Turn off email and text-message codes before removing your last authenticator app or security key.';
       const onResetTOTP = vi.fn().mockResolvedValue({ kind: 'inlineFactorRequired', message });
       render(
-        <MFATierSelector {...defaultProps} activeMethods={['totp']} onResetTOTP={onResetTOTP} />
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+          onResetTOTP={onResetTOTP}
+        />
       );
-      fireEvent.click(screen.getByText('Reset'));
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword();
       typeCode(await screen.findByLabelText('Authenticator app code'));
       await submitConfirm();
@@ -1449,8 +1816,21 @@ describe('MFATierSelector', () => {
     });
 
     it('hands the handler a live ApiRequestContext', async () => {
-      render(<MFATierSelector {...defaultProps} activeMethods={['totp']} />);
-      fireEvent.click(screen.getByText('Reset'));
+      render(
+        <MFATierSelector
+          {...defaultProps}
+          activeMethods={['totp', 'webauthn']}
+          webauthnCredentials={[
+            {
+              id: 'k-2',
+              credential_name: 'Backup Key',
+              credential_type: 'hardware',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ]}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
       typePassword();
       typeCode(await screen.findByLabelText('Authenticator app code'));
       await submitConfirm();
@@ -1570,7 +1950,7 @@ describe('MFATierSelector', () => {
         expect(apiFetch).toHaveBeenCalledWith('/api/v1/mfa/recovery-requests')
       );
       expect(screen.getByText(/^No recovery key configured/)).toBeInTheDocument();
-      expect(screen.getByText('Set Up Recovery Circle')).toBeInTheDocument();
+      expect(screen.getByText(/^Recovery Circle is temporarily paused, so/)).toBeInTheDocument();
     });
   });
   describe('phone-aware last-resort controls (#390)', () => {
@@ -1593,16 +1973,47 @@ describe('MFATierSelector', () => {
       ).toBeInTheDocument();
     });
 
-    it('distinguishes an old SMS marker from a verified phone on the same capable server', () => {
-      const props = { ...defaultProps, activeMethods: ['totp', 'sms'], phoneMfaSetup: phone };
-      const { rerender } = render(<MFATierSelector {...props} />);
+    it.each([undefined, false])(
+      'distinguishes a legacy SMS marker from an enrolled phone with pairing flag %s',
+      (emailPhoneHardened) => {
+        const props = {
+          ...defaultProps,
+          activeMethods: ['totp', 'sms'],
+          phoneMfaSetup: phone,
+          emailPhoneHardened,
+        };
+        const { rerender } = render(<MFATierSelector {...props} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={null} />);
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
+        expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
+        expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
+        rerender(<MFATierSelector {...props} phoneEnrolled />);
+        expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      }
+    );
+
+    it('keeps targeted email removal separate from legacy SMS cleanup', () => {
+      const props = {
+        ...defaultProps,
+        phoneMfaSetup: phone,
+        phoneEnrolled: false,
+        emailPhoneHardened: false,
+      };
+      const { rerender } = render(
+        <MFATierSelector {...props} activeMethods={['totp', 'email', 'sms']} />
+      );
+      expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled={false} />);
-      expect(screen.getByRole('button', { name: 'Disable SMS' })).toBeEnabled();
-      expect(screen.queryByLabelText('Phone recovery only')).toBeNull();
-      rerender(<MFATierSelector {...props} phoneEnrolled />);
-      expect(screen.getByLabelText('Phone recovery only')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Disable SMS' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Disable email and phone' })).toBeNull();
+      rerender(<MFATierSelector {...props} activeMethods={['totp', 'sms']} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Disable SMS' }));
+      expect(screen.getByRole('dialog', { name: 'Disable SMS verification' })).toBeInTheDocument();
+      expect(
+        screen.getByText('This removes SMS verification from your account.')
+      ).toBeInTheDocument();
     });
 
     it('uses email-only removal copy when modern controls exist without an active phone', () => {

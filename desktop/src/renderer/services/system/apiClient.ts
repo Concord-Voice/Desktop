@@ -12,7 +12,7 @@
  * handles refresh via safeStorage-encrypted token + net.fetch().
  */
 
-import { useAuthStore } from '../../stores/auth/authStore';
+import { normalizeTokenOrigin, useAuthStore } from '../../stores/auth/authStore';
 import {
   captureRuntimeServerSelection,
   getApiBase,
@@ -20,16 +20,19 @@ import {
   type RuntimeServerSelection,
 } from './runtimeServerBase';
 import { recordChallengeIssuer } from './challengeIssuer';
+import { credentialChangeInFlight } from './credentialChangeHold';
 import { getAttestationTokenSafe } from './attestationToken';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import type { TerminalAttestationCode } from '../../stores/auth/attestationFailureStore';
 import type { ApiRequestContext } from './requestContext';
+import { buildApiUrl, type ApiQueryParams } from './apiPath';
 import type { RefreshResult } from '../../../main/ipcContract';
 import { methodsForOptions, webauthnOptionsOrNull } from '../../utils/webauthnOptions';
 
 export { API_BASE } from '../../config';
+export { apiPath, type ApiQueryParams } from './apiPath';
 
 // ─── Machine ID cache (for X-Machine-Id header, #89) ─────────────────
 const cachedMachineIds = new Map<string, string>();
@@ -63,7 +66,16 @@ let proactiveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 export interface AuthLifecycleSnapshot {
   accessToken: string | null;
   sessionId: string | null;
+  tokenOrigin: string | null;
   authGeneration: number;
+}
+
+function assertTokenOriginMatches(requestApiBase: string, tokenOrigin: string | null): void {
+  if (tokenOrigin === null) return;
+  const requestOrigin = normalizeTokenOrigin(requestApiBase);
+  if (requestOrigin === null || requestOrigin !== tokenOrigin) {
+    throw new Error('Access token origin does not match request server origin');
+  }
 }
 
 interface RefreshCooldown {
@@ -72,6 +84,14 @@ interface RefreshCooldown {
 }
 
 let refreshCooldown: RefreshCooldown | null = null;
+/**
+ * The access token whose latest refresh was refused: the server rejected the refresh
+ * token, none is left, or the user cancelled the MFA challenge. A network or server
+ * error is not a refusal. Any rotation, main's own included, makes it stale.
+ */
+let refusedRefreshToken: string | null = null;
+/** When a refresh for the socket last failed without an answer about the session. */
+let socketRefreshFailedAt = 0;
 
 /**
  * Decode the `exp` claim from a JWT access token without a library.
@@ -165,6 +185,8 @@ export function stopProactiveRefresh(): void {
 /** Reset rate limiter state (for tests only). */
 export function _resetRefreshState(): void {
   refreshCooldown = null;
+  refusedRefreshToken = null;
+  socketRefreshFailedAt = 0;
   cachedMachineIds.clear();
   stopProactiveRefresh();
 }
@@ -231,8 +253,8 @@ export function configureRefreshFailureReset(reset: RefreshFailureReset): void {
 }
 
 function captureAuthLifecycle(): AuthLifecycleSnapshot {
-  const { accessToken, sessionId, authGeneration } = useAuthStore.getState();
-  return { accessToken, sessionId, authGeneration };
+  const { accessToken, sessionId, tokenOrigin, authGeneration } = useAuthStore.getState();
+  return { accessToken, sessionId, tokenOrigin, authGeneration };
 }
 
 function authLifecyclesMatch(left: AuthLifecycleSnapshot, right: AuthLifecycleSnapshot): boolean {
@@ -275,20 +297,27 @@ interface RefreshedCredentials {
 /**
  * Atomically install a refresh result if it still belongs to the captured
  * client lifecycle. A server-side S1 -> S2 rotation is accepted only when the
- * response proves the edge with previous_session_id=S1; arbitrary replacement
+ * response proves the edge with previous_session_id=S1, or with the session that
+ * main pushed into this generation since; arbitrary replacement
  * session IDs are rejected even when the renderer generation is still live.
  */
 function applyRefreshedCredentials(
   lifecycle: AuthLifecycleSnapshot,
   result: RefreshedCredentials
 ): boolean {
-  const nextSessionId = result.sessionId ?? lifecycle.sessionId;
-  if (result.previousSessionId !== undefined && result.previousSessionId !== lifecycle.sessionId) {
+  if (
+    lifecycle.tokenOrigin !== null &&
+    lifecycle.tokenOrigin !== normalizeTokenOrigin(getApiBase())
+  ) {
     return false;
   }
-  if (nextSessionId !== lifecycle.sessionId && result.previousSessionId !== lifecycle.sessionId) {
-    return false;
-  }
+  // Main can push S1 -> S2 while a renderer refresh is out. That refresh then answers
+  // S2 -> S3, so the edge may also start at the session installed since.
+  const { sessionId: installed } = useAuthStore.getState();
+  const from = result.previousSessionId === installed ? installed : lifecycle.sessionId;
+  const nextSessionId = result.sessionId ?? from;
+  if (result.previousSessionId !== undefined && result.previousSessionId !== from) return false;
+  if (nextSessionId !== from && result.previousSessionId !== from) return false;
   return useAuthStore
     .getState()
     .rotateAuthCredentials(lifecycle.authGeneration, result.accessToken, nextSessionId);
@@ -373,7 +402,11 @@ async function handleMfaChallengeIfNeeded(
       webauthnOptions,
       { defaultMethod: result.mfaDefaultMethod }
     );
-  if (!mfaResult.verified || !authLifecycleIsCurrent(lifecycle)) return null;
+  if (!authLifecycleIsCurrent(lifecycle)) return null;
+  if (!mfaResult.verified) {
+    refusedRefreshToken = lifecycle.accessToken;
+    return null;
+  }
 
   // MFA verified — retry the refresh. The cookie-path token from
   // electron.refreshToken() is authoritative (see spec §6.3 / §9). The
@@ -414,6 +447,7 @@ async function handleMfaChallengeIfNeeded(
 async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<string | null> {
   if (!globalThis.electron?.refreshToken) return null;
 
+  refusedRefreshToken = null;
   // Taken before the request leaves. The selection can move while it is out,
   // and a challenge it returns belongs to the server it was sent under.
   const refreshSelection = captureRuntimeServerSelection();
@@ -424,6 +458,10 @@ async function performTokenRefresh(lifecycle: AuthLifecycleSnapshot): Promise<st
       return null;
     }
     return result.accessToken;
+  }
+  if (result.rejected || result.status === 'no_token') {
+    refusedRefreshToken = lifecycle.accessToken;
+    return null;
   }
 
   // Handle suspicious session MFA challenge
@@ -524,14 +562,21 @@ function apiFetchRaw(
   path: string,
   init: RequestInit | undefined,
   headers: Headers,
-  assertBeforeDispatch?: () => void
+  assertBeforeDispatch?: () => void,
+  query?: ApiQueryParams
 ): Promise<Response> {
-  if (!/^\/api\/v1\/[^\\\x00-\x1f\x7f]*$/.test(path)) {
-    throw new Error('API request path must be a relative service route');
-  }
-  const requestUrl = new URL(path, apiBase);
-  if (requestUrl.origin !== apiBase) {
-    throw new Error('API request escaped the selected server origin');
+  const requestUrl = buildApiUrl(apiBase, path, query);
+  // Defense-in-depth: refuse to dispatch a token/session bound to another origin.
+  const authState = useAuthStore.getState();
+  if (authState.tokenOrigin !== null && authState.tokenOrigin !== requestUrl.origin) {
+    const authHeader = headers.get('Authorization');
+    const sessionHeader = headers.get('X-Session-ID');
+    const sendsBoundBearer =
+      authState.accessToken !== null && authHeader === `Bearer ${authState.accessToken}`;
+    const sendsBoundSession = authState.sessionId !== null && sessionHeader === authState.sessionId;
+    if (sendsBoundBearer || sendsBoundSession) {
+      throw new Error('Access token origin does not match request server origin');
+    }
   }
   assertBeforeDispatch?.();
   return fetch(requestUrl.href, {
@@ -584,6 +629,7 @@ function isTerminalAttestationCode(code: string): code is TerminalAttestationCod
  */
 interface AttestationFailureBody {
   code: string | null;
+  errorCode: string | null;
   requiredMinVersion: string | undefined;
   downloadHelpUrl: string | undefined;
 }
@@ -616,6 +662,7 @@ async function parseAttestationBody(response: Response): Promise<AttestationFail
   }
   return {
     code: typeof body.code === 'string' ? body.code : null,
+    errorCode: typeof body.error_code === 'string' ? body.error_code : null,
     requiredMinVersion:
       typeof body.requiredMinVersion === 'string' ? body.requiredMinVersion : undefined,
     downloadHelpUrl: typeof body.downloadHelpUrl === 'string' ? body.downloadHelpUrl : undefined,
@@ -630,14 +677,17 @@ async function parseAttestationBody(response: Response): Promise<AttestationFail
  * the retry guarantees a second 403 even with the fresh token.
  */
 async function buildAttestationRetryHeaders(
+  requestApiBase: string,
   init: RequestInit | undefined,
   mid: string | null,
   freshAttToken: string
 ): Promise<Headers> {
   const headers = new Headers(init?.headers);
-  const currentToken = useAuthStore.getState().accessToken;
+  const { accessToken: currentToken, sessionId, tokenOrigin } = useAuthStore.getState();
+  if (currentToken || sessionId) {
+    assertTokenOriginMatches(requestApiBase, tokenOrigin);
+  }
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
-  const sessionId = useAuthStore.getState().sessionId;
   if (sessionId) headers.set('X-Session-ID', sessionId);
   if (mid) headers.set('X-Machine-Id', mid);
   await setClientVersionHeader(headers);
@@ -663,6 +713,13 @@ async function clearAttestationTokenSafe(): Promise<void> {
   }
 }
 
+interface AttestationRetryRequest {
+  path: string;
+  init?: RequestInit;
+  query?: ApiQueryParams;
+  assertBeforeDispatch?: () => void;
+}
+
 /**
  * Re-attest path: clear cached attestation token, fetch a fresh one, and
  * retry the request ONCE with the new token. If the mint returns null/empty
@@ -670,13 +727,12 @@ async function clearAttestationTokenSafe(): Promise<void> {
  */
 async function handleReattestPath(
   serverSelection: RuntimeServerSelection,
-  path: string,
-  init: RequestInit | undefined,
+  request: AttestationRetryRequest,
   response: Response,
   mid: string | null,
-  lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void
+  lifecycle: AuthLifecycleSnapshot
 ): Promise<Response> {
+  const { path, init, query, assertBeforeDispatch } = request;
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
   if (!requestLifecycleIsCurrent(lifecycle, init?.signal)) return response;
   // Both IPC calls route through the *Safe wrappers so a frame-validation or
@@ -696,7 +752,12 @@ async function handleReattestPath(
 
   // Retry ONCE with the fresh attestation token. Raw fetch — no re-attestation
   // recursion. A terminal denial on that one retry still needs its terminal UI.
-  const retryHeaders = await buildAttestationRetryHeaders(init, mid, fresh);
+  const retryHeaders = await buildAttestationRetryHeaders(
+    serverSelection.apiBase,
+    init,
+    mid,
+    fresh
+  );
   if (
     !runtimeServerSelectionIsCurrent(serverSelection) ||
     !requestLifecycleIsCurrent(lifecycle, init?.signal)
@@ -709,7 +770,8 @@ async function handleReattestPath(
     path,
     init,
     retryHeaders,
-    assertBeforeDispatch
+    assertBeforeDispatch,
+    query
   );
   if (retryResponse.status !== 403) return retryResponse;
 
@@ -811,27 +873,18 @@ async function handleTerminalAttestationPath(
  */
 async function handle403Attestation(
   serverSelection: RuntimeServerSelection,
-  path: string,
-  init: RequestInit | undefined,
+  request: AttestationRetryRequest,
   response: Response,
   mid: string | null,
-  lifecycle: AuthLifecycleSnapshot,
-  assertBeforeDispatch?: () => void
+  lifecycle: AuthLifecycleSnapshot
 ): Promise<Response> {
+  const { init } = request;
   const body = await parseAttestationBody(response);
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
 
   if (body.code !== null && ATTESTATION_REATTEST_CODES.has(body.code)) {
     if (!requestLifecycleIsCurrent(lifecycle, init?.signal)) return response;
-    return handleReattestPath(
-      serverSelection,
-      path,
-      init,
-      response,
-      mid,
-      lifecycle,
-      assertBeforeDispatch
-    );
+    return handleReattestPath(serverSelection, request, response, mid, lifecycle);
   }
 
   if (body.code !== null && isTerminalAttestationCode(body.code)) {
@@ -845,8 +898,13 @@ async function handle403Attestation(
     );
   }
 
-  // Non-attestation 403 (RBAC denial, unknown code, non-JSON body, etc.).
-  // Return untouched — existing callers depend on seeing the raw 403.
+  // Non-attestation 403 (RBAC denial, MFA setup gate, unknown code, etc.).
+  if (
+    (body.errorCode === 'mfa_setup_required' || body.code === 'mfa_setup_required') &&
+    requestLifecycleIsCurrent(lifecycle, init?.signal)
+  ) {
+    useAuthStore.getState().setMfaSetupRequired(true);
+  }
   return response;
 }
 
@@ -870,14 +928,41 @@ async function attempt401TokenRefresh(
   return { token: await refreshAccessToken(), rateLimited: false };
 }
 
+/**
+ * Recover from a 401 on the ws-ticket request, which does not go through apiFetch.
+ * A new token reaches the socket through the auth store. The socket retries on a
+ * timer with no user action, so unlike apiFetch it signs out only when the refresh
+ * was refused, never because the network or the server failed during the refresh, and
+ * never while a password or email change is about to replace the session.
+ */
+export async function recoverFromSocketTicket401(token: string): Promise<void> {
+  const lifecycle = captureAuthLifecycle();
+  // The token rotated while the ticket request was out. The next attempt uses the new one.
+  if (lifecycle.accessToken !== token || credentialChangeInFlight()) return;
+  const failedJustNow = Date.now() - socketRefreshFailedAt < MIN_REFRESH_INTERVAL_MS;
+  if (failedJustNow && refusedRefreshToken !== token) return;
+  const serverSelection = captureRuntimeServerSelection();
+  const attempt = await attempt401TokenRefresh(lifecycle);
+  // apiFetch reads the cooldown as "just refreshed, so this 401 is a revocation" and signs
+  // out. A failed attempt does not show that, so it limits only the socket's next try.
+  if (attempt.token === null && !attempt.rateLimited && refusedRefreshToken !== token) {
+    refreshCooldown = null;
+    socketRefreshFailedAt = Date.now();
+  }
+  if (!runtimeServerSelectionIsCurrent(serverSelection) || credentialChangeInFlight()) return;
+  if (refusedRefreshToken === token) handleRefreshFailure(lifecycle);
+}
+
 async function build401RetryHeaders(
+  requestApiBase: string,
   init: RequestInit | undefined,
   newToken: string,
   mid: string | null
 ): Promise<Headers> {
   const headers = new Headers(init?.headers);
+  const { sessionId, tokenOrigin } = useAuthStore.getState();
+  assertTokenOriginMatches(requestApiBase, tokenOrigin);
   headers.set('Authorization', `Bearer ${newToken}`);
-  const sessionId = useAuthStore.getState().sessionId;
   if (sessionId) headers.set('X-Session-ID', sessionId);
   if (mid) headers.set('X-Machine-Id', mid);
   await setClientVersionHeader(headers);
@@ -895,6 +980,7 @@ interface Recovery401Options {
   readonly authoritative: boolean;
   readonly lifecycle: AuthLifecycleSnapshot;
   readonly assertBeforeDispatch?: () => void;
+  readonly query?: ApiQueryParams;
 }
 
 /**
@@ -910,6 +996,7 @@ async function handle401Recovery({
   authoritative,
   lifecycle,
   assertBeforeDispatch,
+  query,
 }: Recovery401Options): Promise<Response> {
   // The response and any recovery work belong to the auth lifecycle that
   // issued the original request. Never let a held 401 adopt a later account.
@@ -952,7 +1039,7 @@ async function handle401Recovery({
   // record without X-Session-ID, and would also reject a missing X-Attestation-Token.
   // Pull the current cached attestation token and rebuild all transient auth
   // headers. The lifecycle is checked again after this asynchronous lookup.
-  const retryHeaders = await build401RetryHeaders(init, newToken, mid);
+  const retryHeaders = await build401RetryHeaders(serverSelection.apiBase, init, newToken, mid);
   if (!runtimeServerSelectionIsCurrent(serverSelection)) return response;
   if (!refreshedRequestLifecycleIsCurrent(lifecycle, newToken, init?.signal)) {
     return response;
@@ -964,17 +1051,16 @@ async function handle401Recovery({
     path,
     init,
     retryHeaders,
-    assertBeforeDispatch
+    assertBeforeDispatch,
+    query
   );
   if (retryResponse.status !== 403) return retryResponse;
   return handle403Attestation(
     serverSelection,
-    path,
-    init,
+    { path, init, query, assertBeforeDispatch },
     retryResponse,
     mid,
-    refreshedLifecycle,
-    assertBeforeDispatch
+    refreshedLifecycle
   );
 }
 
@@ -994,6 +1080,25 @@ async function handle401Recovery({
  *   each actual fetch, including auth and attestation retries. Use it when
  *   disposal, key epochs or deadlines must also fence publication after IPC.
  */
+function applyRequestAuthHeaders(
+  headers: Headers,
+  requestApiBase: string,
+  lifecycle: AuthLifecycleSnapshot
+): void {
+  if (lifecycle.accessToken || lifecycle.sessionId) {
+    assertTokenOriginMatches(requestApiBase, lifecycle.tokenOrigin);
+  }
+  if (lifecycle.accessToken) {
+    headers.set('Authorization', `Bearer ${lifecycle.accessToken}`);
+  }
+  // X-Session-ID is required by the attestation middleware to look up the
+  // per-session token record keyed by (session_id, machine_id). Omitting it
+  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
+  if (lifecycle.sessionId) {
+    headers.set('X-Session-ID', lifecycle.sessionId);
+  }
+}
+
 export async function apiFetch(
   path: string,
   init?: RequestInit,
@@ -1001,6 +1106,7 @@ export async function apiFetch(
     authoritative?: boolean;
     context?: ApiRequestContext;
     assertBeforeDispatch?: () => void;
+    query?: ApiQueryParams;
   }
 ): Promise<Response> {
   const serverSelection = opts?.context?.serverSelection ?? captureRuntimeServerSelection();
@@ -1053,22 +1159,15 @@ export async function apiFetch(
   // with the credentials current at the fetch boundary instead of failing the
   // user action. The exact request lifecycle below still guards any delayed
   // 401 from tearing down a later rotation.
-  if (requestAuthLifecycle.accessToken) {
-    headers.set('Authorization', `Bearer ${requestAuthLifecycle.accessToken}`);
-  }
-  // X-Session-ID is required by the attestation middleware to look up the
-  // per-session token record keyed by (session_id, machine_id). Omitting it
-  // when attestation is enabled produces 403 ATTESTATION_MISSING / EXPIRED.
-  if (requestAuthLifecycle.sessionId) {
-    headers.set('X-Session-ID', requestAuthLifecycle.sessionId);
-  }
+  applyRequestAuthHeaders(headers, requestApiBase, requestAuthLifecycle);
 
   const response = await apiFetchRaw(
     requestApiBase,
     path,
     init,
     headers,
-    opts?.assertBeforeDispatch
+    opts?.assertBeforeDispatch,
+    opts?.query
   );
 
   // The response belongs to the invocation-time origin. A server switch while
@@ -1080,12 +1179,10 @@ export async function apiFetch(
   if (response.status === 403) {
     return handle403Attestation(
       serverSelection,
-      path,
-      init,
+      { path, init, query: opts?.query, assertBeforeDispatch: opts?.assertBeforeDispatch },
       response,
       mid,
-      requestAuthLifecycle,
-      opts?.assertBeforeDispatch
+      requestAuthLifecycle
     );
   }
 
@@ -1103,6 +1200,7 @@ export async function apiFetch(
     authoritative: opts?.authoritative ?? true,
     lifecycle: requestAuthLifecycle,
     assertBeforeDispatch: opts?.assertBeforeDispatch,
+    query: opts?.query,
   });
 }
 

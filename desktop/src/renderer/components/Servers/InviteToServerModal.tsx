@@ -151,10 +151,11 @@ const InviteToServerModal: React.FC<InviteToServerModalProps> = ({ isOpen, serve
 
       const invite = await createInvite(server.id, opts);
       if (invite) {
-        setGeneratedCode(invite.code);
+        const displayCode = invite.structured_code ?? invite.code;
+        setGeneratedCode(displayCode);
         // Auto-copy to clipboard (non-fatal if clipboard access fails)
         try {
-          await navigator.clipboard.writeText(invite.code);
+          await navigator.clipboard.writeText(displayCode);
           setCopied(true);
           setTimeout(() => setCopied(false), 2000);
         } catch {

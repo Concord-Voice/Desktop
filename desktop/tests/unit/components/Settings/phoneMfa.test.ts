@@ -1,9 +1,14 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type { ApiRequestContext } from '@/renderer/services/system/requestContext';
 
 const { apiFetchInContext } = vi.hoisted(() => ({ apiFetchInContext: vi.fn() }));
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/requestContext', () => ({
   apiFetchInContext,
   isAbortError: (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
@@ -197,7 +202,7 @@ describe('phoneMfa adapter (#390)', () => {
       route: 'whatsapp',
       consent_version: '2026-12-14',
       consented: true,
-      password: samplePhrase,
+      password: proofOf(samplePhrase),
     });
   });
 
@@ -231,6 +236,37 @@ describe('phoneMfa adapter (#390)', () => {
       emailDeliveryUnconfirmed: true,
       requiresEmailCode: true,
     });
+  });
+
+  it('says what to do when the provider refuses the send', async () => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ error: 'raw +15555550123', code: 'phone_number_unsupported' }, 422)
+    );
+    await expect(
+      startPhoneMfaEnrollment(
+        {
+          phone: '+15555550123',
+          route: 'text',
+          consentVersion: '2026-12-14',
+          password: sampleWord,
+          mfaCode: undefined,
+        },
+        context
+      )
+    ).rejects.toMatchObject({
+      status: 422,
+      message:
+        'This phone number can’t receive codes. Use another method, or set up a different number.',
+    });
+  });
+
+  it('says what to do when the provider refuses a resend', async () => {
+    apiFetchInContext.mockResolvedValueOnce(
+      jsonResponse({ error: 'raw', code: 'phone_opted_out' }, 422)
+    );
+    await expect(
+      retryPhoneMfaEnrollment({ enrollmentId: ENROLLMENT_ID, route: 'whatsapp' }, context)
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining('opted out') });
   });
 
   it('rejects a generic 503 with stable local copy instead of raw error data', async () => {

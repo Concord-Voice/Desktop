@@ -34,6 +34,9 @@ import { captureAuthLifecycle, isSameAuthLifecycle } from './postLoginHydrationL
 /** Upper bound (exclusive) of the per-server jitter before a server refetch. */
 export const SERVER_REFRESH_JITTER_MS = 5000;
 
+/** Upper bound (exclusive) of the per-server jitter before a roles refetch. */
+export const ROLES_REFRESH_JITTER_MS = 1500;
+
 /** Trailing-edge debounce for the account-wide event. */
 export const OWN_REFRESH_DEBOUNCE_MS = 300;
 
@@ -53,7 +56,8 @@ export function createJitteredRefetch(
   run: () => void,
   // Wrapped so `fullJitter` is read when an event arrives, not when this is
   // created: many suites mount a consumer over a websocketService stub without it.
-  jitterMs: (maxMs: number) => number = (maxMs) => fullJitter(maxMs)
+  jitterMs: (maxMs: number) => number = (maxMs) => fullJitter(maxMs),
+  maxMs: number = SERVER_REFRESH_JITTER_MS
 ): JitteredRefetch {
   let timer: ReturnType<typeof setTimeout> | null = null;
   return {
@@ -62,7 +66,7 @@ export function createJitteredRefetch(
       timer = setTimeout(() => {
         timer = null;
         run();
-      }, jitterMs(SERVER_REFRESH_JITTER_MS));
+      }, jitterMs(maxMs));
     },
     cancel: () => {
       if (timer !== null) clearTimeout(timer);
@@ -79,6 +83,8 @@ export interface PermissionRefreshOptions {
 export interface PermissionRefresh {
   /** `server_permissions_changed` for one server. */
   serverPermissionsChanged: (serverId: string) => void;
+  /** Role-set or self-rank WebSocket event for one server. */
+  rolesChanged: (serverId: string) => void;
   /** `permissions_changed` for the signed-in account. */
   ownPermissionsChanged: () => void;
   /** Cancel every pending timer and stop watching the account. */
@@ -113,6 +119,11 @@ function refreshServer(serverId: string): void {
     void permissions.fetchServerPermissions(serverId);
   }
   if (activeChannelId !== null) void permissions.fetchChannelPermissions(activeChannelId);
+}
+
+function refreshRoles(serverId: string): void {
+  if (!isKnownServer(serverId)) return;
+  void usePermissionStore.getState().fetchRoles(serverId);
 }
 
 /**
@@ -168,11 +179,14 @@ async function refreshOwn(): Promise<void> {
 
 export function createPermissionRefresh(options: PermissionRefreshOptions = {}): PermissionRefresh {
   const serverRefetches = new Map<string, JitteredRefetch>();
+  const roleRefetches = new Map<string, JitteredRefetch>();
   let ownTimer: ReturnType<typeof setTimeout> | null = null;
 
   const cancelAll = () => {
     for (const refetch of serverRefetches.values()) refetch.cancel();
     serverRefetches.clear();
+    for (const refetch of roleRefetches.values()) refetch.cancel();
+    roleRefetches.clear();
     if (ownTimer !== null) clearTimeout(ownTimer);
     ownTimer = null;
   };
@@ -190,6 +204,19 @@ export function createPermissionRefresh(options: PermissionRefreshOptions = {}):
       if (refetch === undefined) {
         refetch = createJitteredRefetch(() => refreshServer(serverId), options.jitterMs);
         serverRefetches.set(serverId, refetch);
+      }
+      refetch.request();
+    },
+    rolesChanged: (serverId) => {
+      if (!isKnownServer(serverId)) return;
+      let refetch = roleRefetches.get(serverId);
+      if (refetch === undefined) {
+        refetch = createJitteredRefetch(
+          () => refreshRoles(serverId),
+          options.jitterMs,
+          ROLES_REFRESH_JITTER_MS
+        );
+        roleRefetches.set(serverId, refetch);
       }
       refetch.request();
     },

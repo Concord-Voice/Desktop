@@ -1,0 +1,42 @@
+[package]
+name = "concord-media-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+concord-media = { path = "..", features = ["test-utils"] }
+
+[workspace]
+
+[[bin]]
+name = "fuzz_av1_parser"
+path = "fuzz_targets/fuzz_av1_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_h264_parser"
+path = "fuzz_targets/fuzz_h264_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_whole_frame_decrypt"
+path = "fuzz_targets/fuzz_whole_frame_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_decrypt_dispatch"
+path = "fuzz_targets/fuzz_decrypt_dispatch.rs"
+test = false
+doc = false
+bench = false

@@ -118,7 +118,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(14px * var(--font-scale, 1));
+  font-size: calc(var(--rail-avatar, 36px) * 14 / 36 * var(--font-scale, 1));
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -166,7 +166,12 @@
 .conversation-time {
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--text-secondary);
-  flex-shrink: 0;
+  /* In a narrow panel the time gives way before the name does. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conversation-bottom-row {
@@ -253,14 +258,6 @@
   font-weight: 600;
 }
 
-.conversation-in-call-badge--disconnected {
-  color: var(--text-warning-strong);
-}
-
-.conversation-in-call-badge.group.conversation-in-call-badge--disconnected {
-  color: var(--text-warning-strong);
-}
-
 .conversation-row-group {
   display: flex;
   flex-direction: column;
@@ -315,6 +312,39 @@
 }
 
 /* Empty state */
+.conversation-list-retry {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--sp, 1));
+  margin: calc(8px * var(--sp, 1));
+  color: var(--error-color);
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.conversation-list-retry span {
+  min-width: 0;
+  flex: 1;
+}
+
+.conversation-list-retry button {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  padding: calc(4px * var(--sp, 1)) calc(8px * var(--sp, 1));
+}
+
+.conversation-list-retry button:hover {
+  border-color: var(--accent-primary);
+}
+
+.conversation-list-retry button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
 .conversation-list-empty {
   display: flex;
   flex-direction: column;
@@ -410,10 +440,6 @@
 .dm-call-roster-bar__icon {
   color: var(--text-secondary);
   flex-shrink: 0;
-}
-
-.dm-call-roster-bar__icon--disconnected {
-  color: var(--text-warning-strong);
 }
 
 .dm-call-roster-bar__chips {
@@ -693,7 +719,7 @@
 
 .friends-list-search-input {
   width: 100%;
-  /* Same reason as .member-list-search-input: at the 135px breakpoint the placeholder no
+  /* Same reason as .member-list-search-input: at the compact breakpoint the placeholder no
      longer fits, so it must ellipsize rather than clip mid-glyph. min-width:0 stops the
      flex min-content floor from re-widening the input past its container. */
   min-width: 0;
@@ -1025,9 +1051,7 @@
 }
 
 .conversation-compact-call-badge--disconnected {
-  background: var(--bg-secondary);
   color: var(--text-warning-strong);
-  border: 1px dashed var(--text-warning-strong);
 }
 
 /* ─── Add Friend Modal ──────────────────────────────────────────────── */
@@ -1185,68 +1209,7 @@
 }
 
 .add-friend-option-group select {
-  padding: calc(4px * var(--sp, 1)) calc(8px * var(--sp, 1));
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  color: var(--text-primary);
-  font-size: calc(13px * var(--font-scale, 1));
-  outline: none;
-  cursor: pointer;
-}
-
-.add-friend-option-group select:focus {
-  border-color: var(--state-focused);
-}
-
-/* Toggle switch for auto-accept */
-.add-friend-toggle {
-  position: relative;
-  width: 38px;
-  height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.add-friend-toggle input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.add-friend-toggle-track {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  transition-property: background, border-color;
-  transition-duration: 0.2s;
-  transition-timing-function: ease;
-}
-
-.add-friend-toggle input:checked + .add-friend-toggle-track {
-  background: var(--accent-fill);
-  border-color: var(--accent-primary);
-}
-
-.add-friend-toggle-thumb {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 14px;
-  height: 14px;
-  background: var(--text-primary);
-  border-radius: 50%;
-  transition: transform 0.2s ease;
-  pointer-events: none;
-}
-
-.add-friend-toggle input:checked ~ .add-friend-toggle-thumb {
-  transform: translateX(18px);
+  width: 120px;
 }
 
 /* Generated code display */
@@ -1353,9 +1316,9 @@
 }
 
 .friends-list-empty--compact {
-  flex: 0 0 44px;
-  width: 44px;
-  min-height: 44px;
+  flex: 0 0 var(--rail-cell);
+  width: var(--rail-cell);
+  min-height: var(--rail-cell);
   padding: 0;
 }
 
@@ -1666,7 +1629,13 @@
   color: var(--text-secondary);
 }
 
+/* Takes back the column gap while it has nothing to say. */
+.create-group-status:empty {
+  margin-bottom: calc(-10px * var(--sp, 1));
+}
+
 .create-group-limit {
+  display: block;
   font-size: calc(12px * var(--font-scale, 1));
   color: var(--text-secondary);
   text-align: center;
@@ -2302,4 +2271,35 @@
   display: flex;
   flex-direction: column;
   gap: calc(8px * var(--sp, 1));
+}
+
+/* Foreign service-owned DM rows (Desktop#89) */
+.conversation-item--foreign.offline {
+  opacity: 0.7;
+}
+
+.conversation-service-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.conversation-offline-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 500;
 }

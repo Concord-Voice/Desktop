@@ -18,3 +18,9 @@ element.innerHTML = userInput;
 
 // ruleid: concord-injection-exec
 const out = execSync("rm -rf /tmp/cache");
+
+// ruleid: concord-injection-child-process-module, concord-injection-shell
+import { exec } from "node:child_process";
+
+// ruleid: concord-injection-shell
+const options = { shell: true };

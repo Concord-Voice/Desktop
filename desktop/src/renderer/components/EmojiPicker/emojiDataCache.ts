@@ -68,6 +68,14 @@ export function addRecentEmoji(emoji: string): void {
   }
 }
 
+export function clearRecentEmojis(): void {
+  try {
+    localStorage.removeItem(RECENT_KEY);
+  } catch {
+    // Ignore localStorage errors
+  }
+}
+
 // Skin tone persistence
 const SKIN_TONE_KEY = 'concord-emoji-skin-tone';
 

@@ -74,7 +74,7 @@ describe('JoinServerModal', () => {
 
   it('shows character count', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
-    expect(screen.getByText('0/32 characters')).toBeInTheDocument();
+    expect(screen.getByText('0/128 characters')).toBeInTheDocument();
   });
 
   it('prefills an initial deep-link invite code', () => {
@@ -88,14 +88,14 @@ describe('JoinServerModal', () => {
     );
     const input = screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement;
     expect(input.value).toBe('GHJKMNPQ');
-    expect(screen.getByText('8/32 characters')).toBeInTheDocument();
+    expect(screen.getByText('8/128 characters')).toBeInTheDocument();
   });
 
   it('updates character count as user types', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
     const input = screen.getByPlaceholderText('AbCd1234 or my-server');
     fireEvent.change(input, { target: { value: 'abc' } });
-    expect(screen.getByText(/3\/32 characters/)).toBeInTheDocument();
+    expect(screen.getByText(/3\/128 characters/)).toBeInTheDocument();
   });
 
   it('strips invalid characters while preserving hyphens', () => {
@@ -105,11 +105,11 @@ describe('JoinServerModal', () => {
     expect(input.value).toBe('abcd-12');
   });
 
-  it('limits input to 32 characters', () => {
+  it('limits input to 128 characters', () => {
     render(<JoinServerModal isOpen={true} onClose={mockOnClose} onSuccess={mockOnSuccess} />);
     const input = screen.getByPlaceholderText('AbCd1234 or my-server') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'a'.repeat(40) } });
-    expect(input.value).toBe('a'.repeat(32));
+    fireEvent.change(input, { target: { value: 'a'.repeat(140) } });
+    expect(input.value).toBe('a'.repeat(128));
   });
 
   it('Join Server button is disabled when code is incomplete', () => {

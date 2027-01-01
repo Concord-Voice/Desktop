@@ -1,29 +1,72 @@
-import { render, screen, userEvent, waitFor } from '../../../test-utils';
+import { act, render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
+import {
+  resetRuntimeServerBase,
+  setRuntimeServerBase,
+} from '@/renderer/services/system/runtimeServerBase';
 import { vi } from 'vitest';
 import { usePendingRegistrationStore } from '@/renderer/stores/auth/pendingRegistrationStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { newAccountKey, type NewAccountKey } from '@/renderer/services/auth/passwordProof';
 import { abandonSSOReservation } from '@/renderer/services/system/ssoService';
+import { authOf, newKey, newKeyFields } from '../../../helpers/fakeAccountKey';
 import { resetAllStores } from '../../../helpers/store-helpers';
 
 import type * as SsoServiceModule from '@/renderer/services/system/ssoService';
+import type * as SharedAgeModule from '@/shared/age';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
+vi.mock('@/renderer/services/auth/credentialSettings', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeCredentialSettings(original)
+);
+vi.mock('@/renderer/utils/crypto/splitCredential', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakeSplitCredential(original)
+);
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
+const mockEstimateJurisdiction = vi.hoisted(() =>
+  vi.fn(() => ({
+    obligationLevel: 0 as const,
+    confidence: 'high' as const,
+    obligationSources: ['client' as const],
+    conflictFlag: false,
+    vpnFlagged: false,
+    requiresNegativeCertification: false,
+    gateAction: 'checkbox' as const,
+    policyVersion: '2026-12-28.1',
+  }))
+);
+
+vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => ({
+  ensureAgeJurisdictionPolicyLoaded: vi.fn().mockResolvedValue({
+    policy_version: '2026-12-28.1',
+    obligation_schema_version: 'v1',
+    jurisdictions: [],
+    vpn_policy: {
+      requires_negative_certification: true,
+      forces_level_2: false,
+      confidence_cap: 'medium',
+    },
+    level_2_policy: { action: 'block' },
+  }),
+  resetAgeJurisdictionPolicyCache: vi.fn(),
+}));
+
+vi.mock('@/shared/age', async (importOriginal) => {
+  const actual = await importOriginal<typeof SharedAgeModule>();
+  return {
+    ...actual,
+    estimateJurisdictionObligation: mockEstimateJurisdiction,
+  };
+});
 // Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
-
-// Mock crypto
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock',
-    keyDerivationSalt: 'mock',
-    keyDerivationAlg: 'argon2id',
-    publicKey: {},
-  }),
-  exportPublicKey: vi.fn().mockResolvedValue('mock-public-key'),
-}));
 
 // Mock e2eeService — Register must initialize it with the generated keys on a
 // successful registration so a new user has E2EE ready at /app without a
@@ -38,7 +81,7 @@ vi.mock('@/renderer/utils/crypto/crypto', () => ({
 const e2eeState = vi.hoisted(() => ({ initialized: false }));
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn(async () => {
+    initializeFromDerivedKeys: vi.fn(async () => {
       e2eeState.initialized = true;
     }),
     getSessionKeys: vi.fn(() =>
@@ -76,10 +119,13 @@ describe('Register', () => {
   const onSuccess = vi.fn();
   const onSwitchToLogin = vi.fn();
 
+  const defaultStageRegistrationE2EEKeys = window.electron.stageRegistrationE2EEKeys;
+
   beforeEach(() => {
     vi.clearAllMocks();
     e2eeState.initialized = false;
     resetAllStores();
+    resetRuntimeServerBase();
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
       features: {},
@@ -88,10 +134,14 @@ describe('Register', () => {
   });
 
   afterEach(() => {
-    // Tests that exercise E2EE persistence override window.electron.storeE2EEKeys
-    // on the shared preload mock (tests/setup.ts). Remove the override so it
+    // Tests that exercise E2EE staging override window.electron.stageRegistrationE2EEKeys
+    // on the shared preload mock (tests/setup.ts). Restore the default so it
     // can't leak into later tests and make them order-dependent. (#1278 review.)
-    delete (window.electron as unknown as { storeE2EEKeys?: unknown }).storeE2EEKeys;
+    (
+      window.electron as unknown as {
+        stageRegistrationE2EEKeys: typeof defaultStageRegistrationE2EEKeys;
+      }
+    ).stageRegistrationE2EEKeys = defaultStageRegistrationE2EEKeys;
   });
 
   it('renders registration form', () => {
@@ -141,7 +191,7 @@ describe('Register', () => {
     await user.type(screen.getByPlaceholderText('Create a strong password'), 'short');
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'short');
     await user.click(screen.getByText('Create Account'));
-    expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+    expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
   });
 
   it('shows password mismatch error', async () => {
@@ -170,6 +220,33 @@ describe('Register', () => {
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText('Create Account'));
     expect(screen.getByText(/must confirm you are at least 16/)).toBeInTheDocument();
+  });
+
+  it('shows the password match while typing, so pressing the button moves nothing', async () => {
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    const confirm = screen.getByPlaceholderText('Confirm your password');
+    await user.type(confirm, 'MySecurePassword123!');
+    expect(confirm).toHaveFocus();
+    expect(screen.getByText('✓ Passwords match')).toBeInTheDocument();
+  });
+
+  it('drops the mismatch error while the first password is corrected', async () => {
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    const password = screen.getByPlaceholderText('Create a strong password');
+    await user.type(password, 'MySecurePassword123');
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(password);
+    expect(screen.getByText('Passwords do not match')).toBeInTheDocument();
+    await user.type(password, '!');
+    expect(password).toHaveFocus();
+    expect(screen.queryByText('Passwords do not match')).not.toBeInTheDocument();
+    expect(screen.getByText('✓ Passwords match')).toBeInTheDocument();
   });
 
   it('shows username hint with identity', async () => {
@@ -220,6 +297,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
@@ -244,11 +323,14 @@ describe('Register', () => {
       }),
     });
 
-    // storeE2EEKeys is not in the default window.electron mock; add a spy so we
-    // can assert the session keys are persisted to the OS keychain.
-    const storeE2EEKeysMock = vi.fn().mockResolvedValue(undefined);
-    (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-      storeE2EEKeysMock;
+    // stageRegistrationE2EEKeys persists the staged keys bound to a main-issued
+    // nonce so EmailVerification can adopt them only after matching registration.
+    const stageKeysMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, registrationNonce: '12345678-1234-4123-8123-1234567890ab' });
+    (
+      window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+    ).stageRegistrationE2EEKeys = stageKeysMock;
 
     const user = userEvent.setup();
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
@@ -260,23 +342,23 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     // Mocked crypto returns wrappedPrivateKey/salt='mock', alg='argon2id'; the
     // password typed is 'MySecurePassword123!'. Initializing here is what lets a
     // freshly-registered user create channels / message without a re-login.
     await vi.waitFor(() => {
-      expect(e2eeService.initialize).toHaveBeenCalledWith(
-        'MySecurePassword123!',
-        'mock',
-        'mock',
-        'argon2id'
+      expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalledWith(
+        { ...newKey('MySecurePassword123!').credential, descriptor: 'new-descriptor' },
+        newKeyFields.wrapped_private_key
       );
     });
 
-    // Session keys must be persisted to the OS keychain (mirrors Login.tsx) so
-    // E2EE survives an app restart — otherwise the gate returns on next launch.
-    expect(storeE2EEKeysMock).toHaveBeenCalledWith({
+    // Session keys must be staged with the main process (mirrors Login.tsx
+    // persistence) so E2EE survives an app restart once registration completes.
+    expect(stageKeysMock).toHaveBeenCalledWith({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
       wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
@@ -288,13 +370,13 @@ describe('Register', () => {
       pendingId: 'mock-pending-id',
       email: 'test@example.com',
     });
-    const initOrder = vi.mocked(e2eeService.initialize).mock.invocationCallOrder[0];
+    const initOrder = vi.mocked(e2eeService.initializeFromDerivedKeys).mock.invocationCallOrder[0];
     const onSuccessOrder = onSuccess.mock.invocationCallOrder[0];
     expect(initOrder).toBeLessThan(onSuccessOrder);
   });
 
   it('completes registration even if e2eeService init fails (non-fatal)', async () => {
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new Error('init boom'));
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(new Error('init boom'));
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 201,
@@ -316,6 +398,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     // A failed E2EE pre-init must NOT break an otherwise-successful registration
@@ -333,13 +417,14 @@ describe('Register', () => {
   });
 
   it('keeps the in-memory E2EE session when only keychain persistence fails', async () => {
-    // initialize() succeeds but storeE2EEKeys() throws (e.g. keychain locked).
+    // initialize() succeeds but stageRegistrationE2EEKeys() throws (e.g. keychain locked).
     // clearKeys() must NOT be called — destroying the valid in-memory session
     // over a persistence failure would lose E2EE for the current session, not
     // just on restart (#1278 review, Gitar finding).
-    const storeE2EEKeysMock = vi.fn().mockRejectedValue(new Error('keychain locked'));
-    (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-      storeE2EEKeysMock;
+    const stageKeysMock = vi.fn().mockRejectedValue(new Error('keychain locked'));
+    (
+      window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+    ).stageRegistrationE2EEKeys = stageKeysMock;
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 201,
@@ -361,10 +446,12 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
-      expect(storeE2EEKeysMock).toHaveBeenCalled();
+      expect(stageKeysMock).toHaveBeenCalled();
     });
     expect(onSuccess).toHaveBeenCalledWith({
       pendingId: 'mock-pending-id',
@@ -372,6 +459,50 @@ describe('Register', () => {
     });
     // The persistence failure must leave the in-memory session intact.
     expect(e2eeService.clearKeys).not.toHaveBeenCalled();
+  });
+
+  it('sends no password when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('sends no password after the server selection changed', async () => {
+    requireSupportedVersion.mockImplementationOnce(async () => {
+      setRuntimeServerBase('https://server-b.example');
+    });
+
+    const user = userEvent.setup();
+    render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
+    await user.type(
+      screen.getByPlaceholderText('Create a strong password'),
+      'MySecurePassword123!'
+    );
+    await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
+    await user.click(screen.getByText('Create Account'));
+
+    expect(await screen.findByText(/the server changed/)).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('shows error on registration failure', async () => {
@@ -390,6 +521,8 @@ describe('Register', () => {
     );
     await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
     await user.click(screen.getByText(/at least 16 years old/));
+    await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+    await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     await user.click(screen.getByText('Create Account'));
 
     await vi.waitFor(() => {
@@ -419,7 +552,7 @@ describe('Register', () => {
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
 
     await user.click(screen.getByRole('button', { name: /sign in with google/i }));
-    expect(beginSSOMock).toHaveBeenCalledWith('google');
+    expect(beginSSOMock).toHaveBeenCalledWith('google', undefined);
   });
 
   // ── Apple SSO entry point (#271) ──────────────────────────────────────
@@ -489,7 +622,7 @@ describe('Register', () => {
     render(<Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />);
 
     await user.click(screen.getByRole('button', { name: /sign in with apple/i }));
-    expect(beginSSOMock).toHaveBeenCalledWith('apple');
+    expect(beginSSOMock).toHaveBeenCalledWith('apple', undefined);
   });
 
   // ── Orphaned SSO reservation release (#2394) ──────────────────────────
@@ -501,13 +634,6 @@ describe('Register', () => {
   // the same function.
 
   describe('SSO reservation release (#2394)', () => {
-    const REGISTRATION_KEYS = {
-      wrappedPrivateKey: 'mock',
-      keyDerivationSalt: 'mock',
-      keyDerivationAlg: 'argon2id',
-      publicKey: {},
-    };
-
     /** Resolve the register POST as a 201 with a well-formed pending body. */
     function mockRegistrationSuccess() {
       mockFetch.mockResolvedValueOnce({
@@ -523,18 +649,60 @@ describe('Register', () => {
     }
 
     /** Fill every field the validator requires so handleSubmit reaches its try. */
-    async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
-      await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    async function fillValidForm(
+      user: ReturnType<typeof userEvent.setup>,
+      email = 'test@example.com',
+      password = 'MySecurePassword123!' // pragma: allowlist secret
+    ) {
+      await user.type(screen.getByPlaceholderText('you@example.com'), email);
       await user.type(screen.getByPlaceholderText('your_username'), 'testuser');
-      await user.type(
-        screen.getByPlaceholderText('Create a strong password'),
-        'MySecurePassword123!'
-      );
-      await user.type(screen.getByPlaceholderText('Confirm your password'), 'MySecurePassword123!');
+      await user.type(screen.getByPlaceholderText('Create a strong password'), password);
+      await user.type(screen.getByPlaceholderText('Confirm your password'), password);
       await user.click(screen.getByText(/at least 16 years old/));
+      await user.click(screen.getByRole('checkbox', { name: /Terms of Service/i }));
+      await user.click(screen.getByRole('checkbox', { name: /Privacy Policy/i }));
     }
 
     const submitButton = () => screen.getByRole('button', { name: 'Create Account' });
+
+    // The first row keeps its username, so the server compares with the first secret.
+    it('proves a corrected address with the secret of the first attempt', async () => {
+      const sent = () =>
+        mockFetch.mock.calls.map(
+          ([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, string>
+        );
+      const attempt = async (email: string, password: string) => {
+        mockRegistrationSuccess();
+        const user = userEvent.setup();
+        const { unmount } = render(
+          <Register onBack={onBack} onSuccess={onSuccess} onSwitchToLogin={onSwitchToLogin} />
+        );
+        await fillValidForm(user, email, password);
+        // Another name than the other tests: the form remembers a waiting sign-up.
+        await user.type(screen.getByPlaceholderText('your_username'), '2');
+        const before = mockFetch.mock.calls.length;
+        await user.click(submitButton());
+        await waitFor(() => expect(mockFetch.mock.calls).toHaveLength(before + 1));
+        await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(before + 1));
+        unmount();
+      };
+      await attempt('typo@example.com', 'FirstPassword123!');
+      await attempt('right@example.com', 'SecondPassword123!');
+      // The same address again: a repeated sign-up, checked with its own descriptor.
+      await attempt('right@example.com', 'ThirdPassword123!');
+      // Signing in ends the wait, so the kept secret is gone.
+      act(() => useAuthStore.setState({ accessToken: 'signed-in' }));
+      act(() => useAuthStore.setState({ accessToken: null }));
+      await attempt('other@example.com', 'FourthPassword123!');
+
+      expect(sent().map((body) => [body.password, body.pending_auth])).toEqual([
+        [authOf('FirstPassword123!'), authOf('FirstPassword123!')],
+        [authOf('SecondPassword123!'), authOf('FirstPassword123!')],
+        [authOf('ThirdPassword123!'), authOf('ThirdPassword123!')],
+        [authOf('FourthPassword123!'), authOf('FourthPassword123!')],
+      ]);
+      expect(JSON.stringify(sent())).not.toMatch(/"(First|Second|Third|Fourth)Password123!"/);
+    }, 30_000);
 
     it('abandons an orphaned SSO reservation BEFORE generating registration keys', async () => {
       // The load-bearing assertion of #2394 is ORDER, not merely that the call
@@ -552,9 +720,9 @@ describe('Register', () => {
         order.push('abandon');
         return true;
       });
-      vi.mocked(generateRegistrationKeys).mockImplementationOnce(async () => {
+      vi.mocked(newAccountKey).mockImplementationOnce(async (password) => {
         order.push('generate');
-        return REGISTRATION_KEYS;
+        return newKey(password) as unknown as NewAccountKey;
       });
       mockRegistrationSuccess();
 
@@ -617,9 +785,10 @@ describe('Register', () => {
       // #1278/#1288: registration already succeeded server-side, so a
       // recoverable persistence miss warns and nothing more. Turning it into a
       // general form error would be the regression.
-      const storeE2EEKeysMock = vi.fn().mockResolvedValue(false);
-      (window.electron as unknown as { storeE2EEKeys: typeof storeE2EEKeysMock }).storeE2EEKeys =
-        storeE2EEKeysMock;
+      const stageKeysMock = vi.fn().mockResolvedValue({ ok: false });
+      (
+        window.electron as unknown as { stageRegistrationE2EEKeys: typeof stageKeysMock }
+      ).stageRegistrationE2EEKeys = stageKeysMock;
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       mockRegistrationSuccess();
 
@@ -636,7 +805,7 @@ describe('Register', () => {
           email: 'test@example.com',
         })
       );
-      expect(storeE2EEKeysMock).toHaveBeenCalled();
+      expect(stageKeysMock).toHaveBeenCalled();
       // The warn comes from persistE2EESessionKeys, not from Register — the
       // helper owns the warn policy (electron.md), and duplicating it at the
       // call site logged the same failure twice with different wording.

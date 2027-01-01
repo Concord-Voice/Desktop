@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   runtimeServerSelectionIsCurrent,
@@ -137,7 +138,7 @@ interface SignInEmailCodeOptions {
   serverSelection: RuntimeServerSelection | null;
   /** The method the surface is showing. */
   mode: MFAMethodCategory | 'method-select';
-  /** The challenge's methods. Only a literal `email` permits this send route. */
+  /** The challenge's methods. Email and the paired email-phone factor permit this send route. */
   methods: readonly string[];
   /**
    * The surface's message for a challenge whose selection has moved on, shown
@@ -190,7 +191,9 @@ export function useSignInEmailCode({
   // No selection means no challenge is open: the login page clears both on
   // its way back to the password form.
   const token = serverSelection === null ? null : challengeToken;
-  const shouldSend = mode === 'email-sms' && methods.includes('email');
+  const shouldSend =
+    (mode === 'email-sms' && methods.includes('email')) ||
+    (mode === 'email-phone' && methods.includes('email_phone'));
   const [state, setState] = useState<SendState | null>(null);
   // Bumped by retry. The failed send's entry is already gone, so the effect
   // below asks again.
@@ -245,3 +248,9 @@ export function useSignInEmailCode({
 
   return { sendError, failed, retry };
 }
+
+// Intermediate progress cannot carry session credentials or a completion flag.
+export const EmailPhoneContinuationSchema = z.strictObject({
+  mfa_required: z.literal(true),
+  next_method: z.literal('sms'),
+});

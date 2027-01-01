@@ -75,4 +75,16 @@ describe('DeviceSelector default alias duplication diagnosis', () => {
       ''
     );
   });
+
+  it('shows a disabled unavailable option for a disconnected microphone without mutating store state', async () => {
+    useVoiceStore.setState({ audioInputDeviceId: 'mic-disconnected' });
+    render(<DeviceSelector kind="audioinput" />);
+
+    const unavailable = (await screen.findByRole('option', {
+      name: 'Unavailable microphone (disconnected)',
+    })) as HTMLOptionElement;
+    expect(unavailable.disabled).toBe(true);
+    expect(unavailable.value).toBe('mic-disconnected');
+    expect(useVoiceStore.getState().audioInputDeviceId).toBe('mic-disconnected');
+  });
 });

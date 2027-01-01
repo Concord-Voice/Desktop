@@ -97,3 +97,46 @@
 .reaction-chip-enter {
   animation: reactionPop 200ms ease-out;
 }
+
+.reaction-view-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: calc(12px * var(--font-scale, 1));
+  padding: 2px 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.reaction-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.reaction-view-btn:focus-visible,
+.reaction-chip:focus-visible,
+.reaction-add-btn:focus-visible,
+.reaction-viewer button:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 2px;
+}
+
+.reaction-toggle-error,
+.reaction-viewer-error {
+  color: var(--status-disconnected);
+  font-size: calc(12px * var(--font-scale, 1));
+  margin: 0;
+}
+
+.reaction-custom-emoji {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction-chip-enter {
+    animation: none;
+  }
+}

@@ -3,10 +3,11 @@ import { renderHook } from '@testing-library/react';
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
-const { mockInit, mockDestroy, mockRegisterHandler } = vi.hoisted(() => ({
+const { mockInit, mockDestroy, mockRegisterHandler, mockUnregisterHandler } = vi.hoisted(() => ({
   mockInit: vi.fn(),
   mockDestroy: vi.fn(),
   mockRegisterHandler: vi.fn(),
+  mockUnregisterHandler: vi.fn(),
 }));
 
 vi.mock('../../../src/renderer/services/system/keyboardShortcutService', () => ({
@@ -14,7 +15,7 @@ vi.mock('../../../src/renderer/services/system/keyboardShortcutService', () => (
     init: mockInit,
     destroy: mockDestroy,
     registerHandler: mockRegisterHandler,
-    unregisterHandler: vi.fn(),
+    unregisterHandler: mockUnregisterHandler,
   },
 }));
 
@@ -29,13 +30,10 @@ const mockCloseOverlay = vi.fn();
 const mockCloseChannelSwitcher = vi.fn();
 const mockToggleOverlay = vi.fn();
 const mockSetActiveChannel = vi.fn();
-const mockSetMuted = vi.fn();
-const mockSetDeafened = vi.fn();
 
 let mockShortcutStoreState: Record<string, unknown> = {};
 let mockChannelStoreState: Record<string, unknown> = {};
 let mockUnreadStoreState: Record<string, unknown> = {};
-let mockVoiceStoreState: Record<string, unknown> = {};
 
 vi.mock('../../../src/renderer/stores/ui/keyboardShortcutStore', () => ({
   useKeyboardShortcutStore: {
@@ -55,13 +53,10 @@ vi.mock('../../../src/renderer/stores/chat/unreadStore', () => ({
   },
 }));
 
-vi.mock('../../../src/renderer/stores/voice/voiceStore', () => ({
-  useVoiceStore: {
-    getState: () => mockVoiceStoreState,
-  },
-}));
-
-import { useKeyboardShortcuts } from '../../../src/renderer/hooks/ui/useKeyboardShortcuts';
+import {
+  useKeyboardShortcuts,
+  useVoiceShortcuts,
+} from '../../../src/renderer/hooks/ui/useKeyboardShortcuts';
 // NOT mocked: unread navigation resolves mutes through the real prefs store,
 // so we drive it via setMute/clearAll to exercise the mute-aware skip.
 import { useNotificationPrefsStore } from '../../../src/renderer/stores/ui/notificationPrefsStore';
@@ -108,32 +103,28 @@ describe('useKeyboardShortcuts', () => {
         ['ch-3', 1],
       ]),
     };
-
-    mockVoiceStoreState = {
-      activeChannelId: 'voice-1',
-      isMuted: false,
-      isDeafened: false,
-      setMuted: mockSetMuted,
-      setDeafened: mockSetDeafened,
-    };
   });
 
   // ── Lifecycle ──────────────────────────────────────────────────────
 
-  it('calls init on mount', () => {
-    renderHook(() => useKeyboardShortcuts());
+  it('useVoiceShortcuts owns the service: init on mount, destroy on unmount', () => {
+    const { unmount } = renderHook(() => useVoiceShortcuts());
     expect(mockInit).toHaveBeenCalledOnce();
-  });
-
-  it('calls destroy on unmount', () => {
-    const { unmount } = renderHook(() => useKeyboardShortcuts());
+    expect(mockRegisterHandler.mock.calls.map(([id]) => id)).toEqual([
+      'toggle-mute',
+      'toggle-deafen',
+    ]);
     unmount();
     expect(mockDestroy).toHaveBeenCalledOnce();
   });
 
-  it('registers exactly 11 handlers', () => {
-    renderHook(() => useKeyboardShortcuts());
-    expect(mockRegisterHandler).toHaveBeenCalledTimes(11);
+  it('removes exactly the handlers it registered on unmount and keeps the service running', () => {
+    const { unmount } = renderHook(() => useKeyboardShortcuts());
+    const registered = mockRegisterHandler.mock.calls.map(([id]) => id);
+    expect(registered).toHaveLength(9);
+    unmount();
+    expect(mockUnregisterHandler.mock.calls.map(([id]) => id).sort()).toEqual(registered.sort());
+    expect(mockDestroy).not.toHaveBeenCalled();
   });
 
   // ── Handler: channel-switcher ──────────────────────────────────────
@@ -279,33 +270,6 @@ describe('useKeyboardShortcuts', () => {
     expect(useSettingsOverlayStore.getState().open).toBe('app');
   });
 
-  // ── Handler: toggle-mute ───────────────────────────────────────────
-
-  it('toggle-mute calls setMuted when in voice channel', () => {
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-mute')();
-    expect(mockSetMuted).toHaveBeenCalledWith(true); // isMuted=false → true
-  });
-
-  it('toggle-mute does nothing when not in voice', () => {
-    mockVoiceStoreState.activeChannelId = null;
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-mute')();
-    expect(mockSetMuted).not.toHaveBeenCalled();
-  });
-
-  // ── Handler: toggle-deafen ─────────────────────────────────────────
-
-  it('toggle-deafen calls setDeafened when in voice channel', () => {
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-deafen')();
-    expect(mockSetDeafened).toHaveBeenCalledWith(true); // isDeafened=false → true
-  });
-
-  it('toggle-deafen does nothing when not in voice', () => {
-    mockVoiceStoreState.activeChannelId = null;
-    renderHook(() => useKeyboardShortcuts());
-    getHandler('toggle-deafen')();
-    expect(mockSetDeafened).not.toHaveBeenCalled();
-  });
+  // toggle-mute and toggle-deafen are covered against the real voice service in
+  // voiceShortcutsReachAudio.test.ts.
 });

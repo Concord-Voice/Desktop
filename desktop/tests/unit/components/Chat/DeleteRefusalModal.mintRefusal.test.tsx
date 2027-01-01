@@ -20,6 +20,10 @@ import type { ChatContext } from '@/renderer/types/chat';
 // now ends Close-only with the exchange's own words, as the purge soft-lock's
 // does. TA3: a refused token on the retry sits on the password field.
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/messaging/websocketService', () => ({
   getWebSocketService: () => ({ getState: () => 'connected' }),
   ConnectionState: { CONNECTED: 'connected', DISCONNECTED: 'disconnected' },

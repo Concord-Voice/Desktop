@@ -12,10 +12,16 @@
  */
 
 import { createStore } from '../../utils/runtime/createStore';
-import type { SSOProvider } from '../../services/system/ssoService';
+import type { CVNetSSOIntent, SSOProvider } from '../../services/system/ssoService';
 
 export type SSOState =
   | { phase: 'idle' }
+  | {
+      phase: 'cvnet_consent';
+      intent: CVNetSSOIntent;
+      serviceInviteCode?: string;
+      error?: string;
+    }
   | { phase: 'authenticating'; provider: SSOProvider }
   | {
       phase: 'register_required';
@@ -23,6 +29,8 @@ export type SSOState =
       ssoToken: string;
       email: string;
       name?: string;
+      /** Kept so that a sign-up which expires can restart with the same invite. */
+      serviceInviteCode?: string;
     }
   | {
       phase: 'link_required';

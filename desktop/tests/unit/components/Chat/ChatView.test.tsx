@@ -7,7 +7,13 @@ import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useNotificationPrefsStore } from '@/renderer/stores/ui/notificationPrefsStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { MANAGE_CHANNELS, PIN_MESSAGES } from '@/renderer/utils/policy/permissions';
-import { mockUser, mockChannel, mockMessage, mockMessage2 } from '../../../mocks/fixtures';
+import {
+  mockUser,
+  mockChannel,
+  mockMessage,
+  mockMessage2,
+  mockServer,
+} from '../../../mocks/fixtures';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import type * as SearchPanelModule from '@/renderer/components/Chat/SearchPanel';
 
@@ -250,7 +256,9 @@ describe('ChatView', () => {
     useChannelStore.setState({ activeChannelId: 'channel-1' });
     render(<ChatView />);
     expect(mockApiFetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/channels/channel-1/messages')
+      '/api/v1/channels/channel-1/messages',
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
     );
   });
 
@@ -310,7 +318,11 @@ describe('ChatView', () => {
   it('changes view when channel switches', () => {
     useChannelStore.setState({ activeChannelId: 'channel-1' });
     const { rerender } = render(<ChatView />);
-    expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('channel-1'));
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('channel-1'),
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
+    );
     // Switch channel
     useChannelStore.setState({
       channels: [mockChannel, { ...mockChannel, id: 'channel-2', name: 'random' }],
@@ -318,7 +330,11 @@ describe('ChatView', () => {
     });
     rerender(<ChatView />);
     // Second channel should also fetch
-    expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('channel-2'));
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      expect.stringContaining('channel-2'),
+      undefined,
+      expect.objectContaining({ query: expect.any(URLSearchParams) })
+    );
   });
 
   // ── Header rendering ──
@@ -475,8 +491,11 @@ describe('ChatView', () => {
 
   it('handleUnseenOnLeave sets unread count and marks an unmuted server unread (precise)', () => {
     useNotificationPrefsStore.getState().clearAll();
-    useChannelStore.setState({ activeChannelId: 'channel-1' });
-    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
     render(<ChatView />);
 
     const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
@@ -488,7 +507,7 @@ describe('ChatView', () => {
 
     onUnseenOnLeave(5);
 
-    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5);
+    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5, 'server-1');
     // A concrete per-channel count is mute-resolved, so it marks the server
     // PRECISE, so a channel-wins unmute under a muted server still lights the dot.
     expect(markServerUnreadSpy).toHaveBeenCalledWith('server-1', true);
@@ -501,8 +520,11 @@ describe('ChatView', () => {
     // A muted channel's leftover unread must not light the server (#84 P2).
     useNotificationPrefsStore.getState().clearAll();
     useNotificationPrefsStore.getState().setMute('channel', 'channel-1', true, null);
-    useChannelStore.setState({ activeChannelId: 'channel-1' });
-    useServerStore.setState({ activeServerId: 'server-1' });
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
     render(<ChatView />);
 
     const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
@@ -512,13 +534,91 @@ describe('ChatView', () => {
     onUnseenOnLeave(5);
 
     // The per-channel badge is still recorded (revealed on un-mute)...
-    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5);
+    expect(setUnreadCountSpy).toHaveBeenCalledWith('channel-1', 5, 'server-1');
     // ...but the server dot stays dark.
     expect(markServerUnreadSpy).not.toHaveBeenCalled();
 
     useNotificationPrefsStore.getState().clearAll();
     setUnreadCountSpy.mockRestore();
     markServerUnreadSpy.mockRestore();
+  });
+
+  it('marks the server that owns the channel when leaving by switching servers (#13)', () => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
+    render(<ChatView />);
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+
+    // The selection has already moved on when the old list unmounts.
+    act(() => useServerStore.setState({ activeServerId: 'server-2' }));
+    act(() => onUnseenOnLeave(5));
+
+    expect([...useUnreadStore.getState().serverUnreadSet]).toEqual(['server-1']);
+    expect(useUnreadStore.getState().allUnreadCounts.get('channel-1')).toEqual({
+      serverId: 'server-1',
+      count: 5,
+    });
+
+    // The recorded owner lets the next read turn that dot off again.
+    act(() => {
+      useUnreadStore.getState().setInitialUnreads(new Map([['channel-1', 5]]), 'server-1');
+      useUnreadStore.getState().clearUnread('channel-1');
+    });
+    expect(useUnreadStore.getState().serverUnreadSet.size).toBe(0);
+  });
+
+  it.each([
+    [
+      'sign-out',
+      () => {
+        // The clears gracefulReset() runs before React unmounts the list.
+        useServerStore.getState().clearServers();
+        useChannelStore.getState().clearChannels();
+        useUnreadStore.getState().clearAll();
+      },
+    ],
+    ['leaving the server', () => useServerStore.getState().removeServer('server-1')],
+    ['losing the channel', () => useChannelStore.getState().removeChannel('channel-1')],
+  ])('writes no unread count back after %s (#13)', (_event, tearDown) => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: { 'server-1': ['channel-1'] },
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
+    render(<ChatView />);
+    // The list unmounts after the teardown, with the callback of its last render.
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+    act(tearDown);
+    act(() => onUnseenOnLeave(5));
+
+    const state = useUnreadStore.getState();
+    expect(state.unreadCounts.size).toBe(0);
+    expect(state.allUnreadCounts.size).toBe(0);
+    expect(state.serverUnreadSet.size).toBe(0);
+  });
+
+  it('keeps unseen messages of a server whose channel list is not loaded (#13)', () => {
+    useNotificationPrefsStore.getState().clearAll();
+    useUnreadStore.getState().clearAll();
+    useChannelStore.setState({
+      activeChannelId: 'channel-1',
+      channels: [{ ...mockChannel, id: 'channel-1', server_id: 'server-1' }],
+      channelIdsByServer: {},
+    });
+    useServerStore.setState({ servers: [mockServer], activeServerId: 'server-1' });
+    render(<ChatView />);
+    const onUnseenOnLeave = capturedMessageListProps.onUnseenOnLeave as (count: number) => void;
+    act(() => onUnseenOnLeave(5));
+    expect(useUnreadStore.getState().serverUnreadSet.has('server-1')).toBe(true);
   });
 
   // ── onLatestSeen (read marker while viewing, #2006) ──
@@ -815,18 +915,37 @@ describe('ChatView', () => {
         scrollToMessage: vi.fn((_id: string) => fakeList.mounted),
         scrollToBottomIfNear: vi.fn(),
       };
-      mockApiFetch.mockImplementation(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes('/channels/channel-1/messages')) {
-          if (url.includes('before=')) {
-            pageUrls.push(url);
-            fakeList.mounted = true;
-            return { ok: true, json: async () => ({ messages: jumpPageRows }) } as Response;
+      mockApiFetch.mockImplementation(
+        async (
+          input: RequestInfo | URL,
+          _init?: RequestInit,
+          opts?: {
+            query?: URLSearchParams | Record<string, string | number | boolean | null | undefined>;
           }
-          return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+        ) => {
+          const base = String(input);
+          const search =
+            opts?.query instanceof URLSearchParams
+              ? opts.query.toString()
+              : opts?.query
+                ? new URLSearchParams(
+                    Object.entries(opts.query)
+                      .filter(([, v]) => v !== undefined && v !== null)
+                      .map(([k, v]) => [k, String(v)])
+                  ).toString()
+                : '';
+          const url = search ? `${base}?${search}` : base;
+          if (url.includes('/channels/channel-1/messages')) {
+            if (url.includes('before=')) {
+              pageUrls.push(url);
+              fakeList.mounted = true;
+              return { ok: true, json: async () => ({ messages: jumpPageRows }) } as Response;
+            }
+            return { ok: true, json: async () => ({ messages: initialRows }) } as Response;
+          }
+          return { ok: true, json: async () => ({ messages: [] }) } as Response;
         }
-        return { ok: true, json: async () => ({ messages: [] }) } as Response;
-      });
+      );
       useChannelStore.setState({ activeChannelId: 'channel-1' });
       render(<ChatView />);
       return { pageUrls, fakeList };
@@ -929,13 +1048,21 @@ describe('ChatView', () => {
       const base = mockApiFetch.getMockImplementation();
       if (!base) throw new Error('installHistory set no fetch');
       let refused = 0;
-      mockApiFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (refused === 0 && String(input).includes('before=')) {
-          refused += 1;
-          throw new Error('network down');
+      mockApiFetch.mockImplementation(
+        async (
+          input: RequestInfo | URL,
+          init?: RequestInit,
+          opts?: { query?: URLSearchParams | { before?: string } }
+        ) => {
+          const before =
+            opts?.query instanceof URLSearchParams ? opts.query.get('before') : opts?.query?.before;
+          if (refused === 0 && before) {
+            refused += 1;
+            throw new Error('network down');
+          }
+          return base(input, init, opts);
         }
-        return base(input, init);
-      });
+      );
       // A failed older-page load sets `error` while all 50 rows stay loaded.
       await act(async () => {
         await (capturedMessageListProps.onLoadMore as () => Promise<void>)();

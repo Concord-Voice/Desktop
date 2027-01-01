@@ -211,7 +211,7 @@ const AccountErasureSection: React.FC<AccountErasureSectionProps> = ({
             Transfer ownership or remove other members before erasing. Acknowledge each multi-member
             server that will be affected.
           </p>
-          <ul>
+          <ul className="account-erasure-servers">
             {protectedOwnedServers.map((server) => (
               <li key={server.id}>
                 <label>
@@ -226,7 +226,7 @@ const AccountErasureSection: React.FC<AccountErasureSectionProps> = ({
                         return next;
                       });
                     }}
-                  />{' '}
+                  />
                   I understand that {server.name} has other members.
                 </label>
               </li>

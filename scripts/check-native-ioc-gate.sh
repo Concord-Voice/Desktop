@@ -171,6 +171,41 @@ if main_ci is not None and "native-audiocap" in main_ci.get("jobs", {}):
         "hotfix && desktop-release, so a `needs: ioc` node is skipped on every "
         "ordinary merge. Remove it; PR and nightly CI own native verification.")
 
+# 5. native-media.yml (Issue #149) must obey the same ADR-0018 reusable-only,
+#    IOC-gated PR contract and stay absent from main-ci.yml.
+media_nat = load("native-media.yml")
+if media_nat is not None:
+    triggers = media_nat.get("on", media_nat.get(True, {})) or {}
+    if isinstance(triggers, dict):
+        keys = set(triggers)
+    elif isinstance(triggers, list):
+        keys = set(triggers)
+    else:
+        keys = {triggers}
+    if "workflow_call" not in keys:
+        problems.append("native-media.yml must be reusable (`on: workflow_call:`)")
+    for forbidden in sorted(keys - {"workflow_call"}, key=str):
+        problems.append(
+            f"native-media.yml has its own `{forbidden}` trigger — that runs "
+            f"Cargo builds outside the IOC gate (ADR-0018)")
+
+pr_ci_media = load("pr-ci.yml")
+if pr_ci_media is not None:
+    node = pr_ci_media.get("jobs", {}).get("native-media")
+    if node is None:
+        problems.append("pr-ci.yml has no `native-media` job")
+    else:
+        if str(node.get("uses", "")) != "./.github/workflows/native-media.yml":
+            problems.append("pr-ci.yml: native-media does not call native-media.yml")
+        needs = node.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else list(needs)
+        if "ioc" not in needs:
+            problems.append("pr-ci.yml: native-media is missing `needs: ioc` (ADR-0018)")
+
+if main_ci is not None and "native-media" in main_ci.get("jobs", {}):
+    problems.append(
+        "main-ci.yml has a `native-media` job. It CANNOT RUN behind hotfix-gated ioc.")
+
 if problems:
     print("native-audiocap IOC gate is broken:")
     for p in problems:
@@ -179,5 +214,5 @@ if problems:
     print("See ADR-0043 and the invariant stated in pr-ci.yml's scanner block.")
     sys.exit(1)
 
-print("check-native-ioc-gate: native-audiocap is reusable, ioc-gated in PR and nightly CI, and absent from main-ci.")
+print("check-native-ioc-gate: native-audiocap and native-media are reusable, ioc-gated in PR CI, and absent from main-ci.")
 PY

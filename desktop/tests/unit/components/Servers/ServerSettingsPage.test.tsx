@@ -3,9 +3,15 @@ import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useInviteStore } from '@/renderer/stores/chat/inviteStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useMemberStore } from '@/renderer/stores/chat/memberStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useDMStore } from '@/renderer/stores/chat/dmStore';
 import { mockServer, mockServer2 } from '../../../mocks/fixtures';
 import { ESCALATION_ERROR } from '@/renderer/components/Permissions/anyRankRefusal';
 import type { Role } from '@/renderer/types/server';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
 import {
   MANAGE_SERVER,
   ADMIN_PERMISSIONS,
@@ -116,6 +122,16 @@ const mockRoles: Role[] = [
   },
 ];
 
+/** Opens a sidebar section by its label. */
+const openSection = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+/** Opens a User Management tab. */
+const openTab = (name: 'Members' | 'Roles') => {
+  openSection('User Management');
+  fireEvent.click(screen.getByRole('tab', { name }));
+};
+const editName = (value = 'Updated') =>
+  fireEvent.change(screen.getByPlaceholderText('My Awesome Server'), { target: { value } });
+
 const allPerms = ADMIN_PERMISSIONS | MANAGE_SERVER | MANAGE_ROLES | MANAGE_ROLES_ASSIGN | INVITE;
 
 describe('ServerSettingsPage', () => {
@@ -174,9 +190,9 @@ describe('ServerSettingsPage', () => {
     try {
       render(<ServerSettingsPage serverId="server-1" />);
 
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: /Roles/ }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'User Management' }));
     } finally {
-      // The store is module state, and the cases after this one expect General.
+      // The store is module state, and the cases after this one expect Overview.
       useSettingsOverlayStore.getState().close();
     }
   });
@@ -199,31 +215,41 @@ describe('ServerSettingsPage', () => {
     expect(screen.getByText('Server not found.')).toBeInTheDocument();
   });
 
-  it('shows General nav item', () => {
+  it('groups the sidebar and marks the open section', () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    expect(screen.getByText('General')).toBeInTheDocument();
+    const names = (group: string) =>
+      within(screen.getByRole('group', { name: group }))
+        .getAllByRole('button')
+        .map((b) => b.textContent);
+    expect(names('Server')).toEqual(['Overview', 'Server Boost', 'Airspace']);
+    expect(names('People')).toEqual(['User Management', 'Invites']);
+    expect(names('Protection')).toEqual(['Safety']);
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
   });
 
-  it('shows Roles nav item when user has MANAGE_ROLES permission', () => {
+  it('shows both User Management tabs when the viewer holds both permissions', () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    expect(screen.getByText('Roles')).toBeInTheDocument();
+    openSection('User Management');
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Members', 'Roles']);
   });
 
-  it('shows Members nav item when user has MANAGE_ROLES_ASSIGN permission', () => {
+  it('opens Roles with no tab strip when only MANAGE_ROLES is held', () => {
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': MANAGE_SERVER | MANAGE_ROLES },
+    });
     render(<ServerSettingsPage serverId="server-1" />);
-    expect(screen.getByText('Members')).toBeInTheDocument();
+    openSection('User Management');
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.getByText('+ Create Role')).toBeInTheDocument();
   });
 
-  it('hides Roles nav item when user lacks MANAGE_ROLES permission', () => {
-    usePermissionStore.setState({ serverPermissions: { 'server-1': BASE_PERMISSIONS } });
+  it('hides User Management when the viewer may open neither tab', () => {
+    usePermissionStore.setState({ serverPermissions: { 'server-1': MANAGE_SERVER } });
     render(<ServerSettingsPage serverId="server-1" />);
-    expect(screen.queryByText('Roles')).not.toBeInTheDocument();
-  });
-
-  it('hides Members nav item when user lacks MANAGE_ROLES_ASSIGN permission', () => {
-    usePermissionStore.setState({ serverPermissions: { 'server-1': BASE_PERMISSIONS } });
-    render(<ServerSettingsPage serverId="server-1" />);
-    expect(screen.queryByText('Members')).not.toBeInTheDocument();
+    expect(screen.queryByText('User Management')).not.toBeInTheDocument();
   });
 
   it('does not expose a server icon path as an anonymous image source', () => {
@@ -258,29 +284,23 @@ describe('ServerSettingsPage', () => {
     expect(screen.queryByRole('button', { name: 'Remove banner' })).not.toBeInTheDocument();
   });
 
-  it('renders Server Info section with server name input', () => {
+  it('renders the Overview section with the server name input', () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    // "Server Info" appears in both nav tree and section heading
-    expect(screen.getAllByText('Server Info').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
     const input = screen.getByPlaceholderText('My Awesome Server') as HTMLInputElement;
     expect(input.value).toBe('Test Server');
   });
 
-  it('renders Content Safety section', () => {
+  it('renders the embedded content setting under Safety', () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    // "Content Safety" appears in both nav tree and section heading
-    expect(screen.getAllByText('Content Safety').length).toBeGreaterThanOrEqual(1);
+    openSection('Safety');
     expect(screen.getByText('Allow Embedded Content')).toBeInTheDocument();
   });
 
-  it('renders Invite Code section for users with INVITE permission', () => {
+  it('shows the save bar only once something is edited', () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    // "Invite Code" appears in both nav tree and section heading
-    expect(screen.getAllByText('Invite Code').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('renders Save Changes button', () => {
-    render(<ServerSettingsPage serverId="server-1" />);
+    expect(screen.queryByText('Save Changes')).not.toBeInTheDocument();
+    editName();
     expect(screen.getByText('Save Changes')).toBeInTheDocument();
   });
 
@@ -310,6 +330,7 @@ describe('ServerSettingsPage', () => {
       json: async () => ({ server: { ...mockServer, name: 'Updated' } }),
     });
     render(<ServerSettingsPage serverId="server-1" />);
+    editName();
     fireEvent.click(screen.getByText('Save Changes'));
     await vi.waitFor(() => {
       expect(mockApiFetch).toHaveBeenCalledWith(
@@ -326,6 +347,7 @@ describe('ServerSettingsPage', () => {
       json: async () => ({ error: 'Server name taken' }),
     });
     render(<ServerSettingsPage serverId="server-1" />);
+    editName();
     fireEvent.click(screen.getByText('Save Changes'));
     await vi.waitFor(() => {
       expect(screen.getByText('Server name taken')).toBeInTheDocument();
@@ -339,7 +361,7 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Roles'));
+    openTab('Roles');
     expect(screen.getByText('+ Create Role')).toBeInTheDocument();
   });
 
@@ -362,9 +384,7 @@ describe('ServerSettingsPage', () => {
       fetchMembers: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Members'));
-    // "Member List" appears in both nav tree and section heading
-    expect(screen.getAllByText('Member List').length).toBeGreaterThanOrEqual(1);
+    openTab('Members');
     expect(screen.getByText('Test User')).toBeInTheDocument();
   });
 
@@ -387,7 +407,7 @@ describe('ServerSettingsPage', () => {
       fetchMembers: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Members'));
+    openTab('Members');
     // The fallback avatar should show the first letter of the display name
     const initial = screen.getByText('Z');
     expect(initial).toBeInTheDocument();
@@ -413,7 +433,7 @@ describe('ServerSettingsPage', () => {
       fetchMembers: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Members'));
+    openTab('Members');
     const initial = screen.getByText('B');
     expect(initial).toBeInTheDocument();
     expect(initial.className).toContain('member-avatar--initial');
@@ -426,7 +446,7 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Roles'));
+    openTab('Roles');
     fireEvent.click(screen.getByText('Admin'));
     expect(screen.getByText('Role Name')).toBeInTheDocument();
     expect(screen.getByText('Role Color')).toBeInTheDocument();
@@ -441,7 +461,7 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Roles'));
+    openTab('Roles');
     expect(screen.getByText('Select a role to edit, or create a new one.')).toBeInTheDocument();
   });
 
@@ -452,7 +472,7 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Roles'));
+    openTab('Roles');
     fireEvent.click(screen.getByText('Admin'));
     expect(screen.getByText('Delete')).toBeInTheDocument();
   });
@@ -464,7 +484,7 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Roles'));
+    openTab('Roles');
     fireEvent.click(screen.getByText('@everyone'));
     expect(screen.queryByText('Delete')).not.toBeInTheDocument();
   });
@@ -476,12 +496,13 @@ describe('ServerSettingsPage', () => {
       fetchRoles: vi.fn().mockResolvedValue(undefined),
     });
     render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Members'));
+    openTab('Members');
     expect(screen.getByText('No members found.')).toBeInTheDocument();
   });
 
   it('shows Generate Invite Code when no active invite', () => {
     render(<ServerSettingsPage serverId="server-1" />);
+    openSection('Invites');
     expect(screen.getByText('Generate Invite Code')).toBeInTheDocument();
   });
 
@@ -505,6 +526,7 @@ describe('ServerSettingsPage', () => {
       createInvite: vi.fn().mockResolvedValue(null),
     });
     render(<ServerSettingsPage serverId="server-1" />);
+    openSection('Invites');
     expect(screen.getByText('TESTCODE')).toBeInTheDocument();
   });
 
@@ -530,6 +552,7 @@ describe('ServerSettingsPage', () => {
 
     it('shows Copied! once the clipboard write succeeds', async () => {
       render(<ServerSettingsPage serverId="server-1" />);
+      openSection('Invites');
       fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('TESTCODE');
       expect(await screen.findByRole('button', { name: 'Copied!' })).toBeInTheDocument();
@@ -542,6 +565,7 @@ describe('ServerSettingsPage', () => {
       electron.electron = { ...original, writeClipboard };
       try {
         render(<ServerSettingsPage serverId="server-1" />);
+        openSection('Invites');
         fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
         expect(await screen.findByRole('button', { name: 'Copied!' })).toBeInTheDocument();
         expect(writeClipboard).toHaveBeenCalledWith('TESTCODE');
@@ -555,19 +579,88 @@ describe('ServerSettingsPage', () => {
       vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'));
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       render(<ServerSettingsPage serverId="server-1" />);
+      openSection('Invites');
       fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
       await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Invite code copy failed'));
       expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
       warn.mockRestore();
     });
   });
+});
 
-  it('shows subsection nav items for general section', () => {
+describe('ServerSettingsPage quick-profile direct messages', () => {
+  const openDM = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useServerStore.setState({ servers: [mockServer] });
+    useInviteStore.setState({ invites: {}, fetchInvites: vi.fn().mockResolvedValue(undefined) });
+    usePermissionStore.setState({
+      serverPermissions: { 'server-1': allPerms },
+      serverRoles: { 'server-1': mockRoles },
+      fetchRoles: vi.fn().mockResolvedValue(undefined),
+    });
+    useMemberStore.setState({
+      members: [
+        {
+          user_id: 'member-1',
+          username: 'recipient',
+          display_name: 'Recipient',
+          avatar_url: null,
+          roles: [],
+        },
+      ],
+      fetchMembers: vi.fn().mockResolvedValue(undefined),
+    });
+    useUserStore.setState({
+      user: { id: 'viewer-id', username: 'viewer', email: 'viewer@test.com', email_verified: true },
+    });
+    useDMStore.setState({ openDM: openDM as never });
+  });
+
+  const openDirtyQuickProfile = () => {
     render(<ServerSettingsPage serverId="server-1" />);
-    // Each subsection label appears in both the nav tree and the section heading
-    expect(screen.getAllByText('Server Info').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Content Safety').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Invite Code').length).toBeGreaterThanOrEqual(2);
+    fireEvent.change(screen.getByPlaceholderText('My Awesome Server'), {
+      target: { value: 'Renamed Server' },
+    });
+    openTab('Members');
+    fireEvent.click(screen.getByRole('button', { name: "View Recipient's profile" }));
+  };
+
+  it('keeps the real quick profile open when the viewer cancels its discard prompt', async () => {
+    openDirtyQuickProfile();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send Message' }));
+
+    const prompt = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+    expect(prompt).toHaveTextContent(
+      'Opening a direct message leaves Server Settings. Your unsaved changes here will be lost.'
+    );
+    const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+    fireEvent.mouseDown(cancel);
+    fireEvent.click(cancel);
+
+    expect(await screen.findByRole('button', { name: 'Send Message' })).toBeEnabled();
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).toBeNull();
+    expect(openDM).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Profile for Recipient' })).toBeInTheDocument();
+  });
+
+  it('shows a retryable error when opening fails after the viewer discards edits', async () => {
+    openDM.mockRejectedValueOnce(new Error('network'));
+    openDirtyQuickProfile();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Send Message' }));
+    const prompt = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+    const discard = within(prompt).getByRole('button', { name: 'Discard Changes' });
+    // The prompt lives outside the card. Exercise its document mousedown handler too.
+    fireEvent.mouseDown(discard);
+    fireEvent.click(discard);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t open this conversation');
+    expect(openDM).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog', { name: 'Profile for Recipient' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send Message' })).toBeEnabled();
   });
 });
 
@@ -614,7 +707,7 @@ describe('ServerSettingsPage members: refused role toggles', () => {
 
   const openMembers = () => {
     const view = render(<ServerSettingsPage serverId="server-1" />);
-    fireEvent.click(screen.getByText('Members'));
+    openTab('Members');
     return view;
   };
   const removeFrom = async (name: string) => {
@@ -709,9 +802,9 @@ describe('ServerSettingsPage members: refused role toggles', () => {
     expect(screen.getByRole('alert')).toBeInTheDocument();
 
     view.rerender(<ServerSettingsPage serverId="server-2" />);
-    // The page resets to General on a server change; open Members again, where the
+    // The page resets to Overview on a server change; open Members again, where the
     // same member ids are listed for the other server.
-    fireEvent.click(screen.getByText('Members'));
+    openTab('Members');
 
     expect(screen.getByText('Alpha')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -766,5 +859,32 @@ describe('ServerSettingsPage — Airspace tab & content-filter 400 routing (#442
     expect(
       await screen.findByText('Server name is not allowed for Airspace listing.')
     ).toBeInTheDocument();
+  });
+
+  it('removes the Airspace tab and its open section when the server lacks airspaceSupported', async () => {
+    const setFeatures = (features: object) =>
+      act(() =>
+        useClientConfigStore.setState({
+          serverCapabilities: ServerCapabilitiesSchema.parse({
+            auth: { oauthProviders: [] },
+            features,
+          }),
+        })
+      );
+    mockApiFetch.mockImplementation(() => new Promise(() => {}));
+    setFeatures({ airspaceSupported: true });
+    try {
+      render(<ServerSettingsPage serverId="server-1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Airspace' }));
+      expect(screen.getByText('Loading Airspace directory settings…')).toBeInTheDocument();
+
+      setFeatures({});
+
+      expect(screen.queryByRole('button', { name: 'Airspace' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Loading Airspace directory settings…')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Overview' })).toBeInTheDocument();
+    } finally {
+      act(() => useClientConfigStore.setState({ serverCapabilities: null }));
+    }
   });
 });

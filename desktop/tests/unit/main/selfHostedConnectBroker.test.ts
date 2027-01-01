@@ -4,6 +4,7 @@ import net, { type AddressInfo } from 'node:net';
 import dns from 'node:dns';
 import {
   createBoundedBrokerLookupQueue,
+  parseSelfHostedRelayHost,
   startSelfHostedConnectBroker,
   type SelfHostedConnectBroker,
 } from '@/main/selfHostedConnectBroker';
@@ -347,5 +348,101 @@ describe('startSelfHostedConnectBroker', () => {
 
     expect(resolverCalls).toBe(0);
     expect(dialCalls).toBe(1);
+  });
+
+  describe('relay host', () => {
+    const REFUSED = Buffer.from([SOCKS_VERSION, 0x02]);
+    const ACCEPTED = Buffer.from([SOCKS_VERSION, 0x00]);
+
+    async function relayBroker(
+      options: Partial<Parameters<typeof startSelfHostedConnectBroker>[0]> = {}
+    ) {
+      const target = await listen((socket) => socket.pipe(socket));
+      const dialed: number[] = [];
+      const checked = new Set<string>();
+      const broker = await startSelfHostedConnectBroker({
+        authorities: ['https://api.test'],
+        relayHost: 'turn.test',
+        isAuthorityCurrent: (origin) => {
+          checked.add(origin);
+          return true;
+        },
+        resolver: (_host, _options, callback) =>
+          callback(null, [{ address: '127.0.0.1', family: 4 }]),
+        dial: ({ host, port, family }) => {
+          dialed.push(port);
+          return net.createConnection({ host, family, port: target.port });
+        },
+        ...options,
+      });
+      brokers.push(broker);
+      const request = async (host: string, port: number) => {
+        const client = await connectBroker(broker.port);
+        client.write(domainRequest(host, port));
+        return { client, reply: (await nextData(client)).subarray(0, 2) };
+      };
+      return { request, dialed, checked };
+    }
+
+    it('tunnels only to the two relay ports, under the API grant', async () => {
+      const { request, dialed, checked } = await relayBroker();
+      for (const port of [3478, 5349]) {
+        const { client, reply } = await request('turn.test', port);
+        expect(reply).toEqual(ACCEPTED);
+        client.write(Buffer.from('ping'));
+        expect((await nextData(client)).toString()).toBe('ping');
+        client.destroy();
+      }
+      expect((await request('turn.test', 443)).reply).toEqual(REFUSED);
+      expect((await request('turn.test', 22)).reply).toEqual(REFUSED);
+      expect((await request('other.test', 3478)).reply).toEqual(REFUSED);
+      expect((await request('api.test', 3478)).reply).toEqual(REFUSED);
+      expect(dialed).toEqual([3478, 5349]);
+      expect([...checked]).toEqual(['https://api.test']);
+    });
+
+    it('refuses a private relay address when the API grant is public only', async () => {
+      const { request, dialed } = await relayBroker({
+        isAuthorityCurrent: (_origin, decision) => !decision || decision.tier === 'public',
+      });
+      expect((await request('turn.test', 3478)).reply).toEqual(REFUSED);
+      expect(dialed).toEqual([]);
+    });
+
+    it('keeps API slots free when relay tunnels reach their own limit', async () => {
+      const { request } = await relayBroker({ maxTunnels: 1 });
+      const relay = await request('turn.test', 3478);
+      expect(relay.reply).toEqual(ACCEPTED);
+      const second = await request('turn.test', 3478);
+      expect(second.reply).toEqual(ACCEPTED);
+      expect((await request('turn.test', 5349)).reply).toEqual(REFUSED);
+      const api = await request('api.test', 443);
+      expect(api.reply).toEqual(ACCEPTED);
+      relay.client.destroy();
+      second.client.destroy();
+      api.client.destroy();
+    });
+
+    it.each([
+      'turn.test:443',
+      'turn.test:8443',
+      'https://turn.test',
+      'user@turn.test',
+      'turn.test/path',
+      'turn.test?x',
+      'turn test',
+      '',
+      `${'a'.repeat(254)}`,
+      null,
+      7,
+    ])('ignores an invalid relay host %j', (value) => {
+      expect(parseSelfHostedRelayHost(value)).toBeNull();
+    });
+
+    it('normalizes a valid relay host', () => {
+      expect(parseSelfHostedRelayHost('Turn.Example')).toBe('turn.example');
+      expect(parseSelfHostedRelayHost('192.0.2.1')).toBe('192.0.2.1');
+      expect(parseSelfHostedRelayHost('[2001:db8::1]')).toBe('[2001:db8::1]');
+    });
   });
 });

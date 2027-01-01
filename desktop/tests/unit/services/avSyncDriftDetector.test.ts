@@ -719,8 +719,9 @@ describe('sustained drift steeper than the step ceiling is measured, not discard
 
 describe("mediasoup's probator consumer is not a second publisher (#2941 AC-11 regression)", () => {
   // FOUND ON A LIVE CALL, not by review. mediasoup-client creates a bandwidth
-  // `probator` consumer in EVERY call: an `inbound-rtp` of kind video, ssrc 1234,
-  // `mid: 'probator'`, with NO `remoteId` and no `remote-outbound-rtp` partner.
+  // `probator` consumer in every call that receives video: an `inbound-rtp` of kind
+  // video, ssrc 1234, `mid: 'probator'`. Before mediasoup 3.34 it had NO `remoteId`
+  // and no `remote-outbound-rtp` partner; since then it has both.
   // Counting raw inbound entries per kind made `ambiguous-streams` fire on an
   // ORDINARY TWO-PARTY CALL -- 22/22 ticks refused, the feature inert in
   // production, with all 80 unit tests green. That is the #3117 failure this
@@ -735,8 +736,22 @@ describe("mediasoup's probator consumer is not a second publisher (#2941 AC-11 r
     packetsReceived: 360,
     jitterBufferDelay: 0.05,
     jitterBufferEmittedCount: 1_000,
-    // no remoteId -- this is the whole point
+    // no remoteId -- the shape before mediasoup 3.34
   });
+  // mediasoup 3.34.0 started sending RTCP Sender Reports for the probator stream, so
+  // Chromium now links it exactly like a publisher. Shape copied from a live 3.34.1 call.
+  const linkProbator = (f: Map<string, unknown>, t: number) => {
+    f.set('v:IT01V1234', { ...probator(t), remoteId: 'v:ROV1234' });
+    f.set('v:ROV1234', {
+      type: 'remote-outbound-rtp',
+      kind: 'video',
+      id: 'v:ROV1234',
+      ssrc: 1234,
+      localId: 'v:IT01V1234',
+      timestamp: t,
+      remoteTimestamp: t - 5_000, // must never be differenced against the real audio
+    });
+  };
 
   it('an inbound-rtp with no remoteId does not make a two-party call ambiguous', () => {
     const d = createAvSyncDriftDetector();
@@ -753,9 +768,38 @@ describe("mediasoup's probator consumer is not a second publisher (#2941 AC-11 r
     expectSteady(last);
   });
 
+  it('a probator WITH its own Sender Report does not make a two-party call ambiguous', () => {
+    const d = createAvSyncDriftDetector();
+    let last!: AvSyncObservation;
+    const n = Math.max(MIN_SAMPLES + 1, Math.ceil(MIN_WINDOW_MS / SAMPLE_INTERVAL_MS) + 2);
+    for (let i = 0; i < n; i++) {
+      const t = BASE_MS + i * SAMPLE_INTERVAL_MS;
+      const f = pair(t, 100, 100);
+      linkProbator(f, t);
+      last = d.observe(f.values(), t);
+    }
+    expectSteady(last);
+  });
+
+  it('a linked probator is never measured as the video of a camera-off call', () => {
+    const d = createAvSyncDriftDetector();
+    const f = frame(defaultKind('audio', BASE_MS, 100), null);
+    linkProbator(f, BASE_MS);
+    expect(d.observe(f.values(), BASE_MS)).toEqual({ usable: false, reason: 'kind-incomplete' });
+  });
+
+  it('a probator alone still proves the engine emits RTP stats', () => {
+    const d = createAvSyncDriftDetector();
+    // Not `missing-stats`, which means there was no inbound-rtp at all.
+    expect(d.observe([probator(BASE_MS)], BASE_MS)).toEqual({
+      usable: false,
+      reason: 'kind-incomplete',
+    });
+  });
+
   it('CONTROL: a second SR-LINKED sender of a kind still refuses as ambiguous-streams', () => {
-    // Without this, the test above would also pass against a build that simply
-    // deleted the guard. The discriminator is SR linkage, not entry count.
+    // Without this, the tests above would also pass against a build that simply
+    // deleted the guard. Admission is SR linkage plus the probator's SSRC, not entry count.
     const d = createAvSyncDriftDetector();
     const t = BASE_MS;
     const f = pair(t, 100, 100);

@@ -1,11 +1,15 @@
 import { act, renderHook } from '@testing-library/react';
 import {
   ServerCapabilitiesSchema,
+  isEmailVerificationGateSatisfied,
   isExpirationPinnedPolicyUnsupported,
+  selectEffectiveRegistrationPolicy,
   useClientConfigStore,
   useExpirationPinnedPolicyUnsupported,
   usePhoneMfa,
   isVanityInvitesUnsupported,
+  isAirspaceUnsupported,
+  selectMaxGroupDMMembers,
 } from '@/renderer/stores/ui/clientConfigStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -147,6 +151,39 @@ describe('clientConfigStore', () => {
     expect(supported.features.linkPreviewPolicySync).toBe(true);
     expect(unsupported.features.linkPreviewPolicySync).toBe(false);
     expect(absent.features.linkPreviewPolicySync).toBeUndefined();
+  });
+
+  it('clamps non-self-hosted registration policy and fails closed for null user verification gate', () => {
+    const policy = selectEffectiveRegistrationPolicy({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: {
+          oauthProviders: [],
+          emailPolicy: 'disabled',
+          agePolicy: 'disabled',
+          localRecoveryModes: ['admin_token', 'recovery_key'],
+        },
+        features: {},
+      }),
+      serviceDescriptor: null,
+    });
+    expect(policy.isSelfHosted).toBe(false);
+    expect(policy.emailPolicy).toBe('required');
+    expect(policy.agePolicy).toBe('enabled');
+    expect(policy.localRecoveryModes).toEqual(['recovery_key']);
+
+    expect(isEmailVerificationGateSatisfied(null, 'disabled')).toBe(false);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'disabled')
+    ).toBe(true);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'optional')
+    ).toBe(true);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: true }, 'optional')
+    ).toBe(false);
+    expect(
+      isEmailVerificationGateSatisfied({ email_verified: false, has_email: false }, 'required')
+    ).toBe(false);
   });
 });
 
@@ -328,5 +365,110 @@ describe('phone MFA capability (#390)', () => {
         })
       )
     ).toBe(false);
+  });
+
+  it('tracks airspaceSupported fail-open when capabilities are null', () => {
+    expect(isAirspaceUnsupported(null)).toBe(false);
+    expect(
+      isAirspaceUnsupported(
+        ServerCapabilitiesSchema.parse({ auth: { oauthProviders: [] }, features: {} })
+      )
+    ).toBe(true);
+    expect(
+      isAirspaceUnsupported(
+        ServerCapabilitiesSchema.parse({
+          auth: { oauthProviders: [] },
+          features: { airspaceSupported: true },
+        })
+      )
+    ).toBe(false);
+  });
+});
+
+describe('customizedSettings', () => {
+  const parse = (customizedSettings: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: ['google'] },
+      features: {},
+      customizedSettings,
+    });
+
+  it('keeps well-formed settings, including names this build does not know', () => {
+    const settings = [{ setting: 'somethingNewer', value: 1, default: 2 }];
+    expect(parse(settings).customizedSettings).toEqual(settings);
+  });
+
+  it('drops only the entries it cannot read', () => {
+    const upload = { setting: 'attachmentMaxBytes', value: 5, default: 9 };
+    const parsed = parse([{ setting: 'x', value: true, default: false }, { value: 1 }, upload]);
+    expect(parsed.customizedSettings).toEqual([null, null, upload]);
+  });
+
+  it.each([null, 'x', { setting: 'x' }])('drops a list that is not a list: %j', (bad) => {
+    const parsed = parse(bad);
+    expect(parsed.customizedSettings).toBeUndefined();
+    expect(parsed.auth.oauthProviders).toEqual(['google']);
+  });
+
+  it('survives a failed poll, and clears on a server switch or a newer answer', () => {
+    const store = useClientConfigStore.getState();
+    const settings = [{ setting: 'attachmentMaxBytes', value: 5, default: 9 }];
+    const current = () => useClientConfigStore.getState().customizedSettings;
+
+    store.setServerCapabilities(parse(settings));
+    store.setServerCapabilities(null);
+    expect(current()).toEqual(settings);
+
+    store.setServerCapabilities(parse(undefined));
+    expect(current()).toBeUndefined();
+
+    store.setServerCapabilities(parse(settings));
+    store.resetForRuntimeServer();
+    expect(current()).toBeUndefined();
+  });
+
+  it('reads the group DM limit, and ignores one it cannot use', () => {
+    const { setServerCapabilities, resetForRuntimeServer } = useClientConfigStore.getState();
+    const limit = () => selectMaxGroupDMMembers(useClientConfigStore.getState());
+    const limitOf = (features: object) => {
+      setServerCapabilities(
+        ServerCapabilitiesSchema.parse({ auth: { oauthProviders: [] }, features })
+      );
+      return limit();
+    };
+
+    // Before the server has answered.
+    expect(limit()).toBe(10);
+
+    expect(limitOf({ maxGroupDMMembers: 25 })).toBe(25);
+    expect(limitOf({})).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 0 })).toBe(10);
+    expect(limitOf({ maxGroupDMMembers: 'many' })).toBe(10);
+
+    // One failed poll does not lower a limit the server already stated.
+    limitOf({ maxGroupDMMembers: 25 });
+    setServerCapabilities(null);
+    expect(limit()).toBe(25);
+    resetForRuntimeServer();
+    expect(limit()).toBe(10);
+  });
+});
+
+describe('memberManagement capability', () => {
+  const caps = (memberManagement: unknown) =>
+    ServerCapabilitiesSchema.parse({
+      auth: { oauthProviders: [] },
+      features: { memberManagement },
+    });
+
+  it('retains a numeric capability version so callers can explicitly gate version 1', () => {
+    expect(caps(1).features.memberManagement).toBe(1);
+    expect(caps(2).features.memberManagement).toBe(2);
+  });
+
+  it('rejects non-numeric capability values instead of treating them as support', () => {
+    expect(() => caps(true)).toThrow();
+    expect(() => caps('1')).toThrow();
+    expect(() => caps(-1)).toThrow();
   });
 });

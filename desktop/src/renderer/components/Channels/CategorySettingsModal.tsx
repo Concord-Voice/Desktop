@@ -1,3 +1,5 @@
+import { useEditorOverrides } from './useEditorOverrides';
+import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
 import React, { useEffect, useMemo } from 'react';
 import Modal from '../ui/Modal';
 import OverridePanel, { type OverrideUpsertArgs } from '../Permissions/OverridePanel';
@@ -38,6 +40,12 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   const scope: OverrideScope = { kind: 'category', id: category.id };
   const storeKey = overrideScopeKey(scope);
   const overrides: ChannelOverride[] = channelOverrides[storeKey] ?? [];
+  const negotiated = useCollectionPagesV1Enabled();
+  const readState = usePermissionStore((s) => s.overrideReadStates[storeKey]);
+  // Older servers render the existing editor immediately. A paged editor
+  // must never save a partial snapshot, including before the first effect.
+  const overrideReadState = readState ?? { status: 'idle' };
+  const overridesComplete = !negotiated || overrideReadState.status === 'complete';
   // Survives a close and reopen, unlike the panel's own write lock (#3406
   // review, round 6).
   const writesInFlight = usePermissionStore(
@@ -58,12 +66,10 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
   // reads the viewer's server permissions (spec D8).
   const serverPerms = usePermissionStore((s) => s.serverPermissions[serverId]);
 
+  const retryOverrides = useEditorOverrides(isOpen, serverId, category.id, fetchCategoryOverrides);
   useEffect(() => {
-    if (isOpen) {
-      fetchCategoryOverrides(category.id);
-      fetchRoles(serverId);
-    }
-  }, [isOpen, category.id, serverId, fetchCategoryOverrides, fetchRoles]);
+    if (isOpen) fetchRoles(serverId);
+  }, [isOpen, serverId, fetchRoles]);
 
   const handleUpsert = (...args: OverrideUpsertArgs) =>
     upsertCategoryOverride(category.id, ...args);
@@ -77,6 +83,24 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
       title={`Category Permissions — ${category.name}`}
       width="wide"
     >
+      {!overridesComplete && (
+        <div>
+          {overrideReadState.status === 'error' ? (
+            <div role="alert">
+              Permission overrides are unavailable until this list finishes loading.
+              {overrideReadState.retryAfter ? ` Retry after ${overrideReadState.retryAfter}.` : ''}
+            </div>
+          ) : (
+            <output aria-live="polite">Loading permission overrides…</output>
+          )}
+          {overrideReadState.status !== 'loading' && (
+            <button type="button" onClick={retryOverrides}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       <OverridePanel
         overrides={overrides}
         roles={roles}
@@ -85,6 +109,8 @@ const CategorySettingsModal: React.FC<CategorySettingsModalProps> = ({
         acceptedMask={overridableMask('category', advertised)}
         onUpsert={handleUpsert}
         onDelete={handleDelete}
+        disabled={!overridesComplete}
+        locked={!overridesComplete}
         writesInFlight={writesInFlight}
         stepUpPurpose="overrides.category_upsert"
         anyRankEnabled={anyRankEnabled}

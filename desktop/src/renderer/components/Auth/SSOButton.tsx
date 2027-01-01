@@ -13,25 +13,38 @@
 import './SSOButton.css';
 
 interface SSOButtonProps {
-  provider: 'google' | 'apple';
+  provider: 'google' | 'apple' | 'cvnet';
   onClick: () => void;
   disabled?: boolean;
+  label?: string;
 }
 
-export function SSOButton({ provider, onClick, disabled }: Readonly<SSOButtonProps>) {
-  const label = provider === 'google' ? 'Sign in with Google' : 'Sign in with Apple';
+function defaultLabel(provider: SSOButtonProps['provider']): string {
+  if (provider === 'google') return 'Sign in with Google';
+  if (provider === 'apple') return 'Sign in with Apple';
+  return 'Continue with Concord Voice';
+}
+
+function ProviderLogo({ provider }: Readonly<{ provider: SSOButtonProps['provider'] }>) {
+  if (provider === 'google') return <GoogleLogo />;
+  if (provider === 'apple') return <AppleLogo />;
+  return <CVNetLogo />;
+}
+
+export function SSOButton({ provider, onClick, disabled, label }: Readonly<SSOButtonProps>) {
+  const buttonLabel = label ?? defaultLabel(provider);
   return (
     <button
       type="button"
       className={`sso-button sso-button--${provider}`}
       onClick={onClick}
       disabled={disabled}
-      aria-label={label}
+      aria-label={buttonLabel}
     >
       <span className="sso-button__icon" aria-hidden="true">
-        {provider === 'google' ? <GoogleLogo /> : <AppleLogo />}
+        <ProviderLogo provider={provider} />
       </span>
-      <span className="sso-button__text">{label}</span>
+      <span className="sso-button__text">{buttonLabel}</span>
     </button>
   );
 }
@@ -85,6 +98,29 @@ function AppleLogo() {
       fill="currentColor"
     >
       <path d="M17.05 12.04c-.03-3.02 2.47-4.48 2.58-4.55-1.41-2.06-3.6-2.34-4.38-2.37-1.86-.19-3.64 1.1-4.59 1.1-.95 0-2.41-1.07-3.97-1.04-2.04.03-3.93 1.19-4.98 3.02-2.13 3.69-.54 9.16 1.52 12.16 1.01 1.47 2.21 3.12 3.78 3.06 1.52-.06 2.09-.98 3.93-.98 1.84 0 2.36.98 3.97.95 1.64-.03 2.68-1.49 3.68-2.97 1.16-1.7 1.64-3.35 1.66-3.43-.04-.02-3.18-1.22-3.21-4.84zM14.05 3.4c.84-1.02 1.4-2.43 1.25-3.84-1.21.05-2.67.81-3.54 1.82-.78.9-1.46 2.34-1.28 3.72 1.35.1 2.73-.69 3.57-1.7z" />
+    </svg>
+  );
+}
+
+/**
+ * CVNet logomark — simple geometric emblem inheriting `currentColor`.
+ */
+function CVNetLogo() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      xmlns="http://www.w3.org/2000/svg"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M15.2 9.2a4 4 0 1 0 0 5.6" />
     </svg>
   );
 }

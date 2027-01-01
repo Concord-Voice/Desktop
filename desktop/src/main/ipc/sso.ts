@@ -67,12 +67,15 @@
  */
 // `isIP` is imported as a NAMED binding, not a default `net` namespace: `net` is
 // already bound to Electron's `net` above/below, and a default import would shadow it.
+import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 
-import { shell } from 'electron';
+import { app, shell } from 'electron';
 
 import { getApiBaseUrl, PRODUCTION_API_BASE } from '../apiBaseUrl';
+import { firstPartyApiOrigin } from '../firstPartyOrigin';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from '../authResponse';
+import { authFetch } from '../authFetch';
 import {
   bindOwner,
   isOwnerCurrent,
@@ -92,6 +95,18 @@ import { loadGoogleClientSecret } from '../oauth/google/clientSecret';
 import { cancelActiveGoogleFlow, runGoogleSignIn } from '../oauth/google/googleFlow';
 import { googleTokenCall } from '../oauth/google/googleTokenCall';
 import { verifyGoogleIDToken } from '../oauth/google/idTokenVerifier';
+import { cancelActiveCVNetFlow, runCVNetSignIn } from '../oauth/cvnet/cvnetFlow';
+import {
+  resolveCVNetOAuthPolicy,
+  type CVNetOAuthRuntimePolicy,
+} from '../oauth/cvnet/cvnetOidcPolicy';
+import { cvnetTokenCall } from '../oauth/cvnet/cvnetTokenCall';
+import { verifyCVNetIDToken } from '../oauth/cvnet/idTokenVerifier';
+import {
+  PACKAGED_OAUTH_POLICY,
+  resolveGoogleOAuthPolicy,
+  type OAuthRuntimePolicy,
+} from '../oauth/hostedOAuthPolicy';
 import { isServerUserId } from '../../shared/serverUserId';
 import { normalizeSelfHostedUrl } from '../selfHostedProbe';
 import { isTier2DialApproved, isValidatedSelfHostedApiBase } from '../selfHostedProfile';
@@ -101,11 +116,14 @@ import type { MainSSOSignInResult } from '../oauth/ssoFlowShared';
 import { parsePhoneMfaOffer } from '../../shared/phoneMfaOffer';
 import type { CredentialOwner } from '../ipcContract';
 import type {
+  CVNetSSOIntent,
+  PendingSSOAgeAssurance,
   SSOCompleteLinkPayload,
   SSOCompleteMFAPayload,
   SSOCompleteRegistrationPayload,
   SSOCompletionErrorBody,
   SSOCompletionResult,
+  SSOProvider,
   SSOSignInResult,
 } from '../../shared/sso';
 import type { ConnectionId } from '../../shared/connectionIdentity';
@@ -115,6 +133,14 @@ import { registerIpc } from './registry';
 
 /** A connection service's own session fetch (`sessionFetchFor`). */
 type SessionFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Validate the optional invite code from the renderer. The value stays out of the error. */
+function parseServiceInviteCode(input: unknown): string | undefined {
+  if (input === undefined) return undefined;
+  const code = typeof input === 'string' ? input.trim() : '';
+  if (code.length === 0 || code.length > 256) throw new Error('Invalid service invite code');
+  return code;
+}
 
 /**
  * Resolves any fetch-input shape to its URL string — String(input) on a
@@ -173,7 +199,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 interface PendingSSOCompletion {
   apiBase: string;
   credentialOwner: CredentialOwner;
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   branch: 'new_user' | 'account_link';
   ssoToken: string;
   /** The connection document the sign-in ran for; stale once its generation moves. */
@@ -188,13 +214,23 @@ interface PendingSSOCompletion {
 interface PendingSSOMFA {
   apiBase: string;
   credentialOwner: CredentialOwner;
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   mfaChallengeToken: string;
+  existingAccountFallback?: true;
   /** The connection document the sign-in ran for; stale once its generation moves. */
   owner: OwnerBinding;
 }
 
-/** One Apple/Google sign-in, captured in the admission tick. */
+// Desktop#50: derived, single-use SSO age assurance held in main until the
+// renderer has an admitted session, unlocked E2EE key, and user id.
+interface PendingAgeAssuranceEntry {
+  apiBase: string;
+  credentialOwner: CredentialOwner;
+  owner: OwnerBinding;
+  assurance: PendingSSOAgeAssurance;
+}
+
+/** One Apple/Google/CVNet sign-in, captured in the admission tick. */
 interface SignInContext {
   readonly id: ConnectionId;
   readonly owner: OwnerBinding;
@@ -202,7 +238,7 @@ interface SignInContext {
   readonly custody: ProfileCustody;
   readonly fetch: SessionFetch;
   readonly apiBase: string;
-  readonly provider: 'google' | 'apple';
+  readonly provider: SSOProvider;
   readonly credentialOwner: CredentialOwner;
 }
 
@@ -220,6 +256,46 @@ let cachedGoogleClientSecret: string | undefined;
 function googleClientSecret(): string {
   cachedGoogleClientSecret ??= loadGoogleClientSecret();
   return cachedGoogleClientSecret;
+}
+
+function resolveMainOAuthPolicy(): OAuthRuntimePolicy {
+  // Fail closed: treat packaged builds or missing `app` mocks as packaged.
+  if (app?.isPackaged !== false) {
+    return PACKAGED_OAUTH_POLICY;
+  }
+  return {
+    isPackaged: false,
+    devFirstPartyOrigin: firstPartyApiOrigin(),
+    devAppleClientId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+    devGoogleClientId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+    devAppleRedirectUri: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+  };
+}
+
+function resolveMainCVNetOAuthPolicy(): CVNetOAuthRuntimePolicy {
+  if (app?.isPackaged !== false) {
+    return PACKAGED_OAUTH_POLICY;
+  }
+  return {
+    ...resolveMainOAuthPolicy(),
+    devCvnetAuthorizeOrigin: process.env.CONCORD_DEV_CVNET_AUTHORIZE_ORIGIN,
+  };
+}
+
+function parseCVNetSignInOptions(input: unknown): {
+  intent: CVNetSSOIntent;
+  serviceInviteCode?: string;
+} {
+  if (!isRecord(input)) throw new Error('Invalid CVNet SSO options');
+  if (input.intent !== 'sign_in' && input.intent !== 'create') {
+    throw new Error('Invalid CVNet SSO intent');
+  }
+  if (input.intent === 'sign_in' && input.serviceInviteCode !== undefined) {
+    throw new Error('Service invite code is not allowed for sign_in intent');
+  }
+  const serviceInviteCode =
+    input.intent === 'create' ? parseServiceInviteCode(input.serviceInviteCode) : undefined;
+  return { intent: input.intent, serviceInviteCode };
 }
 
 export function approvedApiBase(value: unknown): string | null {
@@ -254,13 +330,21 @@ function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
-function isProvider(value: unknown): value is 'google' | 'apple' {
+function isLinkableProvider(value: unknown): value is 'google' | 'apple' {
   return value === 'google' || value === 'apple';
+}
+
+function isProvider(value: unknown): value is SSOProvider {
+  return isLinkableProvider(value) || value === 'cvnet';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+/** 32 bytes in base64url. Keeps a password from going out in place of the login secret. */
+const isLoginSecret = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 
 function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegistrationPayload {
   return (
@@ -268,19 +352,23 @@ function isCompleteRegistrationPayload(value: unknown): value is SSOCompleteRegi
     isProvider(value.provider) &&
     isBoundedString(value.ssoToken, 8192) &&
     isBoundedString(value.username, 128) &&
-    isBoundedString(value.passphrase, 1024) &&
+    isLoginSecret(value.auth) &&
+    isBoundedString(value.credentialDescriptor, 1024) &&
     isBoundedString(value.wrappedPrivateKey, 16_384) &&
     isBoundedString(value.keyDerivationSalt, 1024) &&
-    isBoundedString(value.publicKey, 8192)
+    isBoundedString(value.publicKey, 8192) &&
+    value.termsAccepted === true &&
+    value.privacyAccepted === true &&
+    (value.ageAcknowledged === undefined || typeof value.ageAcknowledged === 'boolean')
   );
 }
 
 function isCompleteLinkPayload(value: unknown): value is SSOCompleteLinkPayload {
   return (
     isRecord(value) &&
-    isProvider(value.provider) &&
+    isLinkableProvider(value.provider) &&
     isBoundedString(value.ssoToken, 8192) &&
-    isBoundedString(value.password, 1024)
+    isLoginSecret(value.auth)
   );
 }
 
@@ -384,6 +472,7 @@ function sanitizeCompletionErrorBody(value: unknown): SSOCompletionErrorBody | u
   if (!isRecord(value)) return undefined;
   const body: SSOCompletionErrorBody = {};
   if (isBoundedString(value.error_code, 256)) body.error_code = value.error_code;
+  if (value.credential_upgrade_required === true) body.credential_upgrade_required = true;
   if (isBoundedString(value.error, 2048)) body.error = value.error;
   if (isBoundedString(value.detail, 4096)) body.detail = value.detail;
   if (
@@ -429,6 +518,7 @@ async function revokeExplicitSession(
     await guardedRequest(`${apiBase}/api/v1/auth/logout`, {
       method: 'POST',
       headers,
+      maxRedirects: 0,
       // Same split as the probe: origin trust admitted this apiBase for credential
       // custody, but dialling a tier-2 address needs consent taken AT tier 2.
       isOriginApproved: (origin) => isTier2DialApproved(origin),
@@ -484,12 +574,16 @@ async function revokeCookieBoundSession(
 ): Promise<void> {
   if (!sessionId || !UUID_PATTERN.test(sessionId)) return;
   try {
-    await fetchFn(`${apiBase}/api/v1/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Session-ID': sessionId },
-      signal: AbortSignal.timeout(COOKIE_SESSION_REVOKE_TIMEOUT_MS),
-    });
+    await authFetch(
+      apiBase,
+      '/api/v1/auth/logout',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Session-ID': sessionId },
+      },
+      { fetchFn, timeoutMs: COOKIE_SESSION_REVOKE_TIMEOUT_MS }
+    );
   } catch {
     // Best effort; the session ID + cookie hash match prevents successor revoke.
   }
@@ -550,13 +644,15 @@ function ownerNow(sender: ConnectionSender): OwnerBinding {
 export function registerSSOIPC(): void {
   const pendingCompletion = new Map<ConnectionId, PendingSSOCompletion>();
   const pendingMFA = new Map<ConnectionId, PendingSSOMFA>();
+  const pendingAgeAssurance = new Map<ConnectionId, PendingAgeAssuranceEntry>();
   // A newer sign-in on the same connection supersedes an older one still in flight.
   const signInGeneration = new Map<ConnectionId, number>();
   // The connection that started the provider flow now in flight (one per provider
   // module); only it may cancel that flow.
-  const flowOwner: Record<'apple' | 'google', ConnectionId | null> = {
+  const flowOwner: Record<SSOProvider, ConnectionId | null> = {
     apple: null,
     google: null,
+    cvnet: null,
   };
 
   const discardPendingCompletion = (id: ConnectionId, completion: PendingSSOCompletion): void => {
@@ -565,6 +661,11 @@ export function registerSSOIPC(): void {
   const discardPendingMFA = (id: ConnectionId, mfa: PendingSSOMFA): void => {
     if (pendingMFA.get(id) === mfa) pendingMFA.delete(id);
   };
+  const discardPendingAgeAssurance = (id: ConnectionId, credentialOwner: CredentialOwner): void => {
+    if (pendingAgeAssurance.get(id)?.credentialOwner === credentialOwner) {
+      pendingAgeAssurance.delete(id);
+    }
+  };
 
   // Any advance (new document, renderer gone, credential event, disposal) makes every
   // owner binding of that connection stale, so the fences below already refuse what
@@ -572,17 +673,19 @@ export function registerSSOIPC(): void {
   onGenerationAdvanced((id, _from, _to, reason) => {
     pendingCompletion.delete(id);
     pendingMFA.delete(id);
+    pendingAgeAssurance.delete(id);
     if (reason === 'disposed') signInGeneration.delete(id);
     // After ANY advance the owner's flow can never finish usefully (its finish is fenced
     // by isLive), so end it and release the provider now rather than at its 5-minute
     // timeout: signIn refuses every other connection while this one owns it. Safe for
     // the flow's own reserve, whose 'credential-start' advance fires before signIn sets
     // flowOwner. A stale signIn's finally then no longer matches and leaves it alone.
-    for (const p of ['apple', 'google'] as const) {
+    for (const p of ['apple', 'google', 'cvnet'] as const) {
       if (flowOwner[p] !== id) continue;
       flowOwner[p] = null;
       if (p === 'apple') cancelActiveAppleFlow();
-      else cancelActiveGoogleFlow();
+      else if (p === 'google') cancelActiveGoogleFlow();
+      else cancelActiveCVNetFlow();
     }
     const loopback = active.get(id);
     if (loopback) {
@@ -593,6 +696,20 @@ export function registerSSOIPC(): void {
 
   const isLive = (ctx: SignInContext): boolean =>
     isOwnerCurrent(ctx.owner) && signInGeneration.get(ctx.id) === ctx.signIn;
+
+  const recordPendingAgeAssurance = (
+    ctx: SignInContext,
+    credentialOwner: CredentialOwner,
+    assurance: PendingSSOAgeAssurance | undefined
+  ): void => {
+    if (!assurance) return;
+    pendingAgeAssurance.set(ctx.id, {
+      apiBase: ctx.apiBase,
+      credentialOwner,
+      owner: ctx.owner,
+      assurance,
+    });
+  };
 
   const finishSignIn = async (
     result: MainSSOSignInResult,
@@ -625,11 +742,13 @@ export function registerSSOIPC(): void {
         return { kind: 'error', code: 'sso_cancelled' };
       }
       pendingCompletion.delete(id);
+      recordPendingAgeAssurance(ctx, storedOwner, result.ageAssurance);
       return {
         kind: 'tokens',
         accessToken: result.accessToken,
         sessionId: result.sessionId,
         credentialOwner: storedOwner,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
       };
     }
 
@@ -642,7 +761,9 @@ export function registerSSOIPC(): void {
         ssoToken: result.ssoToken,
         owner: ctx.owner,
       });
-      return result;
+      recordPendingAgeAssurance(ctx, credentialOwner, result.ageAssurance);
+      const { ageAssurance: _stripped, ...rendererResult } = result;
+      return rendererResult;
     }
 
     if (result.kind === 'mfa_challenge') {
@@ -657,9 +778,12 @@ export function registerSSOIPC(): void {
         credentialOwner,
         provider: ctx.provider,
         mfaChallengeToken: result.mfaChallengeToken,
+        ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
         owner: ctx.owner,
       });
-      return { ...result, credentialOwner };
+      recordPendingAgeAssurance(ctx, credentialOwner, result.ageAssurance);
+      const { ageAssurance: _stripped, ...rendererResult } = result;
+      return { ...rendererResult, credentialOwner };
     }
 
     // Terminal error (the only remaining kind): revoke the cookie-bound session
@@ -667,18 +791,28 @@ export function registerSSOIPC(): void {
     // the pre-credential key staging path. A connection that moved on during the
     // revoke keeps its reservation; sso:abandonReservation releases an orphan.
     await revokeCookieBoundSession(ctx.fetch, apiBase, cookieBoundSessionId);
-    if (isLive(ctx)) custody.clearTokensIfOwner(credentialOwner);
+    if (isLive(ctx)) {
+      discardPendingAgeAssurance(id, credentialOwner);
+      custody.clearTokensIfOwner(credentialOwner);
+    }
     return result;
   };
 
   const controlPlaneFetch = (
     fetchFn: SessionFetch,
+    apiBase: string,
     sessionUrl: string,
     onSession: (sessionId: string | null) => void
   ): typeof fetch =>
     (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = resolveFetchUrl(input);
-      const response = await fetchFn(url, { ...init, credentials: 'include' });
+      const { redirect: _ignoredRedirect, ...restInit } = init ?? {};
+      const response = await authFetch(
+        apiBase,
+        url,
+        { ...restInit, credentials: 'include' },
+        { fetchFn }
+      );
       if (url === sessionUrl && response.ok) onSession(captureSessionId(response));
       return response;
     }) as typeof fetch;
@@ -729,6 +863,7 @@ export function registerSSOIPC(): void {
     ) {
       await revokeRefusedSessions(fetchFn, completion.apiBase, cookieBoundSessionId, body);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       if (isOwnerCurrent(completion.owner)) {
         custody.clearTokensIfOwner(completion.credentialOwner);
       }
@@ -741,6 +876,7 @@ export function registerSSOIPC(): void {
       pendingCompletion.get(id) !== completion
     ) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     pendingMFA.set(id, {
@@ -758,28 +894,31 @@ export function registerSSOIPC(): void {
     sender: ConnectionSender,
     completion: PendingSSOCompletion,
     endpoint: 'complete-registration' | 'complete-link',
-    requestBody: Record<string, string>
+    requestBody: Record<string, unknown>
   ): Promise<SSOCompletionResult> => {
     const id = sender.ref.connectionId;
     const { custody } = sender;
     const fetchFn = sessionFetchFor(sender.service);
     if (!custody.credentialOwnerIsCurrent(completion.credentialOwner)) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
     const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetchFn(
-        `${completion.apiBase}/api/v1/auth/sso/${completion.provider}/${endpoint}`,
+      response = await authFetch(
+        completion.apiBase,
+        `/api/v1/auth/sso/${completion.provider}/${endpoint}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify(requestBody),
           signal,
-        }
+        },
+        { fetchFn }
       );
     } catch {
       return { kind: 'error', status: 0, code: `sso_${endpoint}_failed` };
@@ -789,6 +928,7 @@ export function registerSSOIPC(): void {
     const body = await responseJson(response, signal);
     if (await revokeIfSuperseded(completion.owner, fetchFn, completion.apiBase, response, body)) {
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     if (!response.ok) {
@@ -811,6 +951,7 @@ export function registerSSOIPC(): void {
       // A token pair that fails strict parsing is still a live session.
       await revokeRefusedSessions(fetchFn, completion.apiBase, cookieBoundSessionId, body);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       if (isOwnerCurrent(completion.owner)) custody.clearTokensIfOwner(completion.credentialOwner);
       return { kind: 'error', status: 502, code: 'sso_session_rejected' };
     }
@@ -829,6 +970,7 @@ export function registerSSOIPC(): void {
       await revokeCookieBoundSession(fetchFn, completion.apiBase, cookieBoundSessionId);
       await revokeExplicitSession(completion.apiBase, tokens);
       discardPendingCompletion(id, completion);
+      discardPendingAgeAssurance(id, completion.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -855,29 +997,35 @@ export function registerSSOIPC(): void {
     const fetchFn = sessionFetchFor(sender.service);
     if (!custody.credentialOwnerIsCurrent(mfa.credentialOwner)) {
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
     const signal = AbortSignal.timeout(SSO_MFA_VERIFY_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetchFn(`${mfa.apiBase}/api/v1/auth/mfa/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          // Same device-binding header the renderer sent pre-#2424; main now
-          // owns the POST, so it supplies the machine id for this apiBase.
-          'X-Machine-Id': getMachineId(mfa.apiBase),
+      response = await authFetch(
+        mfa.apiBase,
+        '/api/v1/auth/mfa/verify',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            // Same device-binding header the renderer sent pre-#2424; main now
+            // owns the POST, so it supplies the machine id for this apiBase.
+            'X-Machine-Id': getMachineId(mfa.apiBase),
+          },
+          credentials: 'include',
+          body: JSON.stringify(requestBody),
+          // The renderer disables the challenge's Cancel while this proof is in
+          // flight, so it must settle. The bound lives HERE, where the
+          // credential is stored: a renderer-side timeout cannot stop main from
+          // storing a late credential that no session admits (#3423). It covers
+          // the body read too; a cut body parses to null and stores nothing.
+          signal,
         },
-        credentials: 'include',
-        body: JSON.stringify(requestBody),
-        // The renderer disables the challenge's Cancel while this proof is in
-        // flight, so it must settle. The bound lives HERE, where the
-        // credential is stored: a renderer-side timeout cannot stop main from
-        // storing a late credential that no session admits (#3423). It covers
-        // the body read too; a cut body parses to null and stores nothing.
-        signal,
-      });
+        { fetchFn, timeoutMs: SSO_MFA_VERIFY_TIMEOUT_MS }
+      );
     } catch {
       return { kind: 'error', status: 0, code: 'sso_mfa_verify_failed' };
     }
@@ -886,6 +1034,7 @@ export function registerSSOIPC(): void {
     const body = await responseJson(response, signal);
     if (await revokeIfSuperseded(mfa.owner, fetchFn, mfa.apiBase, response, body)) {
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
     if (!response.ok) {
@@ -904,6 +1053,7 @@ export function registerSSOIPC(): void {
       // A token pair that fails strict parsing is still a live session.
       await revokeRefusedSessions(fetchFn, mfa.apiBase, cookieBoundSessionId, body);
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       if (isOwnerCurrent(mfa.owner)) custody.clearTokensIfOwner(mfa.credentialOwner);
       return { kind: 'error', status: 502, code: 'sso_session_rejected' };
     }
@@ -922,6 +1072,7 @@ export function registerSSOIPC(): void {
       await revokeCookieBoundSession(fetchFn, mfa.apiBase, cookieBoundSessionId);
       await revokeExplicitSession(mfa.apiBase, tokens);
       discardPendingMFA(id, mfa);
+      discardPendingAgeAssurance(id, mfa.credentialOwner);
       return { kind: 'error', status: 409, code: 'sso_cancelled' };
     }
 
@@ -931,6 +1082,7 @@ export function registerSSOIPC(): void {
       accessToken: tokens.accessToken,
       sessionId: tokens.sessionId,
       credentialOwner: storedOwner,
+      ...(mfa.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
     };
   };
 
@@ -942,14 +1094,16 @@ export function registerSSOIPC(): void {
   const signIn = async (
     sender: ConnectionSender,
     requestedApiBase: unknown,
-    provider: 'apple' | 'google',
+    provider: SSOProvider,
     run: (
       apiBase: string,
       fetchFn: SessionFetch,
       onSession: (id: string | null) => void
     ) => Promise<MainSSOSignInResult>
   ): Promise<SSOSignInResult> => {
-    const channel = provider === 'apple' ? 'sso:appleSignIn' : 'sso:googleSignIn';
+    let channel = 'sso:googleSignIn';
+    if (provider === 'apple') channel = 'sso:appleSignIn';
+    else if (provider === 'cvnet') channel = 'sso:cvnetSignIn';
     const checked = senderApiBase(sender, requestedApiBase);
     if (!checked.ok) {
       // Fixed vocabulary; the supplied value is never echoed.
@@ -981,6 +1135,7 @@ export function registerSSOIPC(): void {
     signInGeneration.set(id, ctx.signIn);
     pendingCompletion.delete(id);
     pendingMFA.delete(id);
+    pendingAgeAssurance.delete(id);
     flowOwner[provider] = id;
     let cookieBoundSessionId: string | null = null;
     let result: MainSSOSignInResult;
@@ -997,20 +1152,34 @@ export function registerSSOIPC(): void {
   };
 
   /** Only the connection whose flow is in flight may cancel it (nothing in flight: a no-op). */
-  const cancelFlow = (sender: ConnectionSender, provider: 'apple' | 'google'): void => {
+  const cancelFlow = (sender: ConnectionSender, provider: SSOProvider): void => {
     const owner = flowOwner[provider];
     if (owner !== null && owner !== sender.ref.connectionId) return;
     if (provider === 'apple') cancelActiveAppleFlow();
-    else cancelActiveGoogleFlow();
+    else if (provider === 'google') cancelActiveGoogleFlow();
+    else cancelActiveCVNetFlow();
   };
 
   registerIpc(
     'sso:startLoopback',
     'connection-bound',
-    async (sender) => {
+    async (sender, _event, requestedState?: unknown) => {
+      let expectedState: string;
+      if (requestedState === undefined) {
+        expectedState = randomBytes(32).toString('base64url');
+      } else if (
+        typeof requestedState === 'string' &&
+        requestedState.length >= 16 &&
+        requestedState.length <= 512 &&
+        /^[A-Za-z0-9._~-]+$/.test(requestedState)
+      ) {
+        expectedState = requestedState;
+      } else {
+        throw new Error('sso:startLoopback: invalid expectedState');
+      }
       const id = sender.ref.connectionId;
       const owner = ownerNow(sender);
-      const handle = await startLoopback();
+      const handle = await startLoopback({ expectedState: () => expectedState });
       // Auto-cleanup if the promise settles outside an awaitCallback call —
       // e.g. the loopback timed out before the renderer wired up the await,
       // or a stale entry from a flow the renderer abandoned without sending
@@ -1028,7 +1197,7 @@ export function registerSSOIPC(): void {
       const superseded = active.get(id);
       active.set(id, { handle, owner });
       superseded?.handle.close();
-      return { port: handle.port, redirectURI: handle.redirectURI };
+      return { port: handle.port, redirectURI: handle.redirectURI, state: expectedState };
     },
     { refusal: rejectUntrusted('sso:startLoopback') }
   );
@@ -1098,10 +1267,15 @@ export function registerSSOIPC(): void {
       return completeSSO(sender, completion, 'complete-registration', {
         sso_token: payload.ssoToken,
         username: payload.username,
-        password: payload.passphrase,
+        password: payload.auth,
+        credential_descriptor: payload.credentialDescriptor,
+        key_derivation_alg: 'split-auth-wrap-v1',
         wrapped_private_key: payload.wrappedPrivateKey,
         key_derivation_salt: payload.keyDerivationSalt,
         public_key: payload.publicKey,
+        terms_accepted: payload.termsAccepted,
+        privacy_accepted: payload.privacyAccepted,
+        ...(payload.ageAcknowledged === true ? { age_acknowledged: true } : {}),
       });
     },
     { refusal: rejectUntrusted('sso:completeRegistration') }
@@ -1136,7 +1310,7 @@ export function registerSSOIPC(): void {
       }
       return completeSSO(sender, completion, 'complete-link', {
         sso_token: payload.ssoToken,
-        password: payload.password,
+        password: payload.auth,
       });
     },
     { refusal: rejectUntrusted('sso:completeLink') }
@@ -1215,6 +1389,7 @@ export function registerSSOIPC(): void {
       if (released) {
         pendingCompletion.delete(sender.ref.connectionId);
         pendingMFA.delete(sender.ref.connectionId);
+        pendingAgeAssurance.delete(sender.ref.connectionId);
       }
       return released;
     },
@@ -1226,14 +1401,53 @@ export function registerSSOIPC(): void {
     }
   );
 
+  // Desktop#50: single-use, zero-argument handoff of main-derived SSO age
+  // assurance. Synchronous (no await) so admission, pre-completion fencing,
+  // deletion, and field-copy execute atomically.
+  registerIpc(
+    'sso:consumePendingAgeAssurance',
+    'connection-bound',
+    (sender, event): Promise<PendingSSOAgeAssurance | null> => {
+      const id = sender.ref.connectionId;
+      const entry = pendingAgeAssurance.get(id);
+      if (!entry) return Promise.resolve(null);
+      // Pre-completion fence: do not consume while registration, link, or MFA
+      // for this connection is still in flight.
+      if (pendingCompletion.has(id) || pendingMFA.has(id)) return Promise.resolve(null);
+      pendingAgeAssurance.delete(id);
+      if (
+        requireOwner(event, entry.owner) === null ||
+        !sender.custody.credentialOwnerIsCurrent(entry.credentialOwner) ||
+        entry.apiBase !== sender.service.origin
+      ) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve({
+        provider: entry.assurance.provider,
+        validAge: entry.assurance.validAge,
+        nsfwAuth: entry.assurance.nsfwAuth,
+        assuredDate: entry.assurance.assuredDate,
+        subHash: entry.assurance.subHash,
+        ...(entry.assurance.parentalSupervision !== undefined
+          ? { parentalSupervision: entry.assurance.parentalSupervision }
+          : {}),
+      });
+    },
+    { refusal: rejectUntrusted('sso:consumePendingAgeAssurance') }
+  );
+
   registerIpc(
     'sso:appleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) =>
-        runAppleSignIn({
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'apple', (apiBase, fetchFn, onSession) => {
+        const oauthPolicy = resolveMainOAuthPolicy();
+        return runAppleSignIn({
           apiBase,
+          serviceInviteCode,
+          oauthPolicy,
           // The service's own session fetch + credentials:'include' (NOT Node's
           // fetch): the /session response sets the refresh-token cookie, which must
           // land in this connection's jar — the SAME jar its renderer's /auth/refresh
@@ -1242,6 +1456,7 @@ export function registerSSOIPC(): void {
           // Plan deviation D2.
           controlPlaneFetch: controlPlaneFetch(
             fetchFn,
+            apiBase,
             `${apiBase}/api/v1/auth/sso/apple/session`,
             onSession
           ),
@@ -1261,8 +1476,9 @@ export function registerSSOIPC(): void {
           signClientSecret,
           appleTokenCall,
           verifyIdToken: verifyAppleIDToken,
-        })
-      ),
+        });
+      });
+    },
     { refusal: rejectUntrusted('sso:appleSignIn') }
   );
 
@@ -1275,19 +1491,27 @@ export function registerSSOIPC(): void {
     'sso:googleSignIn',
     // Foreground primary only (RT2): a hidden view must not open a consent tab.
     'app-global-mutate',
-    (sender, _event, requestedApiBase: unknown) =>
-      signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) =>
-        runGoogleSignIn({
+    async (sender, _event, requestedApiBase: unknown, requestedInvite?: unknown) => {
+      const serviceInviteCode = parseServiceInviteCode(requestedInvite);
+      return signIn(sender, requestedApiBase, 'google', (apiBase, fetchFn, onSession) => {
+        const oauthPolicy = resolveMainOAuthPolicy();
+        const googlePolicy = resolveGoogleOAuthPolicy(apiBase, oauthPolicy);
+        let clientSecret: string | undefined;
+        if (googlePolicy?.kind === 'hosted') {
+          clientSecret = googleClientSecret();
+        } else if (googlePolicy?.kind === 'dev_first_party') {
+          clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP?.trim() || undefined;
+        }
+        return runGoogleSignIn({
           apiBase,
-          // Embedded non-confidential client_secret (Google native-app guidance);
-          // client_id is NOT supplied here — googleFlow parses it from the
-          // server-built authorize URL (sourced from the control-plane's
-          // GOOGLE_CLIENT_ID config).
-          clientSecret: googleClientSecret(),
+          serviceInviteCode,
+          oauthPolicy,
+          clientSecret,
           // The service's session fetch + credentials:'include' so /session's
           // refresh-token cookie lands in this connection's jar (parity with Apple).
           controlPlaneFetch: controlPlaneFetch(
             fetchFn,
+            apiBase,
             `${apiBase}/api/v1/auth/sso/google/session`,
             onSession
           ),
@@ -1302,12 +1526,72 @@ export function registerSSOIPC(): void {
           startLoopback,
           googleTokenCall,
           verifyIdToken: verifyGoogleIDToken,
-        })
-      ),
+        });
+      });
+    },
     { refusal: rejectUntrusted('sso:googleSignIn') }
   );
 
   registerIpc('sso:googleCancel', 'connection-bound', (sender) => cancelFlow(sender, 'google'), {
+    method: 'on',
+    refusal: ignoreRefused,
+  });
+
+  registerIpc(
+    'sso:cvnetSignIn',
+    // Foreground primary only: a hidden view must not open the OS browser consent tab.
+    'app-global-mutate',
+    async (sender, _event, requestedApiBase: unknown, requestedOptions: unknown) => {
+      if (sender.service.kind !== 'selfhost') {
+        return { kind: 'error', code: 'sso_initiate_failed' } satisfies SSOSignInResult;
+      }
+      const options = parseCVNetSignInOptions(requestedOptions);
+      const oauthPolicy = resolveMainCVNetOAuthPolicy();
+      return signIn(sender, requestedApiBase, 'cvnet', (apiBase, fetchFn, onSession) => {
+        const pinnedPolicy = resolveCVNetOAuthPolicy(apiBase, oauthPolicy);
+        const pinnedAuthorizeOrigin = pinnedPolicy
+          ? new URL(pinnedPolicy.authorizeEndpoint).origin
+          : null;
+        return runCVNetSignIn({
+          apiBase,
+          intent: options.intent,
+          serviceInviteCode: options.serviceInviteCode,
+          oauthPolicy,
+          controlPlaneFetch: controlPlaneFetch(
+            fetchFn,
+            apiBase,
+            `${apiBase}/api/v1/auth/sso/cvnet/session`,
+            onSession
+          ),
+          // CVNet OP /token is cookie-less by design — plain global fetch.
+          cvnetFetch: fetch,
+          openExternal: async (url: string) => {
+            let parsed: URL;
+            try {
+              parsed = new URL(url);
+            } catch {
+              throw new Error('sso_initiate_failed');
+            }
+            if (pinnedAuthorizeOrigin === null || parsed.origin !== pinnedAuthorizeOrigin) {
+              throw new Error('sso_initiate_failed');
+            }
+            const isLoopbackDev =
+              pinnedPolicy?.allowInsecureDevAuthorize === true && parsed.protocol === 'http:';
+            if (parsed.protocol !== 'https:' && !isLoopbackDev) {
+              throw new Error('sso_initiate_failed');
+            }
+            await shell.openExternal(parsed.toString());
+          },
+          startLoopback,
+          cvnetTokenCall,
+          verifyIdToken: verifyCVNetIDToken,
+        });
+      });
+    },
+    { refusal: rejectUntrusted('sso:cvnetSignIn') }
+  );
+
+  registerIpc('sso:cvnetCancel', 'connection-bound', (sender) => cancelFlow(sender, 'cvnet'), {
     method: 'on',
     refusal: ignoreRefused,
   });

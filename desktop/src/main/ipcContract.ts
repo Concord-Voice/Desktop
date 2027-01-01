@@ -4,6 +4,11 @@ import type {
   GenerationReason,
   ServiceId,
 } from '../shared/connectionIdentity';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
+import type {
+  CompatibilityRefusalReason,
+  CompatibilityRequiredFloors,
+} from '../shared/serviceCompatibility';
 
 /**
  * IPC Contract Version — the compatibility boundary between shell and renderer.
@@ -413,8 +418,134 @@ import type {
  *        `stripTrackingParams`, and `LinkPreviewData` gains optional `kind`,
  *        `mediaMeta`, and `media` (`blob:`-rendered audio/video/image). Additive
  *        payload fields only; `SPA_MIN_CONTRACT` stays 19.
+ * - v43: Security-key window: `webauthn:ceremony` (`app-global-mutate`, foreground
+ *        primary) runs one WebAuthn ceremony in a small modal window on the server's
+ *        https origin, because Chromium refuses WebAuthn on `app://` and
+ *        `spa-cache://`; `webauthn:cancel` (`connection-bound`, owner only) closes it.
+ *        Main derives the relying party from the sender's binding. The renderer
+ *        feature-detects `electron?.webauthn`, so a shell below 43 keeps today's
+ *        refusal. `SPA_MIN_CONTRACT` stays 19.
+ * - v44: Call pop-out rebuilt as a display-only child window. The renderer opens it
+ *        with `window.open('', 'concord-pip:<id>')`, which main admits or denies, so
+ *        opening needs no channel. Adds `pip:return` (`app-global-mutate`: only the
+ *        connection in front, and it never switches connections) and moves
+ *        `pip:setAlwaysOnTop` to `connection-bound` with a boolean reply; both sit
+ *        under `electron.pip`. Removes `pip:open`, `pip:close`, `pip:session`, the
+ *        `pip:opened` / `pip:closed` pushes and their bridge methods. The renderer
+ *        feature-detects `electron.pip.setAlwaysOnTop`, and an older renderer finds
+ *        no `openPipWindow` and hides its pop-out buttons. `SPA_MIN_CONTRACT` stays 19.
+ * - v45: Update channel selector (#95): replaces `update:getAllowPrerelease` and
+ *        `update:setAllowPrerelease` with `update:getChannel` (`app-global-read`),
+ *        `update:setChannel` (`app-global-mutate`), and `update:channelChanged`
+ *        push event. The renderer feature-detects `electron?.getUpdateChannel`,
+ *        `setUpdateChannel`, and `onUpdateChannelChanged`, so pre-45 shells degrade
+ *        cleanly. `SPA_MIN_CONTRACT` stays 19.
+ * - v46: Splash-screen auto-update & hybrid post-update voice recovery: adds
+ *        `update:getAutoUpdate` (`app-global-read`), `update:setAutoUpdate`
+ *        (`app-global-mutate`), `update:autoUpdateChanged` push event,
+ *        `update:getReleaseNotes` (`app-global-read`),
+ *        `voice:savePendingUpdateRejoin` (`connection-bound`),
+ *        `voice:consumePendingUpdateRejoin` (`connection-bound`), and closed-enum
+ *        `tray:action` kind `'confirm-update-restart'`. Remote/older SPAs degrade
+ *        cleanly with optional chaining. `SPA_MIN_CONTRACT` stays 19.
+ * - v47: Main-issued registration nonce binding for staged E2EE keys and
+ *        `apiBase` in `auth:restoreSession` replies: added
+ *        `auth:stageRegistrationE2EEKeys` (`connection-bound`), returning
+ *        `{ ok: true; registrationNonce: string } | { ok: false }`, and
+ *        optional `registrationNonce` on `auth:storeRefreshToken`. Legacy
+ *        `auth:storeE2EEKeys` stays registered and returns `false` so pre-v47
+ *        SPAs degrade safely to session-only keys. `SPA_MIN_CONTRACT` stays 19.
+ * - v48: SSO age assurance custody handoff (Desktop #50): adds zero-argument
+ *        `sso:consumePendingAgeAssurance` (`connection-bound`). Main evaluates
+ *        any provider age signal immediately, discards the raw token/bounds/`sub`,
+ *        and holds only derived booleans + non-sensitive metadata until E2EE and
+ *        user identity are ready. Additive; renderer feature-detects so pre-48
+ *        shells degrade cleanly to DOB attestation. `SPA_MIN_CONTRACT` stays 19.
+ * - v49: Self-hosted service identity and compatibility negotiation
+ *        (Self-Hosted#112). Adds `connection:serviceDescriptor`
+ *        (`connection-bound`), accepts `SelfHostedProbeInput` (`string |
+ *        { url, port?, replaceIdentity? }`) on `selfHosted:probeServer`, adds
+ *        `status: 'incompatible'` and optional `descriptor` on
+ *        `SelfHostedProbeResult`, and adds `'incompatible' |
+ *        'service-identity-mismatch'` to `ConnectionCreateResult` refusals.
+ *        `SPA_MIN_CONTRACT` stays 19.
+ * - v50: Shared Connections manager (Desktop#88). Adds six foreground-only
+ *        (`app-global-mutate`) channels: `connection:list`, `connection:open`,
+ *        `connection:checkReachability`, `connection:setLabel`,
+ *        `connection:clearSignIn`, and `connection:forget`. Renderer
+ *        feature-detects each method so `SPA_MIN_CONTRACT` stays 19.
+ * - v51: Split login credential (ADR-0051 in Self-Hosted). Adds `credential:claimRealm`,
+ *        `credential:confirmNewAccount` and `credential:resetAccountMemory`
+ *        (`app-global-mutate`),
+ *        `credential:recallAccount` and `credential:rememberAccount` (`connection-bound`).
+ *        A shell without them cannot check the identity of a server, so the renderer
+ *        does not sign in there with a password. `sso:completeRegistration` takes `auth`
+ *        and `credentialDescriptor`, and `sso:completeLink` takes `auth`, where both took
+ *        the password. Main refuses any other form, so neither can carry a password.
+ * - v52: Invite codes for provider sign-up. `sso:googleSignIn` and
+ *        `sso:appleSignIn` accept an optional second argument, the
+ *        self-hosted service invite code. Older shells ignore it, so
+ *        `SPA_MIN_CONTRACT` stays 51.
+ * - v53: `auth:refreshToken`'s `RefreshResult` gains optional `rejected`: the
+ *        server refused the refresh token (401/403), so a retry cannot succeed.
+ *        Without it the renderer keeps retrying a refused chat connection, now
+ *        with a refresh at most every 10 s, so `SPA_MIN_CONTRACT` stays 51.
+ * - v54: Consented service-scoped CVNet SSO for self-hosted connections
+ *        (Desktop#90). Adds `sso:cvnetSignIn` (`app-global-mutate`, self-hosted
+ *        only) and `sso:cvnetCancel` (`connection-bound`, owner-only); widens
+ *        `sso:completeRegistration` (with optional `ageAcknowledged`) and
+ *        `sso:completeMFA` to accept `'cvnet'`; adds optional
+ *        `existingAccountFallback` on sign-in/MFA completion results.
+ *        `sso:completeLink` continues to reject `'cvnet'`. Additive and
+ *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
+ * - v55: Unified owner-tagged presentation index (Desktop#89). Adds
+ *        `presentation:publish` (`connection-bound`),
+ *        `presentation:getSnapshot` (`connection-bound`),
+ *        `presentation:activateTarget` (`app-global-mutate`),
+ *        `presentation:notify` (`connection-bound`), and the
+ *        `presentation:updated` / `presentation:navigate` main-to-renderer
+ *        pushes. Main stamps owning service identity and label onto bounded
+ *        display metadata and handles OS-click-only background notification
+ *        activation. Additive and feature-detected in the renderer, so
+ *        `SPA_MIN_CONTRACT` stays 51.
+ * - v56: Service-bound community invite and friend code handoff
+ *        (Self-Hosted#114). Adds `presentation:routeAction`
+ *        (`app-global-mutate`, foreground-only) and the `presentation:action`
+ *        push for Create Server / Join Server / Add Friend handoff to another
+ *        approved connection; adds optional `advertisedServiceId` on
+ *        `ConnectionCatalogEntry`. Additive and feature-detected, so
+ *        `SPA_MIN_CONTRACT` stays 51.
+ * - v57: Optional `channelId` on `PresentationNotifyTarget`
+ *        (`presentation:notify`) and `PresentationNavigateEvent`
+ *        (`presentation:navigate`) for `kind: 'community'`, so clicking a
+ *        channel desktop notification opens the notified channel instead of
+ *        only switching to its server. `presentation:activateTarget` remains
+ *        strict 3-key. Additive (renderer retries once without `channelId`
+ *        when a v55/v56 shell returns `false`), so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 42;
+export const IPC_CONTRACT_VERSION = 57;
+
+export type {
+  PresentationActionEvent,
+  PresentationActionKind,
+  PresentationActivateTarget,
+  PresentationCommunityEntry,
+  PresentationDmEntry,
+  PresentationNavigateEvent,
+  PresentationNotifyPayload,
+  PresentationNotifyTarget,
+  PresentationPublishCommunity,
+  PresentationPublishDm,
+  PresentationPublishPayload,
+  PresentationRouteActionPayload,
+  PresentationServiceState,
+  PresentationServiceSummary,
+  PresentationSnapshot,
+  PresentationTargetKind,
+} from '../shared/presentationIndex';
+
+export type StageRegistrationE2EEKeysResult =
+  { ok: true; registrationNonce: string } | { ok: false };
 
 export type {
   LinkPreviewAspectRatio,
@@ -454,7 +585,9 @@ export type ConnectionCreateResult =
         | 'declined'
         | 'busy'
         | 'limit'
-        | 'service-id-collision';
+        | 'service-id-collision'
+        | 'incompatible'
+        | 'service-identity-mismatch';
     };
 
 /** `connection:generation` push payload, sent only to the record's own webContents. */
@@ -469,14 +602,16 @@ export interface ConnectionGenerationPush {
  *
  * NOT the same question as `IPC_CONTRACT_VERSION`, and the two must never be
  * synced. That constant is a CAPABILITY — "this shell implements 25". This one
- * is a DEMAND — "the deployed SPA needs at least 19". `deploy-spa.sh` publishes
+ * is a DEMAND — "the deployed SPA needs at least 51". `deploy-spa.sh` publishes
  * THIS value as `SPA_IPC_CONTRACT`, the control plane serves it as
  * `spaIpcContract`, and `spaLoader.ts` drops any shell below it to its bundled
  * renderer. So every point this number sits above the oldest installed shell is
  * a client taken off the remote SPA.
  *
- * WHY IT LAGS BY SIX VERSIONS. Every surface added since v19 is feature-detected
- * or optional-chained on the renderer side — `electron?.forgetDeepLinks?.()`,
+ * WHY IT IS 51. The split login credential needs the `credential:*` channels: without
+ * them the renderer cannot check the identity of a server and does not sign in with a
+ * password. Before that it stayed at 19, because every other surface added since v19 is
+ * feature-detected or optional-chained on the renderer side — `electron?.forgetDeepLinks?.()`,
  * `if (typeof subscribe !== 'function') return`, `if (!getContentProtection)
  * return`. A shell that lacks the channel loses the feature and nothing else.
  * That is what makes the gap free: the headroom is earned by renderer code that
@@ -495,7 +630,7 @@ export interface ConnectionGenerationPush {
  * onto bundled renderers on 2026-08-28 (#2967 bumped the capability 23 -> 25,
  * the deploy published 25 as the demand, and every client fell back).
  */
-export const SPA_MIN_CONTRACT = 19;
+export const SPA_MIN_CONTRACT = 51;
 
 /**
  * Opaque main-process identity for one stored credential lifecycle.
@@ -512,6 +647,8 @@ export type CredentialOwner = number;
  */
 export interface RefreshResult {
   status: string;
+  /** The server refused the refresh token itself (401/403); a retry cannot succeed (v53). */
+  rejected?: boolean;
   accessToken?: string;
   sessionId?: string;
   previousSessionId?: string;
@@ -526,12 +663,48 @@ export interface RefreshResult {
   mfaDefaultMethod?: string;
 }
 
+/**
+ * Result shape returned by `auth:restoreSession` in the main process and
+ * relayed to the renderer via preload. Single source of truth.
+ */
+export interface RestoreSessionResult {
+  status: string;
+  accessToken?: string;
+  sessionId?: string;
+  apiBase?: string;
+  e2eeKeys?: {
+    wrappingKeyBase64: string;
+    preferencesKeyBase64: string;
+    wrappedPrivateKeyBase64: string;
+    credentialDescriptor?: string;
+  } | null;
+  rememberMe?: boolean;
+  credentialOwner?: CredentialOwner;
+  pendingE2EEUnlock?: boolean;
+}
+
+export type SelfHostedProbeInput =
+  | string
+  | {
+      url: string;
+      port?: string;
+      replaceIdentity?: boolean;
+    };
+
 export type SelfHostedProbeResult =
   | {
       status: 'ok';
       apiBase: string;
       clientConfig: unknown;
       capabilities: unknown;
+      descriptor?: ServiceDescriptorSnapshot;
+    }
+  | {
+      status: 'incompatible';
+      apiBase: string;
+      reasons: readonly CompatibilityRefusalReason[];
+      required: CompatibilityRequiredFloors;
+      descriptor?: ServiceDescriptorSnapshot;
     }
   | {
       status: 'error';
@@ -542,6 +715,17 @@ export type SelfHostedProbeResult =
   // approved origin opens that origin in its own connection and activates it. The
   // probing view is never re-homed, so it receives no apiBase to navigate to.
   | { status: 'opened-in-connection'; serviceId: ServiceId };
+
+export type {
+  ConnectionCatalogEntry,
+  ConnectionListResult,
+  ConnectionMutationResult,
+  ConnectionPersistence,
+  ConnectionReachabilityRefusal,
+  ConnectionReachabilityResult,
+  ConnectionReachabilitySnapshot,
+  ConnectionStatus,
+} from '../shared/connectionCatalog';
 
 /** Result of main's exact API/media-pair admission for an authorized voice join (v39). */
 export type SelfHostedMediaEndpointResult = 'allowed' | 'denied' | 'reloading';

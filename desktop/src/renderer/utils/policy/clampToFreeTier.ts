@@ -7,7 +7,7 @@ import {
   maxFpsForResolution,
   type VideoAxisLimit,
 } from './videoLimits';
-import { SCREEN_RES_DIMS, highestFreeScreenResolution } from '../ui/screenResolution';
+import { resolveScreenDims, highestFreeScreenResolution } from '../ui/screenResolution';
 
 /**
  * A pure snapshot of the client settings that the launch-reset clamp touches —
@@ -70,16 +70,14 @@ function cameraPresetExceedsCaps(cameraPreset: string, camera: VideoAxisLimit): 
 /**
  * Dims for a screen-share resolution the reset clamp can resolve WITHOUT a live
  * display probe: a fixed preset (720p/1080p/…) or a custom `WxH` string (the dims
- * are encoded in the value). 'source'/native returns undefined — it genuinely
+ * are encoded in the value). 'source'/native, or a damaged value, returns undefined — it
  * needs display dims this pure snapshot lacks, so it is left to the produce
  * boundary (#2163).
  */
 function fixedOrCustomScreenDims(res: string): { w: number; h: number } | undefined {
-  const fixed = SCREEN_RES_DIMS[res];
-  if (fixed) return fixed;
-  const custom = /^(\d+)x(\d+)$/.exec(res);
-  if (custom) return { w: Number(custom[1]), h: Number(custom[2]) };
-  return undefined;
+  const native = { w: 0, h: 0 };
+  const dims = resolveScreenDims(res, native);
+  return dims === native ? undefined : dims;
 }
 
 /**
@@ -146,8 +144,8 @@ export function clampToFreeTier(
 
   // 6. Screen-share resolution over the STREAM-axis height ceiling -> highest
   //    permitted fixed resolution (#2163). Fixed presets AND custom WxH picks are
-  //    clamped here (both encode their dims); only 'source'/native is left to the
-  //    produce boundary (it needs display dims this pure snapshot lacks).
+  //    clamped here (both encode their dims); only 'source'/native or a
+  //    damaged value is left to the produce boundary (it needs display dims this pure snapshot lacks).
   const screenDims = fixedOrCustomScreenDims(settings.screenResolution);
   if (screenDims && screenDims.h > limits.stream.height) {
     next.screenResolution = highestFreeScreenResolution(limits.stream.height);

@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, render, screen, fireEvent, waitFor } from '../../../test-utils';
 import { vi, type Mock } from 'vitest';
 import { useFriendStore } from '@/renderer/stores/chat/friendStore';
@@ -14,6 +15,10 @@ import { deferred } from '../../../helpers/deferred';
 // "Mutant:" comments name the production change each case exists to turn red.
 
 // Mock Shamir secret sharing
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/utils/crypto/shamir', () => ({
   split: vi.fn().mockImplementation((_secret: Uint8Array, n: number) => {
     return Array.from({ length: n }, (_, i) => ({
@@ -379,7 +384,7 @@ describe('RecoveryCircle', () => {
       await screen.findByText('Recovery Circle saved — recovery paused');
       expect(putCalls()).toHaveLength(1);
       expect(putCalls()[0].body).not.toHaveProperty('mfa_code');
-      expect(putCalls()[0].body).toMatchObject({ password: FIXTURE_PW });
+      expect(putCalls()[0].body).toMatchObject({ password: proofOf(FIXTURE_PW) });
     });
 
     it('shows the code field only once the read is answered', async () => {
@@ -412,7 +417,10 @@ describe('RecoveryCircle', () => {
       fireEvent.click(primary());
 
       await screen.findByText('Recovery Circle saved — recovery paused');
-      expect(putCalls()[0].body).toMatchObject({ password: FIXTURE_PW, mfa_code: FIXTURE_OTP });
+      expect(putCalls()[0].body).toMatchObject({
+        password: proofOf(FIXTURE_PW),
+        mfa_code: FIXTURE_OTP,
+      });
     });
 
     it('offers a backup code beside TOTP when the read reports one', async () => {

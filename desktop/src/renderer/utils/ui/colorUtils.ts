@@ -176,15 +176,21 @@ export function darken(hex: string, amount: number): string {
 
 // ─── WCAG Luminance & Contrast ───────────────────────────────────────────────
 
+function rgbLuminance(r: number, g: number, b: number): number {
+  const linearize = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
 export function relativeLuminance(hex: string): number {
   const h = hex.replace('#', '');
-  const r = Number.parseInt(h.substring(0, 2), 16) / 255;
-  const g = Number.parseInt(h.substring(2, 4), 16) / 255;
-  const b = Number.parseInt(h.substring(4, 6), 16) / 255;
-
-  const linearize = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-
-  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+  return rgbLuminance(
+    Number.parseInt(h.substring(0, 2), 16),
+    Number.parseInt(h.substring(2, 4), 16),
+    Number.parseInt(h.substring(4, 6), 16)
+  );
 }
 
 export function contrastColor(hex: string): '#ffffff' | '#000000' {
@@ -197,10 +203,66 @@ export function isValidHex(hex: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(hex);
 }
 
+/** Palettes from storage or sync reach style.setProperty, so every field must be #rrggbb. */
+export function isValidPalette(c: unknown): c is CustomColors {
+  const p = c as Partial<CustomColors> | null | undefined;
+  return [p?.background, p?.accentPrimary, p?.accentSecondary].every(
+    (v) => typeof v === 'string' && isValidHex(v)
+  );
+}
+
+function luminanceContrast(a: number, b: number): number {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 /** WCAG 2.1 contrast ratio between two hex colours. */
 export function contrastRatio(a: string, b: string): number {
-  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
+  return luminanceContrast(relativeLuminance(a), relativeLuminance(b));
+}
+
+export const LIGHT_NEUTRAL_BACKDROP = '#f0f2f5';
+export const DARK_NEUTRAL_BACKDROP = '#1a1d24';
+
+export type NeutralBackdrop = typeof LIGHT_NEUTRAL_BACKDROP | typeof DARK_NEUTRAL_BACKDROP;
+
+/** Below this share of see-through pixels (rounded tile corners), an icon carries its own background. */
+const MIN_TRANSPARENT_SHARE = 0.1;
+/** Above this share of hard-to-see artwork on both neutrals, a backdrop would only move the problem. */
+const MAX_LOW_CONTRAST_SHARE = 0.25;
+/** WCAG 2.1 SC 1.4.11, non-text contrast. */
+const MIN_GRAPHIC_CONTRAST = 3;
+
+/**
+ * Picks the neutral backdrop on which less of the artwork falls below 3:1, from an
+ * RGBA buffer (e.g. `CanvasRenderingContext2D.getImageData`). Pixels are scored one by
+ * one: averaging first would turn a black-and-white logo into mid-grey and hide half
+ * of it. Returns `null` when the image should keep the surface it already sits on.
+ */
+export function analyzeRgbaForNeutralBackdrop(
+  data: Uint8ClampedArray | Uint8Array
+): NeutralBackdrop | null {
+  const pixelCount = Math.floor(data.length / 4);
+  const light = { luminance: relativeLuminance(LIGHT_NEUTRAL_BACKDROP), failing: 0, total: 0 };
+  const dark = { luminance: relativeLuminance(DARK_NEUTRAL_BACKDROP), failing: 0, total: 0 };
+  let transparent = 0;
+  let visible = 0;
+  for (let i = 0; i < pixelCount * 4; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha < 245) transparent += 1;
+    if (alpha <= 16) continue;
+    visible += alpha;
+    const luminance = rgbLuminance(data[i], data[i + 1], data[i + 2]);
+    for (const side of [light, dark]) {
+      const ratio = luminanceContrast(luminance, side.luminance);
+      side.total += ratio * alpha;
+      if (ratio < MIN_GRAPHIC_CONTRAST) side.failing += alpha;
+    }
+  }
+  if (visible === 0 || transparent < pixelCount * MIN_TRANSPARENT_SHARE) return null;
+  if (Math.min(light.failing, dark.failing) > visible * MAX_LOW_CONTRAST_SHARE) return null;
+  // Fewer failing pixels wins; on a tie, the higher overall contrast does.
+  const lead = dark.failing - light.failing || light.total - dark.total;
+  return lead >= 0 ? LIGHT_NEUTRAL_BACKDROP : DARK_NEUTRAL_BACKDROP;
 }
 
 /**

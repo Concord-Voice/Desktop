@@ -14,6 +14,7 @@ import { mockMessage } from '../../mocks/fixtures';
 import { http, HttpResponse } from 'msw';
 import { deferred } from '../../helpers/deferred';
 import { captureAuthLifecycle } from '@/renderer/services/system/postLoginHydrationLifecycle';
+import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 
 const mockInvalidateChannelKey = vi.fn();
 const mockRevokeChannelAccess = vi.fn();
@@ -80,6 +81,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearIndex();
   useAuthStore.getState().setAccessToken('mock-token');
+  useClientConfigStore.setState({ serverCapabilities: null });
 });
 
 describe('dmStore', () => {
@@ -353,6 +355,37 @@ describe('dmStore', () => {
     });
   });
 
+  it.each(['current', 'logout', 'clear'])(
+    'coalesces deferred order refreshes only for the current view (%s)',
+    (scope) => {
+      vi.useFakeTimers();
+      const original = useDMStore.getState().fetchConversations;
+      const fetchConversations = vi.fn().mockResolvedValue(undefined);
+      try {
+        useDMStore.setState({
+          conversations: [
+            { ...mockConversation, lastMessageDeferred: true },
+            { ...mockConversation2, lastMessageDeferred: true },
+            mockPersonalConv,
+          ],
+          fetchConversations,
+        });
+        const message = { content: 'live', userId: 'user-1', createdAt: '2026-01-01T00:00:00Z' };
+        useDMStore.getState().updateLastMessage('conv-personal', message);
+        useDMStore.getState().bumpConversation('conv-personal', message);
+        expect(fetchConversations).not.toHaveBeenCalled();
+        if (scope === 'logout') useAuthStore.getState().clearAccessToken();
+        if (scope === 'clear') useDMStore.getState().clearDMs();
+        vi.advanceTimersByTime(10000);
+        expect(fetchConversations).toHaveBeenCalledTimes(scope === 'current' ? 1 : 0);
+      } finally {
+        useDMStore.getState().clearDMs();
+        useDMStore.setState({ fetchConversations: original });
+        vi.useRealTimers();
+      }
+    }
+  );
+
   // ── Unread management ─────────────────────────────────────────────────
 
   describe('unread management', () => {
@@ -497,6 +530,109 @@ describe('dmStore', () => {
       expect(state.conversations).toHaveLength(1);
       expect(state.conversations[0].id).toBe('conv-api-1');
       expect(state.conversations[0].participants).toHaveLength(2);
+    });
+
+    it('commits negotiated pages in server order and preserves a deferred preview marker', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { features: { collectionPagesV1: true } },
+      } as never);
+      const row = (id: string, deferred = false) => ({
+        id,
+        is_group: false,
+        is_personal: false,
+        name: null,
+        participants: [],
+        last_message: null,
+        last_message_deferred: deferred,
+        unread_count: 0,
+        created_at: '2025-01-01T00:00:00Z',
+      });
+      const requests: string[] = [];
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor');
+          requests.push(cursor ?? 'first');
+          return cursor === null
+            ? HttpResponse.json({
+                conversations: [row('old-deferred', true)],
+                next_cursor: 'after-old',
+              })
+            : HttpResponse.json({ conversations: [row('newer')], next_cursor: null });
+        })
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(requests).toEqual(['first', 'after-old']);
+      expect(useDMStore.getState().conversations.map((conversation) => conversation.id)).toEqual([
+        'old-deferred',
+        'newer',
+      ]);
+      expect(useDMStore.getState().conversations[0].lastMessageDeferred).toBe(true);
+    });
+
+    it('keeps a known participant status and drops an unknown one', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, () =>
+          HttpResponse.json({
+            conversations: [
+              {
+                id: 'conv-status',
+                is_group: false,
+                participants: [
+                  { user_id: 'user-1', username: 'alice', status: 'dnd' },
+                  { user_id: 'user-2', username: 'bob', status: 'online other' },
+                ],
+                last_message: null,
+                created_at: '2025-01-01T00:00:00Z',
+              },
+            ],
+          })
+        )
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(useDMStore.getState().conversations[0].participants.map((p) => p.status)).toEqual([
+        'dnd',
+        undefined,
+      ]);
+    });
+
+    it('retains the prior authorized list when a negotiated continuation fails', async () => {
+      useClientConfigStore.setState({
+        serverCapabilities: { features: { collectionPagesV1: true } },
+      } as never);
+      useDMStore.getState().addConversation({ ...mockConversation, id: 'retained' });
+      server.use(
+        http.get(`${API_BASE}/api/v1/dm/conversations`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor');
+          return cursor === null
+            ? HttpResponse.json({
+                conversations: [
+                  {
+                    id: 'partial',
+                    is_group: false,
+                    is_personal: false,
+                    name: null,
+                    participants: [],
+                    last_message: null,
+                    unread_count: 0,
+                    created_at: '2025-01-01T00:00:00Z',
+                  },
+                ],
+                next_cursor: 'after-partial',
+              })
+            : HttpResponse.json({ error: 'page failed' }, { status: 503 });
+        })
+      );
+
+      await useDMStore.getState().fetchConversations();
+
+      expect(useDMStore.getState().conversations.map((conversation) => conversation.id)).toEqual([
+        'retained',
+      ]);
+      expect(useDMStore.getState().error).toContain('Collection page request failed');
     });
 
     it('maps last_message from API response', async () => {
@@ -935,6 +1071,62 @@ describe('dmStore', () => {
       expect(isIndexed('removed-dm-message')).toBe(false);
       expect(isIndexed('retained-dm-message')).toBe(true);
     });
+
+    it.each(['updateLastMessage', 'bumpConversation'] as const)(
+      'keeps a live preview from %s when a late page reports a deferred preview',
+      async (action) => {
+        useClientConfigStore.setState({
+          serverCapabilities: { features: { collectionPagesV1: true } },
+        } as never);
+        const started = deferred();
+        const release = deferred();
+        const rows = [mockConversation2, mockPersonalConv, mockConversation].map((row) => ({
+          ...row,
+          lastMessageDeferred: true,
+        }));
+        useDMStore.setState({ conversations: rows });
+        server.use(
+          http.get(`${API_BASE}/api/v1/dm/conversations`, async () => {
+            started.resolve();
+            await release.promise;
+            return HttpResponse.json({
+              conversations: rows.map((row) => ({
+                id: row.id,
+                is_group: row.isGroup,
+                is_personal: row.isPersonal,
+                name: row.name,
+                participants: [],
+                last_message: null,
+                last_message_deferred: true,
+                unread_count: 0,
+                created_at: row.createdAt,
+              })),
+              next_cursor: null,
+            });
+          })
+        );
+        const fetching = useDMStore.getState().fetchConversations();
+        await started.promise;
+        useDMStore.getState()[action]('conv-1', {
+          content: 'live preview',
+          userId: 'user-1',
+          username: 'alice',
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+        const order = () => useDMStore.getState().conversations.map((row) => row.id);
+        const liveOrder = order();
+        release.resolve();
+        await fetching;
+        const expected = ['conv-1', 'conv-2', 'conv-personal'];
+        expect(liveOrder).toEqual(expected);
+        expect(order()).toEqual(expected);
+        expect(useDMStore.getState().conversations[0]).toMatchObject({
+          lastMessage: { content: 'live preview' },
+          lastMessageDeferred: false,
+        });
+        useDMStore.getState().clearDMs();
+      }
+    );
 
     it('preserves newer message and unread updates while a stale response is in flight', async () => {
       const started = deferred();
@@ -2696,9 +2888,9 @@ describe('dmStore', () => {
       const pkAfterFirst = pkCalls;
       expect(pkAfterFirst).toBeGreaterThan(0);
 
-      // GET /users/:id/public-key carries its own RateLimitByUser(30, 1m).
+      // GET /users/:id/public-key carries its own per-user limit.
       // Asserting only on the POST count would pass even while each suppressed
-      // reopen burned N of those 30 — which is what made three retries able to
+      // reopen burned N of those reads — which is what made three retries able to
       // exhaust the budget that key wrapping needs once distribution reopens.
       await useDMStore.getState().openDM('user-2');
       expect(postedConvIds).toHaveLength(1);
@@ -3245,12 +3437,13 @@ describe('dmStore expiration policy contract', () => {
   });
 
   it('rehydrates persisted navigation', async () => {
+    const convId = '33333333-3333-4333-8333-333333333333';
     localStorage.setItem(
       'concord:dm-store',
-      JSON.stringify({ state: { activeConversationId: 'conv-1' }, version: 0 })
+      JSON.stringify({ state: { activeConversationId: convId }, version: 0 })
     );
     await useDMStore.persist.rehydrate();
-    expect(useDMStore.getState().activeConversationId).toBe('conv-1');
+    expect(useDMStore.getState().activeConversationId).toBe(convId);
   });
 
   it.each([
@@ -3338,5 +3531,93 @@ describe('dmStore expiration policy contract', () => {
     expect(useVoiceStore.getState().activeDMCalls['conv-remove']).toBeUndefined();
     expect(useVoiceStore.getState().voiceEventCursor['conv-remove']).toBeUndefined();
     expect(useVoiceStore.getState().softDisconnectPrompt).toBeNull();
+  });
+
+  it('fences openDM, createGroupDM, openPersonalThread, addGroupMember, updateMemberRole, and deleteGroup across auth lifecycle changes', async () => {
+    const release = deferred();
+    const allStarted = deferred();
+    let startedCount = 0;
+    const markStarted = () => {
+      startedCount += 1;
+      if (startedCount === 6) allStarted.resolve();
+    };
+    const convPayload = (id: string) => ({
+      id,
+      is_group: id.includes('group'),
+      is_personal: id.includes('personal'),
+      name: id,
+      participants: [
+        { user_id: 'user-1', username: 'alice', role: 'admin' },
+        { user_id: 'user-2', username: 'bob', role: 'member' },
+      ],
+      last_message: null,
+      unread_count: 0,
+      created_at: '2025-01-01T00:00:00Z',
+    });
+
+    server.use(
+      http.post(`${API_BASE}/api/v1/dm/conversations`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-dm') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/group`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-group') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/personal`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-stale-personal') });
+      }),
+      http.post(`${API_BASE}/api/v1/dm/conversations/:id/members`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ conversation: convPayload('conv-new-acct') });
+      }),
+      http.patch(`${API_BASE}/api/v1/dm/conversations/:id/members/:userId`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ ok: true });
+      }),
+      http.delete(`${API_BASE}/api/v1/dm/conversations/:id`, async () => {
+        markStarted();
+        await release.promise;
+        return HttpResponse.json({ ok: true });
+      })
+    );
+
+    useAuthStore.getState().beginAuthLifecycle('token-acct-a', 'session-acct-a');
+    const pOpen = useDMStore.getState().openDM('user-2');
+    const pGroup = useDMStore.getState().createGroupDM(['user-2'], 'Stale Group');
+    const pPersonal = useDMStore.getState().openPersonalThread();
+    const pAdd = useDMStore.getState().addGroupMember('conv-new-acct', 'user-3');
+    const pRole = useDMStore.getState().updateMemberRole('conv-new-acct', 'user-2', 'admin');
+    const pDelete = useDMStore.getState().deleteGroup('conv-new-acct');
+
+    await allStarted.promise;
+
+    useAuthStore.getState().beginAuthLifecycle('token-acct-b', 'session-acct-b');
+    useDMStore.setState({
+      conversations: [
+        {
+          ...mockConversation,
+          id: 'conv-new-acct',
+          participants: [
+            { userId: 'user-2', username: 'bob', role: 'member', joinedAt: '2025-01-01T00:00:00Z' },
+          ],
+        },
+      ],
+      activeConversationId: 'conv-new-acct',
+    });
+
+    release.resolve();
+    await Promise.all([pOpen, pGroup, pPersonal, pAdd, pRole, pDelete]);
+
+    const state = useDMStore.getState();
+    expect(state.conversations.map((c) => c.id)).toEqual(['conv-new-acct']);
+    expect(state.activeConversationId).toBe('conv-new-acct');
+    expect(state.conversations[0].participants[0].role).toBe('member');
   });
 });

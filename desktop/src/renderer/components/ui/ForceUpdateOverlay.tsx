@@ -3,33 +3,135 @@ import { AlertTriangle, Download, RefreshCw, Loader, ExternalLink } from 'lucide
 import { useAttestationFailureStore } from '../../stores/auth/attestationFailureStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import { useTopLayerDialog } from '../../hooks/ui/useTopLayerDialog';
+import { bootConnection } from '../../services/system/bootConnection';
+import { SAAS_SERVICE_ID } from '../../../shared/connectionIdentity';
+import { extractStableDesktopBase } from '../../../shared/serviceCompatibility';
 import {
   compareDesktopClientVersionToStableFloor,
   getDesktopClientVersion,
   getDesktopClientDisplayVersion,
 } from '../../utils/runtime/clientVersion';
+import { requestUpdateInstall } from '../../services/system/updateInstallGuard';
 import './ForceUpdateOverlay.css';
 
-type Phase = 'checking' | 'downloading' | 'downloaded' | 'error';
+type Phase = 'checking' | 'available' | 'downloading' | 'downloaded' | 'error';
+
+interface DismissedFloors {
+  minVersion: string;
+  minSpaVersion: string;
+  minIpcContract: number;
+  protocolIncompatible: boolean;
+}
+
+function isFloorRaised(current: string, dismissed: string): boolean {
+  if (!current) return false;
+  if (!dismissed) return true;
+  const cmp = compareDesktopClientVersionToStableFloor(current, dismissed);
+  return cmp !== null ? cmp > 0 : current !== dismissed;
+}
+
+function resolveSelfHostedHost(boot: ReturnType<typeof bootConnection>): string | null {
+  if (boot.mode !== 'connection' || boot.identity.serviceId === SAAS_SERVICE_ID) return null;
+  try {
+    return new URL(boot.identity.apiOrigin).host;
+  } catch {
+    return boot.identity.apiOrigin;
+  }
+}
+
+function getDisplayBaseVersion(appVersion: string | null): string | null {
+  if (!appVersion) return null;
+  const stripped = appVersion.split(/[-+]/, 1)[0];
+  return /^\d+\.\d+\.\d+$/.test(stripped) ? stripped : null;
+}
+
+function pickEffectiveMinDesktopVersion(
+  minVersion: string,
+  descriptorMinDesktopVersion: string
+): string {
+  if (!minVersion) return descriptorMinDesktopVersion;
+  if (!descriptorMinDesktopVersion) return minVersion;
+  const cmp = compareDesktopClientVersionToStableFloor(descriptorMinDesktopVersion, minVersion);
+  return cmp !== null && cmp > 0 ? descriptorMinDesktopVersion : minVersion;
+}
+
+function evaluateConfigFloorUpdate(params: {
+  ready: boolean;
+  lastFetchedAt: number | null;
+  descriptorFetchedAt: number | null;
+  protocolIncompatible: boolean;
+  effectiveMinDesktopVersion: string;
+  minSpaVersion: string;
+  minIpcContract: number;
+  strictAppVersion: string | null | undefined;
+  displayBaseVersion: string | null;
+  ipcContractVersion: number | null;
+}): boolean {
+  if (!params.ready || !(params.lastFetchedAt || params.descriptorFetchedAt)) return false;
+  if (params.protocolIncompatible) return true;
+  const desktopVersionForFloor = params.strictAppVersion ?? params.displayBaseVersion;
+  if (params.effectiveMinDesktopVersion && desktopVersionForFloor) {
+    const cmp = compareDesktopClientVersionToStableFloor(
+      desktopVersionForFloor,
+      params.effectiveMinDesktopVersion
+    );
+    if (cmp !== null && cmp < 0) return true;
+  }
+  const spaBase =
+    (params.strictAppVersion ? extractStableDesktopBase(params.strictAppVersion) : null) ??
+    params.displayBaseVersion;
+  if (params.minSpaVersion && spaBase) {
+    const cmp = compareDesktopClientVersionToStableFloor(spaBase, params.minSpaVersion);
+    if (cmp !== null && cmp < 0) return true;
+  }
+  return (
+    params.minIpcContract > 0 &&
+    params.ipcContractVersion !== null &&
+    params.ipcContractVersion < params.minIpcContract
+  );
+}
+
+function isDismissedForFloors(
+  dismissedFloors: DismissedFloors | null,
+  effectiveMinDesktopVersion: string,
+  minSpaVersion: string,
+  minIpcContract: number,
+  protocolIncompatible: boolean
+): boolean {
+  if (dismissedFloors === null) return false;
+  return (
+    !isFloorRaised(effectiveMinDesktopVersion, dismissedFloors.minVersion) &&
+    !isFloorRaised(minSpaVersion, dismissedFloors.minSpaVersion) &&
+    minIpcContract <= dismissedFloors.minIpcContract &&
+    (!protocolIncompatible || dismissedFloors.protocolIncompatible)
+  );
+}
+
+function formatForceUpdateMessagePrefix(
+  isSelfHostedConnection: boolean,
+  selfHostedHost: string | null,
+  appVersion: string | null
+): string {
+  if (isSelfHostedConnection && selfHostedHost) {
+    return `${selfHostedHost} requires a newer version of Concord Voice`;
+  }
+  if (appVersion) {
+    return `Your version (v${appVersion}) is below the minimum required version`;
+  }
+  return 'This server requires an update';
+}
 
 const DOWNLOAD_URL = 'https://concordvoice.com/download';
 const ESCAPE_AFTER_FAILURES = 2;
-/** Compare two semver strings. Returns negative if a < b, 0 if equal, positive if a > b.
- *  Strips prerelease/build metadata (e.g. "0.2.0-beta.1" → "0.2.0") before comparing. */
-function compareSemver(a: string, b: string): number {
-  const strip = (v: string) => v.split(/[-+]/, 1)[0].split('.').map(Number);
-  const pa = strip(a);
-  const pb = strip(b);
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
 
 const ForceUpdateOverlay: React.FC = () => {
   const minVersion = useClientConfigStore((s) => s.minVersion);
+  const descriptorMinDesktopVersion = useClientConfigStore((s) => s.descriptorMinDesktopVersion);
+  const minIpcContract = useClientConfigStore((s) => s.minIpcContract);
+  const minSpaVersion = useClientConfigStore((s) => s.minSpaVersion);
+  const protocolIncompatible = useClientConfigStore((s) => s.protocolIncompatible);
   const lastFetchedAt = useClientConfigStore((s) => s.lastFetchedAt);
+  const descriptorFetchedAt = useClientConfigStore((s) => s.descriptorFetchedAt);
   const acceptedConfigRevision = useClientConfigStore((s) => s.acceptedConfigRevision);
   const attestationVisible = useAttestationFailureStore((s) => s.visible);
   const attestationCode = useAttestationFailureStore((s) => s.code);
@@ -43,20 +145,29 @@ const ForceUpdateOverlay: React.FC = () => {
   );
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [strictAppVersion, setStrictAppVersion] = useState<string | null | undefined>(undefined);
+  const [ipcContractVersion, setIpcContractVersion] = useState<number | null>(null);
   const [phase, setPhase] = useState<Phase | null>(null);
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const failureCountRef = useRef(0);
-  const [dismissedMinVersion, setDismissedMinVersion] = useState<string | null>(null);
+  const [dismissedFloors, setDismissedFloors] = useState<DismissedFloors | null>(null);
 
-  // Get current app version on mount
+  const boot = bootConnection();
+  const isSelfHostedConnection =
+    boot.mode === 'connection' && boot.identity.serviceId !== SAAS_SERVICE_ID;
+  const selfHostedHost = resolveSelfHostedHost(boot);
+
+  // Get current app version and IPC contract on mount
   useEffect(() => {
-    void Promise.all([getDesktopClientDisplayVersion(), getDesktopClientVersion()]).then(
-      ([displayVersion, strictVersion]) => {
-        setAppVersion(displayVersion);
-        setStrictAppVersion(strictVersion);
-      }
-    );
+    void Promise.all([
+      getDesktopClientDisplayVersion(),
+      getDesktopClientVersion(),
+      globalThis.electron?.getIpcContract?.().catch(() => null) ?? Promise.resolve(null),
+    ]).then(([displayVersion, strictVersion, ipcVersion]) => {
+      setAppVersion(displayVersion);
+      setStrictAppVersion(strictVersion);
+      setIpcContractVersion(typeof ipcVersion === 'number' ? ipcVersion : null);
+    });
   }, []);
 
   useEffect(() => {
@@ -104,24 +215,37 @@ const ForceUpdateOverlay: React.FC = () => {
 
   const attestationRequiresUpdate =
     attestationVisible && attestationCode === 'CLIENT_VERSION_TOO_OLD';
-  const configRequiresUpdate = !!(
-    ready &&
-    appVersion &&
-    minVersion &&
-    lastFetchedAt &&
-    compareSemver(appVersion, minVersion) < 0
+  const displayBaseVersion = getDisplayBaseVersion(appVersion);
+  const effectiveMinDesktopVersion = pickEffectiveMinDesktopVersion(
+    minVersion,
+    descriptorMinDesktopVersion
   );
+  const configRequiresUpdate = evaluateConfigFloorUpdate({
+    ready,
+    lastFetchedAt,
+    descriptorFetchedAt,
+    protocolIncompatible,
+    effectiveMinDesktopVersion,
+    minSpaVersion,
+    minIpcContract,
+    strictAppVersion,
+    displayBaseVersion,
+    ipcContractVersion,
+  });
   const configOnlyRequiresUpdate = configRequiresUpdate && !attestationRequiresUpdate;
   const updateRequired = attestationRequiresUpdate || configRequiresUpdate;
-  const configOnlyDismissed =
-    dismissedMinVersion !== null && compareSemver(minVersion, dismissedMinVersion) <= 0;
+  const configOnlyDismissed = isDismissedForFloors(
+    dismissedFloors,
+    effectiveMinDesktopVersion,
+    minSpaVersion,
+    minIpcContract,
+    protocolIncompatible
+  );
   const configOnlyDismissalRearmed =
-    configOnlyRequiresUpdate &&
-    dismissedMinVersion !== null &&
-    compareSemver(minVersion, dismissedMinVersion) > 0;
+    configOnlyRequiresUpdate && dismissedFloors !== null && !configOnlyDismissed;
   const requiredVersion = attestationRequiresUpdate
     ? attestationRequiredMinVersion || undefined
-    : minVersion || undefined;
+    : effectiveMinDesktopVersion || minSpaVersion || undefined;
 
   useEffect(() => {
     if (!configOnlyDismissalRearmed) return;
@@ -130,7 +254,7 @@ const ForceUpdateOverlay: React.FC = () => {
      * the dismissed floor's updater state; the render guard above prevents an escape flash. */
     setPhase(null);
     setErrorMsg('');
-    setDismissedMinVersion(null);
+    setDismissedFloors(null);
     /* eslint-enable @eslint-react/set-state-in-effect -- floor-transition reset ends here */
   }, [configOnlyDismissalRearmed]);
 
@@ -143,6 +267,11 @@ const ForceUpdateOverlay: React.FC = () => {
     if (globalThis.electron?.onUpdateAvailable) {
       cleanups.push(
         globalThis.electron.onUpdateAvailable(() => {
+          if (isSelfHostedConnection) {
+            // Do not auto-download on a self-hosted compatibility refusal (Self-Hosted#112).
+            setPhase('available');
+            return;
+          }
           // Auto-download — this is a mandatory update
           setPhase('downloading');
           setProgress(0);
@@ -156,7 +285,9 @@ const ForceUpdateOverlay: React.FC = () => {
           failureCountRef.current++;
           setPhase('error');
           setErrorMsg(
-            'No update is available yet. The release may still be building. Please try again shortly.'
+            isSelfHostedConnection
+              ? 'This service requires a version not yet released by Concord Voice. Your other connections remain available.'
+              : 'No update is available yet. The release may still be building. Please try again shortly.'
           );
         })
       );
@@ -185,7 +316,7 @@ const ForceUpdateOverlay: React.FC = () => {
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [updateRequired]);
+  }, [updateRequired, isSelfHostedConnection]);
 
   const handleUpdate = useCallback(async () => {
     setPhase('checking');
@@ -205,8 +336,14 @@ const ForceUpdateOverlay: React.FC = () => {
     }
   }, []);
 
+  const handleDownload = useCallback(() => {
+    setPhase('downloading');
+    setProgress(0);
+    void globalThis.electron?.downloadUpdate?.();
+  }, []);
+
   const handleInstall = useCallback(() => {
-    void globalThis.electron?.installUpdate();
+    requestUpdateInstall();
   }, []);
 
   const visible = updateRequired && !(configOnlyRequiresUpdate && configOnlyDismissed);
@@ -236,25 +373,33 @@ const ForceUpdateOverlay: React.FC = () => {
           <AlertTriangle size={48} />
         </div>
         <h2 id={titleId} className="force-update-title">
-          Update Required
+          {isSelfHostedConnection
+            ? 'This Service Requires a Newer Concord Voice'
+            : 'Update Required'}
         </h2>
         <p id={descriptionId} className="force-update-message">
-          {appVersion
-            ? `Your version (v${appVersion}) is below the minimum required version`
-            : 'This server requires an update'}
+          {formatForceUpdateMessagePrefix(isSelfHostedConnection, selfHostedHost, appVersion)}
           {requiredVersion && (
             <>
               {' '}
               (<strong>v{requiredVersion}</strong>)
             </>
           )}
-          . Please update to continue using Concord.
+          {isSelfHostedConnection
+            ? '. Your other connections remain available.'
+            : '. Please update to continue using Concord.'}
         </p>
 
         {phase === 'checking' && (
           <div className="force-update-status">
             <Loader size={18} className="force-update-spinner" />
             <span>Checking for updates&hellip;</span>
+          </div>
+        )}
+
+        {phase === 'available' && (
+          <div className="force-update-status">
+            <span>An update is available for Concord Voice.</span>
           </div>
         )}
 
@@ -286,6 +431,12 @@ const ForceUpdateOverlay: React.FC = () => {
               {phase === 'error' ? 'Retry' : 'Update Now'}
             </button>
           )}
+          {phase === 'available' && (
+            <button className="force-update-btn primary" onClick={handleDownload}>
+              <Download size={16} />
+              Download Update
+            </button>
+          )}
           {phase === 'downloaded' && (
             <button className="force-update-btn primary" onClick={handleInstall}>
               <RefreshCw size={16} />
@@ -294,7 +445,7 @@ const ForceUpdateOverlay: React.FC = () => {
           )}
         </div>
 
-        {phase === 'error' && (
+        {(phase === 'error' || phase === 'available') && (
           <a
             className="force-update-manual-link"
             href={DOWNLOAD_URL}
@@ -306,12 +457,30 @@ const ForceUpdateOverlay: React.FC = () => {
           </a>
         )}
 
-        {showEscape && (
+        {showEscape && !isSelfHostedConnection && (
           <button
             className="force-update-btn secondary force-update-escape"
-            onClick={() => setDismissedMinVersion(minVersion)}
+            onClick={() =>
+              setDismissedFloors({
+                minVersion: effectiveMinDesktopVersion,
+                minSpaVersion,
+                minIpcContract,
+                protocolIncompatible,
+              })
+            }
           >
             Continue Anyway
+          </button>
+        )}
+
+        {isSelfHostedConnection && (
+          <button
+            className="force-update-btn secondary force-update-escape"
+            onClick={() => {
+              void globalThis.electron?.connection?.activate?.(SAAS_SERVICE_ID);
+            }}
+          >
+            Switch to Concord Voice
           </button>
         )}
       </div>

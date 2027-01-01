@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Lock } from 'lucide-react';
 import {
   useVoiceStore,
   AUDIO_QUALITY_TIERS,
@@ -141,8 +142,8 @@ const QualityTierLabels: React.FC<QualityTierLabelsProps> = ({
         >
           {config.label}
           {locked && (
-            <span className="settings-tier-lock-glyph" aria-label="Premium feature" role="img">
-              {'\u{1F512}'}
+            <span className="settings-tier-lock-glyph" aria-label="Supersonic feature" role="img">
+              <Lock size={11} aria-hidden="true" />
             </span>
           )}
         </button>
@@ -185,6 +186,9 @@ interface AudioDeviceSettingsProps {
   micTest: ReturnType<typeof useMicTest>;
   micTestLeaseMessage: string | null;
   outputTest: ReturnType<typeof useOutputTest>;
+  autoGainControl: boolean;
+  musicMode: boolean;
+  inputVolume: number;
   outputVolume: number;
   calibrationActive: boolean;
   calibrationCapturing: boolean;
@@ -195,6 +199,9 @@ const AudioDeviceSettings: React.FC<AudioDeviceSettingsProps> = ({
   micTest,
   micTestLeaseMessage,
   outputTest,
+  autoGainControl,
+  musicMode,
+  inputVolume,
   outputVolume,
   calibrationActive,
   calibrationCapturing,
@@ -205,6 +212,57 @@ const AudioDeviceSettings: React.FC<AudioDeviceSettingsProps> = ({
       <div className="settings-device-row">
         <DeviceSelector kind="audioinput" />
       </div>
+      <div className={musicMode ? 'settings-row settings-row-disabled' : 'settings-row'}>
+        <div className="settings-row-info">
+          <span className="settings-row-label">Auto Gain Control</span>
+          <span className="settings-row-hint">
+            {processingHint(
+              musicMode,
+              autoGainControl,
+              'Locked by Music Mode. Automatic gain control is forced off to prevent dynamic compression of your audio signal.',
+              'Enabled. Requests automatic microphone leveling and limits outgoing sample peaks to −6 dBFS. As a starting point, aim for speech peaks around −18 to −12 dBFS; repeated peaks above −12 dBFS may indicate a high input level. This cannot repair clipping at the microphone. Positive saved Microphone Level values use unity; 0% stays silent.',
+              'Disabled. Your microphone level is not automatically adjusted. Adjust it with Microphone Level below.'
+            )}
+          </span>
+        </div>
+        <ToggleSwitch
+          label="Auto Gain Control"
+          checked={!musicMode && autoGainControl}
+          onChange={(v) => setProcessingToggle('autoGainControl', v, musicMode)}
+          disabled={musicMode}
+        />
+      </div>
+
+      {(musicMode || !autoGainControl) && (
+        <div className="settings-volume-row settings-row-child">
+          <div className="settings-row-info">
+            <label className="settings-volume-label" htmlFor="settings-microphone-level">
+              Microphone Level
+            </label>
+            <span className="settings-row-hint">
+              100% is unity gain; 0% is silence and 200% is 2x. Boosting can amplify noise and clip
+              audio. After changing the level from 100%, retest the noise gate at its saved
+              threshold; the threshold is not adjusted automatically.
+            </span>
+          </div>
+          <div className="settings-slider-wrapper">
+            <span className="settings-slider-value">{inputVolume}%</span>
+            <input
+              id="settings-microphone-level"
+              type="range"
+              className="settings-volume-slider"
+              min={0}
+              max={200}
+              step={1}
+              value={inputVolume}
+              aria-label="Microphone Level"
+              onChange={(event) =>
+                setDraftAudioSetting('inputVolume', Number(event.currentTarget.value))
+              }
+            />
+          </div>
+        </div>
+      )}
       <div className="settings-mic-test-row">
         <button
           className={`settings-mic-test-btn${micTest.isTesting ? ' testing' : ''}`}
@@ -465,7 +523,8 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
     <>
       <h3 className="settings-subsection-title">Quality</h3>
       <p className="settings-section-description">
-        Higher quality uses more bandwidth. Premium tiers require a subscription.
+        Higher quality uses more bandwidth. High, Hi-Fi, and Studio tiers are included with
+        Supersonic.
       </p>
 
       <div className="settings-tier-slider-container">
@@ -511,7 +570,7 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
               <span key={line}>{line}</span>
             ))}
             {AUDIO_QUALITY_TIERS[qualityTier].premium && (
-              <span className="settings-quality-premium-badge">Premium</span>
+              <span className="settings-quality-premium-badge">Supersonic</span>
             )}
           </div>
         )}
@@ -519,13 +578,9 @@ const AudioQualitySettings: React.FC<AudioQualitySettingsProps> = ({
         {tierLockHinted && (
           <output className="settings-tier-lock-popover">
             <span className="settings-tier-lock-popover-text">
-              High-fidelity tiers need a subscription.
+              High, Hi-Fi, and Studio tiers are included with Supersonic.
             </span>
-            <PremiumChip
-              label="High / Hi-Fi / Studio"
-              onActivate={audioTierGate.onActivate}
-              id={audioTierGate.describedById}
-            />
+            <PremiumChip onActivate={audioTierGate.onActivate} id={audioTierGate.describedById} />
           </output>
         )}
       </div>
@@ -612,12 +667,16 @@ const AudioConfigSection: React.FC = () => {
         micTest={micTest}
         micTestLeaseMessage={micTestLeaseMessage}
         outputTest={{ ...outputTest, playTestTone: startOutputTest }}
+        autoGainControl={autoGainControl}
+        musicMode={musicMode}
+        inputVolume={inputVolume}
         outputVolume={outputVolume}
         calibrationActive={fixedGate}
         calibrationCapturing={calibrationCapturing}
       />
       <p className="settings-section-description">
-        Device selections apply immediately. Processing changes apply when you select Apply.
+        Device selections apply immediately. Level and processing changes apply when you select
+        Apply.
       </p>
 
       {/* ── Mode Toggle ── native radios: this persists a setting, it does not
@@ -676,6 +735,7 @@ const AudioConfigSection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Noise Cancellation"
           checked={!musicMode && noiseCancellation}
           onChange={(v) => setProcessingToggle('noiseCancellation', v, musicMode)}
           disabled={musicMode}
@@ -696,120 +756,77 @@ const AudioConfigSection: React.FC = () => {
           </span>
         </div>
         <ToggleSwitch
+          label="Echo Cancellation"
           checked={!musicMode && echoCancellation}
           onChange={(v) => setProcessingToggle('echoCancellation', v, musicMode)}
           disabled={musicMode}
         />
       </div>
 
-      <div className={processingRowClassName}>
-        <div className="settings-row-info">
-          <span className="settings-row-label">Auto Gain Control</span>
-          <span className="settings-row-hint">
-            {processingHint(
-              musicMode,
-              autoGainControl,
-              'Locked by Music Mode. Automatic gain control is forced off to prevent dynamic compression of your audio signal.',
-              'Enabled. Requests automatic microphone leveling and limits outgoing sample peaks to −6 dBFS. As a starting point, aim for speech peaks around −18 to −12 dBFS; repeated peaks above −12 dBFS may indicate a high input level. This cannot repair clipping at the microphone. Positive saved Microphone Level values use unity; 0% stays silent.',
-              'Disabled. Your microphone level is not automatically adjusted. Adjust it with Microphone Level below.'
-            )}
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={!musicMode && autoGainControl}
-          onChange={(v) => setProcessingToggle('autoGainControl', v, musicMode)}
-          disabled={musicMode}
+      <div className="settings-group">
+        <NoiseGateSettings
+          appliedGateMode={appliedGateMode}
+          appliedAgc={appliedAgc}
+          appliedMusicMode={appliedMusicMode}
+          autoGainControl={autoGainControl}
+          noiseGateMode={noiseGateMode}
+          musicMode={musicMode}
+          isTesting={micTest.isTesting}
+          activeGateStatus={micTest.isTesting ? micTest.dynamicGateStatus : liveGateStatus}
+          gateError={gateError}
         />
+
+        {fixedGate && (
+          <NoiseGateCalibration
+            controller={{ ...calibration, start: startCalibration }}
+            micTest={micTest}
+            mode={noiseGateMode}
+            threshold={noiseGateLevel}
+            appliedThreshold={appliedThreshold}
+            onThresholdChange={(value) => setDraftAudioSetting('noiseGateLevel', value)}
+          />
+        )}
       </div>
 
-      {(musicMode || !autoGainControl) && (
-        <div className="settings-volume-row settings-row-child">
+      <div className="settings-group">
+        <div className="settings-row">
           <div className="settings-row-info">
-            <label className="settings-volume-label" htmlFor="settings-microphone-level">
-              Microphone Level
-            </label>
+            <span className="settings-row-label">Boost Quiet Users</span>
             <span className="settings-row-hint">
-              100% is unity gain; 0% is silence and 200% is 2x. Boosting can amplify noise and clip
-              audio. After changing the level from 100%, retest the noise gate at its saved
-              threshold; the threshold is not adjusted automatically.
+              {quietBoost
+                ? 'Enabled. Participants whose audio falls below the threshold are dynamically amplified to a comfortable level. Normal-volume users are unaffected.'
+                : 'Disabled. All participants play at their natural volume level with no receiver-side amplification.'}
             </span>
           </div>
-          <div className="settings-slider-wrapper">
-            <span className="settings-slider-value">{inputVolume}%</span>
-            <input
-              id="settings-microphone-level"
-              type="range"
-              className="settings-volume-slider"
-              min={0}
-              max={200}
-              step={1}
-              value={inputVolume}
-              aria-label="Microphone Level"
-              onChange={(event) =>
-                setDraftAudioSetting('inputVolume', Number(event.currentTarget.value))
-              }
-            />
+          <ToggleSwitch
+            label="Boost Quiet Users"
+            checked={quietBoost}
+            onChange={(v) => setDraftAudioSetting('quietBoost', v)}
+          />
+        </div>
+
+        {quietBoost && (
+          <div className="settings-row settings-row-child">
+            <div className="settings-row-info">
+              <span className="settings-row-label">Boost Threshold</span>
+              <span className="settings-row-hint">{boostThresholdHint(quietBoostThreshold)}</span>
+            </div>
+            <div className="settings-slider-wrapper">
+              <span className="settings-slider-value">{quietBoostThreshold} dBFS</span>
+              <input
+                type="range"
+                className="settings-slider"
+                min={-50}
+                max={-20}
+                value={quietBoostThreshold}
+                onChange={(e) =>
+                  setDraftAudioSetting('quietBoostThreshold', Number(e.target.value))
+                }
+              />
+            </div>
           </div>
-        </div>
-      )}
-
-      <NoiseGateSettings
-        appliedGateMode={appliedGateMode}
-        appliedAgc={appliedAgc}
-        appliedMusicMode={appliedMusicMode}
-        autoGainControl={autoGainControl}
-        noiseGateMode={noiseGateMode}
-        musicMode={musicMode}
-        isTesting={micTest.isTesting}
-        activeGateStatus={micTest.isTesting ? micTest.dynamicGateStatus : liveGateStatus}
-        gateError={gateError}
-      />
-
-      {fixedGate && (
-        <NoiseGateCalibration
-          controller={{ ...calibration, start: startCalibration }}
-          micTest={micTest}
-          mode={noiseGateMode}
-          threshold={noiseGateLevel}
-          appliedThreshold={appliedThreshold}
-          onThresholdChange={(value) => setDraftAudioSetting('noiseGateLevel', value)}
-        />
-      )}
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span className="settings-row-label">Boost Quiet Users</span>
-          <span className="settings-row-hint">
-            {quietBoost
-              ? 'Enabled. Participants whose audio falls below the threshold are dynamically amplified to a comfortable level. Normal-volume users are unaffected.'
-              : 'Disabled. All participants play at their natural volume level with no receiver-side amplification.'}
-          </span>
-        </div>
-        <ToggleSwitch
-          checked={quietBoost}
-          onChange={(v) => setDraftAudioSetting('quietBoost', v)}
-        />
+        )}
       </div>
-
-      {quietBoost && (
-        <div className="settings-row settings-row-child">
-          <div className="settings-row-info">
-            <span className="settings-row-label">Boost Threshold</span>
-            <span className="settings-row-hint">{boostThresholdHint(quietBoostThreshold)}</span>
-          </div>
-          <div className="settings-slider-wrapper">
-            <span className="settings-slider-value">{quietBoostThreshold} dBFS</span>
-            <input
-              type="range"
-              className="settings-slider"
-              min={-50}
-              max={-20}
-              value={quietBoostThreshold}
-              onChange={(e) => setDraftAudioSetting('quietBoostThreshold', Number(e.target.value))}
-            />
-          </div>
-        </div>
-      )}
 
       {/* ── Advanced-only: Opus Codec, Error Correction, Transport ── */}
       {advancedMode && <AudioOpusSection qualityTier={qualityTier} />}

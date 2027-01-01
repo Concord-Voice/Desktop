@@ -1102,17 +1102,17 @@ describe('AudioConfigSection', () => {
     ).toBeInTheDocument();
   });
 
-  // ===== 14. Premium badge =====
+  // ===== 14. Supersonic badge =====
 
-  it('renders premium badge for hifi tier', async () => {
+  it('renders Supersonic badge for hifi tier', async () => {
     await overrideTier('hifi');
     render(<AudioConfigSection />);
-    expect(screen.getByText('Premium')).toBeInTheDocument();
+    expect(screen.getByText('Supersonic')).toBeInTheDocument();
   });
 
-  it('does not render premium badge for standard tier', () => {
+  it('does not render Supersonic badge for standard tier', () => {
     render(<AudioConfigSection />);
-    expect(screen.queryByText('Premium')).not.toBeInTheDocument();
+    expect(screen.queryByText('Supersonic')).not.toBeInTheDocument();
   });
 
   // ===== 15. Toggle onChange handlers =====
@@ -1121,8 +1121,8 @@ describe('AudioConfigSection', () => {
     const { setDraftAudioSetting } = await import('@/renderer/hooks/ui/useDraftSettings');
     render(<AudioConfigSection />);
     const checkboxes = document.querySelectorAll('input[type="checkbox"]');
-    // Uncheck noise cancellation (index 0)
-    fireEvent.click(checkboxes[0]);
+    // Uncheck noise cancellation (index 1, after Auto Gain Control)
+    fireEvent.click(checkboxes[1]);
     expect(setDraftAudioSetting).toHaveBeenCalledWith('noiseCancellation', false);
   });
 
@@ -1130,8 +1130,8 @@ describe('AudioConfigSection', () => {
     const { setDraftAudioSetting } = await import('@/renderer/hooks/ui/useDraftSettings');
     render(<AudioConfigSection />);
     const checkboxes = document.querySelectorAll('input[type="checkbox"]');
-    // Uncheck echo cancellation (index 1)
-    fireEvent.click(checkboxes[1]);
+    // Uncheck echo cancellation (index 2)
+    fireEvent.click(checkboxes[2]);
     expect(setDraftAudioSetting).toHaveBeenCalledWith('echoCancellation', false);
   });
 
@@ -1139,8 +1139,8 @@ describe('AudioConfigSection', () => {
     const { setDraftAudioSetting } = await import('@/renderer/hooks/ui/useDraftSettings');
     render(<AudioConfigSection />);
     const checkboxes = document.querySelectorAll('input[type="checkbox"]');
-    // Enable auto gain control from its new-user Off default (index 2)
-    fireEvent.click(checkboxes[2]);
+    // Enable auto gain control from its new-user Off default (index 0, under Input)
+    fireEvent.click(checkboxes[0]);
     expect(setDraftAudioSetting).toHaveBeenCalledWith('autoGainControl', true);
   });
 

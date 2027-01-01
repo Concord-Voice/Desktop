@@ -562,23 +562,65 @@ describe('updateSafety', () => {
     });
 
     it('deletes backup file (Linux)', async () => {
-      const backupFile = path.join(tmpDir, 'app.AppImage.backup');
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'app.AppImage');
+      const backupFile = `${appImageFile}.backup`;
+      fs.writeFileSync(appImageFile, 'appimage');
       fs.writeFileSync(backupFile, 'backup');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
       const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
       fs.writeFileSync(sentinelFile, '{}');
 
-      const { finalizeUpdate } = await loadModule();
-      const logger = createMockLogger();
-      logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
 
-      await finalizeUpdate(logger, {
-        type: 'success',
-        fromVersion: '1.0.0',
-        toVersion: '2.0.0',
-        backupPath: backupFile,
-      });
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupFile,
+        });
 
-      expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(backupFile)).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
+    });
+
+    it('refuses to delete an arbitrary or symlinked backupPath', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'real.AppImage');
+      const victimFile = path.join(tmpDir, 'victim.txt');
+      fs.writeFileSync(appImageFile, 'appimage');
+      fs.writeFileSync(victimFile, 'keep me');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: victimFile,
+        });
+        expect(fs.existsSync(victimFile)).toBe(true);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unsafe backup path'));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
 
     it('handles already-cleaned backup gracefully', async () => {
@@ -886,9 +928,20 @@ describe('updateSafety', () => {
       expect(logger.info).not.toHaveBeenCalled();
     });
 
-    it('performs cleanup when cleanup file is stale (>1h)', async () => {
-      const backupFile = path.join(tmpDir, 'old.backup');
+    it('performs cleanup when cleanup file is stale (>1h) and ignores manifest.logDir', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'old.AppImage');
+      const backupFile = `${appImageFile}.backup`;
+      fs.writeFileSync(appImageFile, 'old-appimage');
       fs.writeFileSync(backupFile, 'old-backup');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      const attackerLogDir = path.join(tmpDir, 'attacker-logs');
+      fs.mkdirSync(attackerLogDir, { recursive: true });
+      const attackerLogFile = path.join(attackerLogDir, 'update-2026-01-01.log');
+      fs.writeFileSync(attackerLogFile, '');
 
       const cacheDir = createPendingCache();
       fs.writeFileSync(path.join(cacheDir, 'stale.exe'), 'stale');
@@ -896,22 +949,30 @@ describe('updateSafety', () => {
       const manifest = {
         backupPath: backupFile,
         cacheDirPath: cacheDir,
-        logDir: path.join(tmpDir, 'logs'),
+        logDir: attackerLogDir,
         timestamp: Date.now() - 2 * 60 * 60 * 1000, // 2 hours ago
       };
       fs.writeFileSync(path.join(userDataDir, 'update-cleanup.json'), JSON.stringify(manifest));
 
-      const { runDeferredCleanup } = await loadModule();
-      const logger = createMockLogger();
-      await runDeferredCleanup(logger);
+      try {
+        const { runDeferredCleanup } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(path.join(tmpDir, 'logs'));
+        await runDeferredCleanup(logger);
 
-      expect(fs.existsSync(backupFile)).toBe(false);
-      expect(fs.readdirSync(cacheDir)).toHaveLength(0);
-      expectCacheRootPreserved(cacheDir);
-      expect(fs.existsSync(path.join(userDataDir, 'update-cleanup.json'))).toBe(false);
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('Deferred cleanup complete')
-      );
+        expect(fs.existsSync(backupFile)).toBe(false);
+        expect(fs.existsSync(attackerLogFile)).toBe(true);
+        expect(fs.readdirSync(cacheDir)).toHaveLength(0);
+        expectCacheRootPreserved(cacheDir);
+        expect(fs.existsSync(path.join(userDataDir, 'update-cleanup.json'))).toBe(false);
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.stringContaining('Deferred cleanup complete')
+        );
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
 
     it('leaves fresh cleanup file alone (<1h)', async () => {
@@ -943,6 +1004,607 @@ describe('updateSafety', () => {
 
       // safeReadJson returns null for corrupted JSON → no-op (no crash)
       expect(logger.info).not.toHaveBeenCalled();
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────
+  // Post-Update Stability Window & Crash-Loop Guard (#45)
+  // ────────────────────────────────────────────────────────────────────
+
+  describe('post-update stability window & crash-loop guard (#45)', () => {
+    it('consumes update-sentinel.json on success and preserves AppImage .backup until confirmUpdateStability() runs', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
+      const appImageFile = path.join(tmpDir, 'ConcordVoice.AppImage');
+      const backupFile = `${appImageFile}.backup`;
+      const logDir = path.join(tmpDir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(appImageFile, 'appimage');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupFile,
+          timestamp: Date.now(),
+          platform: 'linux',
+        })
+      );
+      fs.writeFileSync(backupFile, 'appimage-backup');
+
+      const {
+        checkUpdateSentinel,
+        beginUpdateStabilityWindow,
+        confirmUpdateStability,
+        _resetStabilityStateForTesting,
+      } = await loadModule();
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        const sentinel = checkUpdateSentinel(logger);
+        expect(sentinel.type).toBe('success');
+
+        const result = beginUpdateStabilityWindow(sentinel, '2.0.0', logger);
+        expect(result).toEqual({
+          status: 'monitoring',
+          pendingFinalization: {
+            fromVersion: '1.0.0',
+            toVersion: '2.0.0',
+            backupPath: backupFile,
+          },
+        });
+
+        // Sentinel is consumed once, while backup remains until the 60s stability confirmation
+        expect(fs.existsSync(sentinelFile)).toBe(false);
+        expect(fs.existsSync(backupFile)).toBe(true);
+
+        await confirmUpdateStability(logger);
+
+        expect(fs.existsSync(backupFile)).toBe(false);
+        const stability = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(stability.confirmed).toBe(true);
+        expect(stability.pendingFinalization).toBeNull();
+        expect(stability.bootInProgress).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+        _resetStabilityStateForTesting();
+      }
+    });
+
+    it('markStabilityGracefulQuit() clears timer and bootInProgress so quitting before 60s does not increment earlyCrashes on next boot', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      mockGetVersion.mockReturnValue('2.0.0');
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+
+      let resetFn: (() => void) | undefined;
+      try {
+        const mod1 = await loadModule();
+        resetFn = mod1._resetStabilityStateForTesting;
+        const logger1 = createMockLogger();
+        logger1.getLogDir.mockReturnValue(logDir);
+
+        const first = mod1.beginUpdateStabilityWindow(
+          { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+          '2.0.0',
+          logger1
+        );
+        expect(first.status).toBe('monitoring');
+
+        mod1.scheduleUpdateStabilityConfirmation(logger1);
+        mod1.markStabilityGracefulQuit();
+
+        // Timer was cleared — advancing past STABILITY_WINDOW_MS must NOT finalize or delete backup
+        await vi.advanceTimersByTimeAsync(mod1.STABILITY_WINDOW_MS + 1_000);
+        expect(fs.existsSync(backupFile)).toBe(true);
+
+        // Next boot with sentinel 'none' sees bootInProgress=false and does not increment earlyCrashes
+        const mod2 = await loadModule();
+        resetFn = mod2._resetStabilityStateForTesting;
+        const logger2 = createMockLogger();
+        logger2.getLogDir.mockReturnValue(logDir);
+
+        const second = mod2.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger2);
+        expect(second.status).toBe('monitoring');
+
+        const stability = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(stability.earlyCrashes).toBe(0);
+        expect(stability.bootInProgress).toBe(true);
+        expect(mod2.isVersionLocallyBlocked('2.0.0')).toBe(false);
+      } finally {
+        resetFn?.();
+        vi.useRealTimers();
+      }
+    });
+
+    it('recordEarlyCrash("uncaught-exception") increments earlyCrashes and clears bootInProgress to prevent double-counting', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      fs.writeFileSync(backupFile, 'appimage-backup');
+
+      const mod1 = await loadModule();
+      const logger = createMockLogger();
+
+      try {
+        expect(
+          mod1.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        mod1.recordEarlyCrash('uncaught-exception', logger);
+
+        const afterFirstCrash = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(afterFirstCrash.earlyCrashes).toBe(1);
+        expect(afterFirstCrash.bootInProgress).toBe(false);
+
+        // Next boot must NOT double-count the same crash: remains at 1 (< CRASH_LOOP_THRESHOLD=2)
+        const mod2 = await loadModule();
+        const secondBoot = mod2.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger);
+        expect(secondBoot.status).toBe('monitoring');
+        const afterSecondBoot = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(afterSecondBoot.earlyCrashes).toBe(1);
+        expect(mod2.isVersionLocallyBlocked('2.0.0')).toBe(false);
+
+        // A second uncaught-exception brings earlyCrashes to 2 and trips crash-loop on next boot
+        mod2.recordEarlyCrash('uncaught-exception', logger);
+        const mod3 = await loadModule();
+        const thirdBoot = mod3.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger);
+        expect(thirdBoot).toEqual({
+          status: 'crash-loop',
+          crashLoopResult: {
+            type: 'rollback',
+            fromVersion: '1.0.0',
+            toVersion: '2.0.0',
+            backupPath: backupFile,
+          },
+        });
+        expect(mod3.isVersionLocallyBlocked('2.0.0')).toBe(true);
+      } finally {
+        mod1._resetStabilityStateForTesting();
+      }
+    });
+
+    it('recordEarlyCrash("renderer-gone") trips crash-loop at CRASH_LOOP_THRESHOLD, blocks version, and preserves backup & logs', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const logFile = path.join(logDir, 'update-2026-04-01.log');
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(logFile, '[2026-04-01T10:00:00.000Z] [ERROR] Renderer crashed\n');
+
+      const mod1 = await loadModule();
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        expect(
+          mod1.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        mod1.recordEarlyCrash('renderer-gone', logger);
+        mod1.recordEarlyCrash('renderer-gone', logger);
+
+        const mod2 = await loadModule();
+        const result = mod2.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger);
+        expect(result.status).toBe('crash-loop');
+        if (result.status !== 'crash-loop') throw new Error('expected crash-loop');
+        expect(result.crashLoopResult).toEqual({
+          type: 'rollback',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupFile,
+        });
+        expect(mod2.isVersionLocallyBlocked('2.0.0')).toBe(true);
+
+        await mod2.finalizeRollback(logger, result.crashLoopResult);
+        expect(fs.existsSync(backupFile)).toBe(true);
+        expect(fs.existsSync(logFile)).toBe(true);
+      } finally {
+        mod1._resetStabilityStateForTesting();
+      }
+    });
+
+    it('detects hard native crashes (bootInProgress === true across boots), caps blockedVersions at MAX_BLOCKED_VERSIONS (10, FIFO), and preserves backup & logs', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const logFile = path.join(logDir, 'update-2026-04-02.log');
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(logFile, '[2026-04-02T10:00:00.000Z] [INFO] Installing v2.0.0\n');
+
+      // Seed 10 existing blocked versions (FIFO cap = 10)
+      const existingBlocked = Array.from({ length: 10 }, (_, i) => `1.0.${i}`);
+      fs.writeFileSync(
+        path.join(userDataDir, 'update-stability.json'),
+        JSON.stringify({
+          pendingFinalization: null,
+          earlyCrashes: 0,
+          bootInProgress: false,
+          confirmed: false,
+          blockedVersions: existingBlocked,
+        })
+      );
+
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      // Boot 1: sentinel success enters monitoring (bootInProgress = true, earlyCrashes = 0)
+      const mod1 = await loadModule();
+      expect(mod1.CRASH_LOOP_THRESHOLD).toBe(2);
+      expect(mod1.MAX_BLOCKED_VERSIONS).toBe(10);
+      expect(
+        mod1.beginUpdateStabilityWindow(
+          { type: 'success', fromVersion: '1.0.9', toVersion: '2.0.0', backupPath: backupFile },
+          '2.0.0',
+          logger
+        ).status
+      ).toBe('monitoring');
+
+      // Boot 2: hard crash (bootInProgress was true) -> earlyCrashes = 1, still monitoring
+      const mod2 = await loadModule();
+      expect(mod2.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger).status).toBe(
+        'monitoring'
+      );
+
+      // Boot 3: second hard crash -> earlyCrashes = 2 >= CRASH_LOOP_THRESHOLD -> crash-loop
+      const mod3 = await loadModule();
+      const result = mod3.beginUpdateStabilityWindow({ type: 'none' }, '2.0.0', logger);
+      expect(result).toEqual({
+        status: 'crash-loop',
+        crashLoopResult: {
+          type: 'rollback',
+          fromVersion: '1.0.9',
+          toVersion: '2.0.0',
+          backupPath: backupFile,
+        },
+      });
+
+      expect(mod3.isVersionLocallyBlocked('2.0.0')).toBe(true);
+      // Oldest entry (1.0.0) was evicted FIFO; newer entries and 2.0.0 remain (length 10)
+      expect(mod3.isVersionLocallyBlocked('1.0.0')).toBe(false);
+      expect(mod3.isVersionLocallyBlocked('1.0.1')).toBe(true);
+
+      const stability = JSON.parse(
+        fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+      );
+      expect(stability.blockedVersions).toHaveLength(10);
+      expect(stability.blockedVersions).toEqual([...existingBlocked.slice(1), '2.0.0']);
+      expect(fs.existsSync(backupFile)).toBe(true);
+      expect(fs.existsSync(logFile)).toBe(true);
+
+      mod3._resetStabilityStateForTesting();
+    });
+
+    it('does NOT add rollback sentinel to blockedVersions on beginUpdateStabilityWindow (e.g. cancelled Windows UAC)', async () => {
+      mockGetVersion.mockReturnValue('1.0.0');
+      const {
+        beginUpdateStabilityWindow,
+        isVersionLocallyBlocked,
+        _resetStabilityStateForTesting,
+      } = await loadModule();
+      const logger = createMockLogger();
+
+      try {
+        const result = beginUpdateStabilityWindow(
+          { type: 'rollback', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: '' },
+          '1.0.0',
+          logger
+        );
+        expect(result).toEqual({ status: 'idle' });
+        expect(isVersionLocallyBlocked('2.0.0')).toBe(false);
+        expect(isVersionLocallyBlocked('1.0.0')).toBe(false);
+      } finally {
+        _resetStabilityStateForTesting();
+      }
+    });
+
+    it('confirmUpdateStability() trips crash-loop blocklist and preserves backup, pending cache, and newer sentinel when earlyCrashes >= CRASH_LOOP_THRESHOLD', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpDir);
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      const newerSentinel = path.join(userDataDir, 'update-sentinel.json');
+
+      const mod = await loadModule();
+      const pendingDir = mod.resolvePendingUpdateCacheDir();
+      const newerInstaller = path.join(pendingDir, 'ConcordVoice-2.1.0.exe');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.mkdirSync(pendingDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(newerInstaller, 'newer-fixed-installer');
+
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        expect(
+          mod.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        mod.recordEarlyCrash('renderer-gone', logger);
+        mod.recordEarlyCrash('renderer-gone', logger);
+
+        // Newer fixed release prepared during the 60s window
+        fs.writeFileSync(
+          newerSentinel,
+          JSON.stringify({
+            fromVersion: '2.0.0',
+            toVersion: '2.1.0',
+            backupPath: '',
+            timestamp: Date.now(),
+            platform: 'win32',
+          })
+        );
+
+        await mod.confirmUpdateStability(logger);
+
+        expect(mod.isVersionLocallyBlocked('2.0.0')).toBe(true);
+        expect(fs.existsSync(backupFile)).toBe(true);
+        expect(fs.existsSync(newerInstaller)).toBe(true);
+        expect(fs.existsSync(newerSentinel)).toBe(true);
+        const stability = JSON.parse(
+          fs.readFileSync(path.join(userDataDir, 'update-stability.json'), 'utf-8')
+        );
+        expect(stability.confirmed).toBe(false);
+        expect(stability.pendingFinalization).toBeNull();
+      } finally {
+        homedirSpy.mockRestore();
+        mod._resetStabilityStateForTesting();
+      }
+    });
+
+    it('confirmUpdateStability() preserves pending download cache and a newer update-sentinel.json', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpDir);
+      const backupFile = path.join(tmpDir, 'ConcordVoice.AppImage.backup');
+      const logDir = path.join(tmpDir, 'logs');
+      const newerSentinel = path.join(userDataDir, 'update-sentinel.json');
+
+      const mod = await loadModule();
+      const pendingDir = mod.resolvePendingUpdateCacheDir();
+      const newerInstaller = path.join(pendingDir, 'ConcordVoice-2.1.0.exe');
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.mkdirSync(pendingDir, { recursive: true });
+      fs.writeFileSync(backupFile, 'appimage-backup');
+      fs.writeFileSync(newerInstaller, 'newer-installer-bytes');
+
+      const logger = createMockLogger();
+      logger.getLogDir.mockReturnValue(logDir);
+
+      try {
+        expect(
+          mod.beginUpdateStabilityWindow(
+            { type: 'success', fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: backupFile },
+            '2.0.0',
+            logger
+          ).status
+        ).toBe('monitoring');
+
+        // Simulate a newer update downloaded and prepared during the 60s window
+        fs.writeFileSync(
+          newerSentinel,
+          JSON.stringify({
+            fromVersion: '2.0.0',
+            toVersion: '2.1.0',
+            backupPath: '',
+            timestamp: Date.now(),
+            platform: 'win32',
+          })
+        );
+
+        await mod.confirmUpdateStability(logger);
+
+        expect(fs.existsSync(backupFile)).toBe(true);
+        expect(fs.existsSync(newerInstaller)).toBe(true);
+        expect(fs.existsSync(newerSentinel)).toBe(true);
+      } finally {
+        homedirSpy.mockRestore();
+        mod._resetStabilityStateForTesting();
+      }
+    });
+
+    it('markStabilityGracefulQuit() is a no-op when stability monitoring is not active in-process (secondary instance)', async () => {
+      mockGetVersion.mockReturnValue('2.0.0');
+      const stateFile = path.join(userDataDir, 'update-stability.json');
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({
+          pendingFinalization: { fromVersion: '1.0.0', toVersion: '2.0.0', backupPath: '' },
+          earlyCrashes: 0,
+          bootInProgress: true,
+          confirmed: false,
+          blockedVersions: [],
+        })
+      );
+
+      const mod = await loadModule();
+      try {
+        // Without beginUpdateStabilityWindow() in this process, bootInProgress must stay true
+        mod.markStabilityGracefulQuit();
+        const after = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+        expect(after.bootInProgress).toBe(true);
+      } finally {
+        mod._resetStabilityStateForTesting();
+      }
+    });
+  });
+
+  describe('monotonic version floor', () => {
+    it('advances highestInstalledVersion monotonically and never lowers it', async () => {
+      const mod = await loadModule();
+      try {
+        expect(mod.recordInstalledVersion('0.6.2')).toBe('0.6.2');
+        expect(mod.recordInstalledVersion('0.7.0-pilot.1')).toBe('0.7.0-pilot.1');
+        expect(mod.recordInstalledVersion('0.6.1')).toBe('0.7.0-pilot.1');
+        expect(mod.getHighestInstalledVersion()).toBe('0.7.0-pilot.1');
+        expect(mod.getMonotonicVersionFloor('0.6.2')).toBe('0.7.0-pilot.1');
+        expect(mod.getMonotonicVersionFloor('0.7.0')).toBe('0.7.0');
+      } finally {
+        mod._resetStabilityStateForTesting();
+      }
+    });
+  });
+
+  describe('sentinel serialization and handoff grace window', () => {
+    it('records pid atomically in prepareForUpdate', async () => {
+      const { prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(true);
+      const sentinel = JSON.parse(
+        fs.readFileSync(path.join(userDataDir, 'update-sentinel.json'), 'utf-8')
+      );
+      expect(sentinel.pid).toBe(process.pid);
+    });
+
+    it('returns in-progress and refuses concurrent prepare while lock is held by a live pid', async () => {
+      const lockFile = path.join(userDataDir, 'update-sentinel.lock');
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, timestamp: Date.now() }));
+      const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now(),
+          platform: 'darwin',
+          pid: process.pid,
+        })
+      );
+      mockGetVersion.mockReturnValue('1.0.0');
+
+      const { checkUpdateSentinel, prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+      expect(fs.existsSync(sentinelFile)).toBe(true);
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(false);
+    });
+
+    it('returns in-progress when sentinel owner is alive or within the 20s handoff grace window', async () => {
+      mockGetVersion.mockReturnValue('1.0.0');
+      const sentinelFile = path.join(userDataDir, 'update-sentinel.json');
+      const { checkUpdateSentinel, INSTALL_HANDOFF_GRACE_MS } = await loadModule();
+      const logger = createMockLogger();
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - INSTALL_HANDOFF_GRACE_MS - 5_000,
+          platform: 'darwin',
+          pid: process.pid,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - 1_000,
+          platform: 'darwin',
+          pid: 999_999,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('in-progress');
+
+      fs.writeFileSync(
+        sentinelFile,
+        JSON.stringify({
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: '',
+          timestamp: Date.now() - INSTALL_HANDOFF_GRACE_MS - 5_000,
+          platform: 'darwin',
+          pid: 999_999,
+        })
+      );
+      expect(checkUpdateSentinel(logger).type).toBe('rollback');
+    });
+
+    it('reclaims a stale lock owned by a dead process', async () => {
+      const lockFile = path.join(userDataDir, 'update-sentinel.lock');
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 999_999, timestamp: Date.now() - 60_000 }));
+      const { prepareForUpdate } = await loadModule();
+      const logger = createMockLogger();
+      expect(await prepareForUpdate('1.0.0', '2.0.0', logger)).toBe(true);
+      expect(fs.existsSync(lockFile)).toBe(false);
+    });
+  });
+
+  describe('symlink containment on backup and log cleanup', () => {
+    it('refuses a symlinked backupPath and skips symlinked log entries', async () => {
+      const origPlatform = process.platform;
+      const origAppImage = process.env.APPIMAGE;
+      const appImageFile = path.join(tmpDir, 'sym.AppImage');
+      const targetFile = path.join(tmpDir, 'target.txt');
+      const backupLink = `${appImageFile}.backup`;
+      const logDir = path.join(tmpDir, 'sym-logs');
+      const logTarget = path.join(tmpDir, 'outside.log');
+      const logLink = path.join(logDir, 'update-2026-01-01.log');
+
+      fs.writeFileSync(appImageFile, 'appimage');
+      fs.writeFileSync(targetFile, 'must survive');
+      fs.symlinkSync(targetFile, backupLink);
+      fs.mkdirSync(logDir, { recursive: true });
+      fs.writeFileSync(logTarget, '');
+      fs.symlinkSync(logTarget, logLink);
+
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      process.env.APPIMAGE = appImageFile;
+
+      try {
+        const { finalizeUpdate } = await loadModule();
+        const logger = createMockLogger();
+        logger.getLogDir.mockReturnValue(logDir);
+        await finalizeUpdate(logger, {
+          type: 'success',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          backupPath: backupLink,
+        });
+        expect(fs.existsSync(targetFile)).toBe(true);
+        expect(fs.existsSync(logTarget)).toBe(true);
+        expect(fs.lstatSync(logLink).isSymbolicLink()).toBe(true);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+        if (origAppImage === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = origAppImage;
+      }
     });
   });
 });

@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
-  generateRegistrationKeys,
+  arrayBufferToBase64,
   generateChannelKey,
   wrapChannelKey,
 } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { E2EEKeyUnavailableError } from '@/renderer/services/e2ee/e2eeErrors';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
 
@@ -47,6 +48,32 @@ describe('e2eeService', () => {
         regKeys.keyDerivationSalt
       );
       expect(e2eeService.isInitialized).toBe(true);
+    });
+
+    it('rejects a wrong password and leaves the service locked', async () => {
+      await expect(
+        e2eeService.initialize(
+          'not the password',
+          regKeys.wrappedPrivateKey,
+          regKeys.keyDerivationSalt
+        )
+      ).rejects.toMatchObject({ name: 'OperationError' });
+      expect(e2eeService.isInitialized).toBe(false);
+      expect(e2eeService.getSessionKeys()).toBeNull();
+      expect(useE2EEStore.getState().ready).toBe(false);
+    });
+
+    it('rejects stored keys that do not open the private key', async () => {
+      const wrongKey = arrayBufferToBase64(crypto.getRandomValues(new Uint8Array(32)).buffer);
+      await expect(
+        e2eeService.initializeFromStoredKeys({
+          wrappingKeyBase64: wrongKey,
+          preferencesKeyBase64: wrongKey,
+          wrappedPrivateKeyBase64: regKeys.wrappedPrivateKey,
+        })
+      ).rejects.toMatchObject({ name: 'OperationError' });
+      expect(e2eeService.isInitialized).toBe(false);
+      expect(useE2EEStore.getState().ready).toBe(false);
     });
 
     it('flips useE2EEStore.ready to true on success (#270 Task 21b)', async () => {
@@ -289,8 +316,6 @@ describe('e2eeService', () => {
   describe('fetchAndUnwrapChannelKey envelope parsing', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
@@ -344,7 +369,7 @@ describe('e2eeService', () => {
       }
     });
 
-    it('rate-limit 429 sets rateLimitedUntil and throws typed error', async () => {
+    it('rate-limit 429 locks out only the throttled channel and allows other channels', async () => {
       mockApiFetch.mockResolvedValueOnce({
         ok: false,
         status: 429,
@@ -356,17 +381,32 @@ describe('e2eeService', () => {
         e2eeService.getChannelKey('11111111-1111-1111-1111-111111111111')
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // Second call should short-circuit on rateLimitedUntil — no further mock needed
+      // Same channel is suppressed locally without hitting the network.
+      const callsBeforeSameChannel = mockApiFetch.mock.calls.length;
+      await expect(
+        e2eeService.getChannelKey('11111111-1111-1111-1111-111111111111')
+      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      expect(mockApiFetch.mock.calls).toHaveLength(callsBeforeSameChannel);
+
+      // An unrelated channel proceeds normally.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 1 } }),
+      } as unknown as Response);
       await expect(
         e2eeService.getChannelKey('22222222-2222-2222-2222-222222222222')
-      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      ).resolves.toBeDefined();
     });
 
     it('falls back instead of going inert on a non-numeric Retry-After', async () => {
       // Retry-After is spec-legal as an HTTP-date. parseInt turns that into
       // NaN, and the suppression was `Date.now() + NaN` = NaN — for which
       // `Date.now() < NaN` is always false, so the guard did not fall back to
-      // its default, it silently stopped guarding (#1218 review).
+      // its default, it silently stopped guarding.
       mockApiFetch.mockResolvedValue({
         ok: false,
         status: 429,
@@ -380,12 +420,10 @@ describe('e2eeService', () => {
 
       const callsAfterFirst = mockApiFetch.mock.calls.length;
       await expect(
-        e2eeService.getChannelKey('44444444-4444-4444-4444-444444444444')
+        e2eeService.getChannelKey('33333333-3333-3333-3333-333333333333')
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // The second call must be suppressed locally rather than reaching the
-      // network. Asserting on the throw alone would pass either way, since a
-      // real 429 throws the same typed error.
+      // The second call for the same channel must be suppressed locally.
       expect(mockApiFetch.mock.calls).toHaveLength(callsAfterFirst);
     });
   });
@@ -393,8 +431,6 @@ describe('e2eeService', () => {
   describe('getChannelKeyByVersion envelope parsing', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
@@ -438,9 +474,11 @@ describe('e2eeService', () => {
           expect((err as E2EEKeyUnavailableError).pending).toBe(pending);
         }
 
-        // Verify the URL carried the version query param
+        // Verify the query carried the version param
         expect(mockApiFetch).toHaveBeenCalledWith(
-          expect.stringMatching(/\/api\/v1\/e2ee\/keys\/.*\?version=2/)
+          expect.stringMatching(/^\/api\/v1\/e2ee\/keys\//),
+          undefined,
+          { query: { version: 2 } }
         );
       }
     );
@@ -463,7 +501,7 @@ describe('e2eeService', () => {
       }
     });
 
-    it('rate-limit 429 sets rateLimitedUntil and throws typed error', async () => {
+    it('rate-limit 429 locks out only the throttled channel and allows other channels', async () => {
       mockApiFetch.mockResolvedValueOnce({
         ok: false,
         status: 429,
@@ -475,18 +513,31 @@ describe('e2eeService', () => {
         e2eeService.getChannelKeyByVersion('11111111-1111-1111-1111-111111111111', 2)
       ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
 
-      // Second call should short-circuit on rateLimitedUntil — no further mock needed
+      // Same channel is suppressed locally without hitting the network.
+      const callsBeforeSameChannel = mockApiFetch.mock.calls.length;
+      await expect(
+        e2eeService.getChannelKeyByVersion('11111111-1111-1111-1111-111111111111', 3)
+      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      expect(mockApiFetch.mock.calls).toHaveLength(callsBeforeSameChannel);
+
+      // Another channel proceeds normally.
+      const otherKey = await generateChannelKey();
+      const otherWrapped = await wrapChannelKey(otherKey, regKeys.publicKey);
+      mockApiFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => Promise.resolve({ key: { wrapped_key: otherWrapped, key_version: 3 } }),
+      } as unknown as Response);
       await expect(
         e2eeService.getChannelKeyByVersion('22222222-2222-2222-2222-222222222222', 3)
-      ).rejects.toBeInstanceOf(E2EEKeyUnavailableError);
+      ).resolves.toBeDefined();
     });
   });
 
   describe('validateWrapShape + cache-poison refetch', () => {
     beforeEach(async () => {
       e2eeService.clearKeys();
-      // Reset rate limiter state (private field, not cleared by clearKeys)
-      (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
       vi.clearAllMocks();
       regKeys = await generateRegistrationKeys(testPassword);
       await e2eeService.initialize(
@@ -773,8 +824,8 @@ describe('e2eeService', () => {
       expect(a).toBeInstanceOf(CryptoKey);
       expect(b).toBeInstanceOf(CryptoKey);
       // Only ONE network request, and it carried version=5.
-      const versionedCalls = mockApiFetch.mock.calls.filter((c) =>
-        String(c[0]).includes('version=5')
+      const versionedCalls = mockApiFetch.mock.calls.filter(
+        (c) => (c[2] as { query?: { version?: number } } | undefined)?.query?.version === 5
       );
       expect(versionedCalls).toHaveLength(1);
     });
@@ -784,10 +835,12 @@ describe('e2eeService', () => {
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
 
       // getChannelKey returns version 1; getChannelKeyByVersion fetches version 5.
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const wrapVer = String(url).includes('version=5') ? 5 : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, wrapVer));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const wrapVer = opts?.query?.version === 5 ? 5 : 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, wrapVer));
+        }
+      );
 
       const [bare, versioned] = await Promise.all([
         e2eeService.getChannelKey('chan-collide'),
@@ -847,11 +900,12 @@ describe('e2eeService', () => {
     it('fires once with {channelId, keyVersion} when a strictly-higher version is cached', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -867,11 +921,12 @@ describe('e2eeService', () => {
     it('still fires after invalidateChannelKey when a real rotation re-observes a higher version (#1885 regression)', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -897,11 +952,12 @@ describe('e2eeService', () => {
     it('does not fire when invalidateChannelKey is followed by a same-version refetch', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -917,11 +973,12 @@ describe('e2eeService', () => {
     it('does not fire on equal or lower observed versions', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -937,11 +994,12 @@ describe('e2eeService', () => {
     it('exposes the monotonic highest-seen version for late media subscribers', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       expect(e2eeService.getHighestSeenKeyVersion('chan-late')).toBe(0);
       await e2eeService.getChannelKeyByVersion('chan-late', 7);
@@ -955,11 +1013,12 @@ describe('e2eeService', () => {
     it('unsubscribe stops further events', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const events: Array<{ channelId: string; keyVersion: number }> = [];
       const off = e2eeService.onKeyRotation((e) => events.push(e));
@@ -974,11 +1033,12 @@ describe('e2eeService', () => {
     it('a throwing listener never breaks the key-fetch flow', async () => {
       const channelKey = await generateChannelKey();
       const wrappedForUser = await wrapChannelKey(channelKey, regKeys.publicKey);
-      mockApiFetch.mockImplementation((url: unknown) => {
-        const m = /version=(\d+)/.exec(String(url));
-        const ver = m ? Number(m[1]) : 1;
-        return Promise.resolve(okKeyResponse(wrappedForUser, ver));
-      });
+      mockApiFetch.mockImplementation(
+        (_url: unknown, _init?: unknown, opts?: { query?: { version?: number } }) => {
+          const ver = opts?.query?.version ?? 1;
+          return Promise.resolve(okKeyResponse(wrappedForUser, ver));
+        }
+      );
 
       const off = e2eeService.onKeyRotation(() => {
         throw new Error('listener boom');

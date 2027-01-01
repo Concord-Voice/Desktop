@@ -169,6 +169,7 @@ describe('isTrayAction', () => {
     [{ kind: 'set-presence', value: 'dnd' }],
     [{ kind: 'set-presence', value: 'invisible' }],
     [{ kind: 'open-unread' }],
+    [{ kind: 'confirm-update-restart' }],
   ])('accepts %j', (input) => {
     expect(isTrayAction(input)).toBe(true);
   });
@@ -182,6 +183,7 @@ describe('isTrayAction', () => {
     ['an unknown kind', { kind: 'evil' }],
     ['leave-voice with an extra key', { kind: 'leave-voice', value: true }],
     ['open-unread carrying a target id', { kind: 'open-unread', targetId: 'abc' }],
+    ['confirm-update-restart with an extra key', { kind: 'confirm-update-restart', text: 'nope' }],
     ['set-muted with an extra key', { kind: 'set-muted', value: true, extra: 1 }],
     ['an array', [{ kind: 'leave-voice' }]],
     ['null', null],

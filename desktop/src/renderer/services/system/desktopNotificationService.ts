@@ -1,5 +1,8 @@
 import { useNotificationStore } from '../../stores/ui/notificationStore';
 import { readWindowFocus } from '../../hooks/ui/useWindowFocus';
+import { bootConnection } from './bootConnection';
+import { usePresentationStore } from '../../stores/ui/presentationStore';
+import type { PresentationNotifyTarget } from '../../../shared/presentationIndex';
 
 export type NotificationType = 'dm' | 'mention' | 'message';
 
@@ -108,6 +111,8 @@ class DesktopNotificationService {
 
   /**
    * Show a desktop notification.
+   * Prefers main-process `electron.presentation.notify` so owning-service labels
+   * are stamped authoritatively and OS-click-only activation works across views.
    */
   notify(options: NotifyOptions): void {
     const content = applyContentPrivacy(options);
@@ -118,8 +123,51 @@ class DesktopNotificationService {
       body = body.slice(0, 97) + '...';
     }
 
+    const presentation = globalThis.electron?.presentation;
+    if (presentation?.notify) {
+      let target: PresentationNotifyTarget | undefined;
+      if (options.targetType === 'dm') {
+        target = { kind: 'dm', entityId: options.targetId };
+      } else if (options.targetType === 'channel' && options.serverId) {
+        target = {
+          kind: 'community',
+          entityId: options.serverId,
+          ...(options.targetId ? { channelId: options.targetId } : {}),
+        };
+      }
+      const basePayload = {
+        v: 1 as const,
+        title: content.title,
+        body,
+        tag: `${options.targetType}:${options.targetId}`,
+      };
+      void Promise.resolve(
+        presentation.notify({
+          ...basePayload,
+          ...(target ? { target } : {}),
+        })
+      )
+        .then((accepted) => {
+          // Released v55/v56 shells (Desktop 1.0.1) reject unknown `channelId`
+          // and resolve `false` with no side effects. Retry once without it.
+          if (accepted === false && target?.channelId) {
+            return presentation.notify({
+              ...basePayload,
+              target: { kind: target.kind, entityId: target.entityId },
+            });
+          }
+          return accepted;
+        })
+        .catch(() => {
+          /* non-fatal main-process notification failure */
+        });
+      this.flashForAttention();
+      return;
+    }
+
+    const title = this.fallbackTitleWithServiceLabel(content.title);
     try {
-      const notification = new Notification(content.title, {
+      const notification = new Notification(title, {
         body,
         silent: true, // We handle sounds separately via notificationSoundService
       });
@@ -137,6 +185,17 @@ class DesktopNotificationService {
       // asserting a cause nothing checked.
       console.warn('desktop notification failed:', err instanceof Error ? err.message : 'unknown');
     }
+  }
+
+  private fallbackTitleWithServiceLabel(title: string): string {
+    const boot = bootConnection();
+    if (boot.mode !== 'connection' || boot.identity.kind !== 'selfhost') return title;
+    const svc = usePresentationStore
+      .getState()
+      .snapshot.services.find((s) => s.serviceId === boot.identity.serviceId);
+    const label = svc?.label?.trim();
+    if (!label || title.startsWith(`[${label}] `)) return title;
+    return `[${label}] ${title}`;
   }
 
   private flashActive = false;

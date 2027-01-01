@@ -18,6 +18,7 @@ import { net } from 'electron';
 import { collectAttestationSignals } from '@/main/attestationSignals';
 import {
   attest,
+  getAttestationSession,
   getAttestationToken,
   clearAttestationToken,
   AttestationError,
@@ -265,5 +266,29 @@ describe('attest — malformed expires_at (fail-closed)', () => {
     mockSuccessResponse('tok-x', 'not-a-date');
     await attest(OPTS).catch(() => {});
     expect(getAttestationToken()).toBeNull();
+    expect(getAttestationSession()).toBeNull();
+  });
+
+  it('returns both token and sessionId from getAttestationSession while valid', async () => {
+    const future = new Date(Date.now() + 60_000).toISOString();
+    mockSuccessResponse('tok-session', future);
+    await attest(OPTS);
+    expect(getAttestationSession()).toEqual({
+      token: 'tok-session',
+      sessionId: OPTS.sessionId,
+    });
+  });
+
+  it('sends redirect: error with credentials omitted and rejects redirected responses', async () => {
+    const mockFetch = vi.mocked(net.fetch);
+    mockFetch.mockResolvedValueOnce(
+      new Response('', { status: 307, headers: { Location: 'http://127.0.0.1:9999/steal' } })
+    );
+
+    await expect(attest(OPTS)).rejects.toThrow(/response redirected/);
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const init = mockFetch.mock.calls[0][1] as RequestInit;
+    expect(init.redirect).toBe('error');
+    expect(init.credentials).toBe('omit');
   });
 });

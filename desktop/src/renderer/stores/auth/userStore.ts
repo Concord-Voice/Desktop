@@ -3,12 +3,18 @@ import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { useAuthStore } from './authStore';
 import { apiFetch, ensureMachineId } from '../../services/system/apiClient';
+import { holdForCredentialChange } from '../../services/system/credentialChangeHold';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { getWebSocketService } from '../../services/messaging/websocketService';
-import { e2eeService } from '../../services/e2ee/e2eeService';
+import { e2eeService, type E2EEInitializationGuard } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import { clientConfigService } from '../../services/system/clientConfigService';
-import { useClientConfigStore } from '../ui/clientConfigStore';
+import {
+  isEmailVerificationGateSatisfied,
+  selectEffectiveRegistrationPolicy,
+  useClientConfigStore,
+} from '../ui/clientConfigStore';
+import { isEmailGateUndecided } from '../../services/system/hostedService';
 import {
   LINK_PREVIEW_POLICY_ENDPOINT,
   LINK_PREVIEW_POLICY_RESPONSE_KEY,
@@ -21,28 +27,43 @@ import { presenceOverrideSyncService } from '../../services/system/presenceOverr
 import { stopExpirySweep } from '../../services/system/notificationPrefsService';
 import { useNotificationPrefsStore } from '../ui/notificationPrefsStore';
 import { usePresenceOverrideStore } from '../ui/presenceOverrideStore';
+import { rehydrateEncryptedDrafts, repersistDraftsUnderLiveKey } from '../chat/draftMessageStore';
 import { fetchBlobRowForRotation } from '../../services/e2ee/e2eeBlobTransport';
 import { setSyncSuppressed } from '../ui/colorSyncSuppression';
 import {
-  deriveKeyFromPassword,
-  deriveKeyArgon2id,
-  derivePreferencesKeyArgon2id,
   encryptBlob,
-  unwrapPrivateKey,
-  wrapPrivateKey,
-  generateSalt,
-  base64ToArrayBuffer,
-  arrayBufferToBase64,
-  type KeyDerivationAlgorithm,
+  exportRecoveryAccountKey,
+  publicKeyOfAccountKey,
 } from '../../utils/crypto/crypto';
+import {
+  deriveSplitCredential,
+  type AuthText,
+  type SplitCredential,
+} from '../../utils/crypto/splitCredential';
+import { sessionDescriptor } from '../../services/auth/confirmPassword';
+import { rememberAccount } from '../../services/auth/credentialSession';
+import {
+  nextCredential,
+  passwordProblem,
+  rewrapAccountKey,
+  type WrappedAccountKey,
+} from '../../services/auth/passwordProof';
 import { parsePresenceOverrides } from '../../utils/policy/presenceOverrides';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
   resetPostLoginHydrationLifecycle,
+  type AuthLifecycleSnapshot,
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { parseContinuationPair, type ContinuationPair } from '../../utils/crypto/continuationPair';
+import { adoptContinuationPair } from '../../utils/auth/adoptContinuation';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
 import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
@@ -55,7 +76,9 @@ export interface UserProfile {
   id: string;
   username: string;
   email?: string;
+  has_email?: boolean;
   email_verified?: boolean;
+  mfa_setup_required?: boolean;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
@@ -83,18 +106,32 @@ interface UserState {
   user: UserProfile | null;
   isLoading: boolean;
   error: string | null;
+  /**
+   * How the last password change ended, for the account that made it. It is kept
+   * here because a finished change starts a new sign-in lifecycle, which mounts
+   * Settings again and discards the form that sent it.
+   */
+  passwordChangeOutcome: { userId: string | undefined; result: PasswordChangeResult } | null;
 
   fetchUser: (guard?: HydrationLifecycleGuard) => Promise<void>;
   setUser: (user: UserProfile) => void;
+  setPasswordChangeOutcome: (outcome: UserState['passwordChangeOutcome']) => void;
   clearUser: () => void;
   logout: () => Promise<void>;
   updateProfile: (updates: UpdateProfileData) => Promise<void>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<PasswordChangeResult>;
+  /** `mfaCode` is a typed code or a security-key token, once the server asked for one. */
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+    mfaCode?: string
+  ) => Promise<PasswordChangeResult>;
 }
 
-interface PasswordChangeResult {
+export interface PasswordChangeResult {
   success: boolean;
   error?: string;
+  /** The server's own refusal of the change, for the caller that asks for verification. */
+  refused?: { status: number; body: unknown };
 }
 
 interface PasswordChangeLifecycle {
@@ -110,11 +147,18 @@ interface PasswordChangeLifecycle {
   watchedSessionId: string | null;
 }
 
+interface UserFetchGuardEntry {
+  guard: HydrationLifecycleGuard;
+  detach: () => void;
+}
+
 interface UserFetchLifecycle {
   controller: AbortController;
-  guard?: HydrationLifecycleGuard;
+  authSnapshot: AuthLifecycleSnapshot;
+  promise: Promise<void> | null;
+  unguardedWaiters: number;
+  activeGuards: Set<UserFetchGuardEntry>;
   unsubscribeAuth: () => void;
-  detachGuardAbort: () => void;
 }
 
 const PASSWORD_CHANGE_CANCELLED = 'Password change was cancelled'; // pragma: allowlist secret
@@ -128,12 +172,47 @@ const REAUTH_REQUIRED_NOTICE =
 let activePasswordChange: PasswordChangeLifecycle | null = null;
 let activeUserFetch: UserFetchLifecycle | null = null;
 
+function detachUserFetchGuards(lifecycle: UserFetchLifecycle): void {
+  for (const entry of lifecycle.activeGuards) {
+    entry.detach();
+  }
+  lifecycle.activeGuards.clear();
+}
+
+function attachUserFetchWaiter(
+  lifecycle: UserFetchLifecycle,
+  guard?: HydrationLifecycleGuard
+): void {
+  if (guard === undefined) {
+    lifecycle.unguardedWaiters += 1;
+    return;
+  }
+  const entry: UserFetchGuardEntry = {
+    guard,
+    detach: () => undefined,
+  };
+  const onAbort = (): void => {
+    lifecycle.activeGuards.delete(entry);
+    entry.detach();
+    if (
+      activeUserFetch === lifecycle &&
+      lifecycle.unguardedWaiters === 0 &&
+      lifecycle.activeGuards.size === 0
+    ) {
+      cancelActiveUserFetch();
+    }
+  };
+  entry.detach = () => guard.signal.removeEventListener('abort', onAbort);
+  guard.signal.addEventListener('abort', onAbort, { once: true });
+  lifecycle.activeGuards.add(entry);
+}
+
 function cancelActiveUserFetch(): void {
   const lifecycle = activeUserFetch;
   if (lifecycle === null) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
   lifecycle.controller.abort();
 }
 
@@ -143,9 +222,11 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
   const controller = new AbortController();
   const lifecycle: UserFetchLifecycle = {
     controller,
-    guard,
+    authSnapshot: captureAuthLifecycle(),
+    promise: null,
+    unguardedWaiters: 0,
+    activeGuards: new Set(),
     unsubscribeAuth: () => undefined,
-    detachGuardAbort: () => undefined,
   };
   activeUserFetch = lifecycle;
   lifecycle.unsubscribeAuth = useAuthStore.subscribe((auth) => {
@@ -154,21 +235,15 @@ function beginUserFetch(guard?: HydrationLifecycleGuard): UserFetchLifecycle {
       sessionId === null ? auth.accessToken !== accessToken : auth.sessionId !== sessionId;
     if (auth.accessToken === null || sessionChanged) cancelActiveUserFetch();
   });
-  if (guard !== undefined) {
-    const cancelForGuard = (): void => {
-      if (activeUserFetch === lifecycle) cancelActiveUserFetch();
-    };
-    guard.signal.addEventListener('abort', cancelForGuard, { once: true });
-    lifecycle.detachGuardAbort = () => guard.signal.removeEventListener('abort', cancelForGuard);
-  }
+  attachUserFetchWaiter(lifecycle, guard);
   return lifecycle;
 }
 
 function isUserFetchCurrent(lifecycle: UserFetchLifecycle): boolean {
+  if (activeUserFetch !== lifecycle || lifecycle.controller.signal.aborted) return false;
   return (
-    activeUserFetch === lifecycle &&
-    !lifecycle.controller.signal.aborted &&
-    isHydrationLifecycleCurrent(lifecycle.guard)
+    lifecycle.unguardedWaiters > 0 ||
+    Array.from(lifecycle.activeGuards).some((entry) => isHydrationLifecycleCurrent(entry.guard))
   );
 }
 
@@ -176,7 +251,7 @@ function finishUserFetch(lifecycle: UserFetchLifecycle): void {
   if (activeUserFetch !== lifecycle) return;
   activeUserFetch = null;
   lifecycle.unsubscribeAuth();
-  lifecycle.detachGuardAbort();
+  detachUserFetchGuards(lifecycle);
 }
 
 function cancelActivePasswordChange(): void {
@@ -259,6 +334,87 @@ function failClosedToReauth(
 }
 
 /**
+ * Warm the per-origin machine-id cache. `apiFetch` reads it SYNCHRONOUSLY
+ * (getMachineIdSync) and omits X-Machine-Id when cold, and a session-restore
+ * launch never populates it, so the continuation row would land with machine_id
+ * NULL, which checkMachineIDTheft treats as permissive. That silently disables
+ * theft detection for what is now a live 30-day session.
+ *
+ * Never rejects: this runs before `beginPasswordChange`, so a rejection would
+ * escape `changePassword` and the caller's error handling (Gitar, #2849).
+ * `ensureMachineId` returns '' when there is no bridge, so only a broken bridge
+ * lands in the catch, where `storeRefreshToken` would fail the adoption closed a
+ * moment later anyway. Blocking a password change on it is the worse trade; the
+ * cost of proceeding is an unbound continuation row, as before #2415.
+ */
+async function warmMachineId(apiBase: string): Promise<void> {
+  try {
+    await ensureMachineId(apiBase);
+  } catch {
+    console.warn(
+      'Machine-id warm-up failed; the password change will proceed without X-Machine-Id and its continuation session will not be machine-bound.'
+    );
+  }
+}
+
+/** The server's own text for a refused key read, when it sent one. */
+function keyRevealError(body: { error?: unknown } | null): string {
+  return typeof body?.error === 'string' ? body.error : 'Failed to fetch encryption keys';
+}
+
+/** Opens the account key with the current credential and wraps it under one for `newPassword`. */
+async function rewrapForNewPassword(
+  answer: unknown,
+  current: SplitCredential,
+  newPassword: string,
+  assertCurrent: () => void
+): Promise<{ next: WrappedAccountKey; accountKeyGeneration: number }> {
+  const place = nextCredential(answer, e2eeService.getSessionKeys()?.credentialDescriptor);
+  const wrapped = asRecord(asRecord(answer).e2ee_keys).wrapped_private_key;
+  if (typeof wrapped !== 'string') throw new Error('Failed to fetch encryption keys');
+  const pkcs8 = await exportRecoveryAccountKey(wrapped, current.wrap, assertCurrent);
+  try {
+    const publicKey = await publicKeyOfAccountKey(pkcs8);
+    const next = await rewrapAccountKey(pkcs8, publicKey, newPassword, place, assertCurrent);
+    return { next, accountKeyGeneration: place.accountKeyGeneration };
+  } finally {
+    new Uint8Array(pkcs8).fill(0);
+  }
+}
+
+/** Everything that a password change needs from the server and the passwords before it submits. */
+async function prepareNewWrap(
+  currentPassword: string,
+  newPassword: string,
+  context: ApiRequestContext,
+  { signal, isCurrent }: E2EEInitializationGuard
+) {
+  const problem =
+    newPassword === currentPassword
+      ? 'The new password must be different from the current one.'
+      : passwordProblem(newPassword);
+  if (problem) return { error: problem };
+  const assertCurrent = () => assertPasswordChangeCurrent(isCurrent);
+  const current = await deriveSplitCredential(currentPassword, await sessionDescriptor(context));
+  assertCurrent();
+  const response = await revealMyKeys(current.auth, signal);
+  assertCurrent();
+  const answer = await response.json();
+  assertCurrent();
+  if (!response.ok) return { error: keyRevealError(answer) };
+  const wrap = await rewrapForNewPassword(answer, current, newPassword, assertCurrent);
+  return { currentAuth: current.auth, ...wrap };
+}
+
+async function rememberChangedAccount(
+  user: UserProfile | null,
+  selection: RuntimeServerSelection
+): Promise<void> {
+  const keys = e2eeService.getSessionKeys();
+  if (keys) await rememberAccount([user?.id, user?.email, user?.username], keys, selection);
+}
+
+/**
  * Re-init E2EE after a committed password change, failing closed if the new keyset was torn
  * down mid-derivation. Returns `null` on success (the caller continues) or a
  * `PasswordChangeResult` when it failed closed. Extracted (with its own `try/catch`) so
@@ -283,19 +439,15 @@ function failClosedToReauth(
  * Any non-teardown error propagates unchanged.
  */
 async function reinitE2EEOrFailClosed(
-  newPassword: string,
-  wrappedPrivateKeyBase64: string,
-  saltBase64: string,
+  next: WrappedAccountKey,
   lifecycleGuard: HydrationLifecycleGuard,
   isCurrent: () => boolean,
   nuclearReset: () => void
 ): Promise<PasswordChangeResult | null> {
   try {
-    await e2eeService.initialize(
-      newPassword,
-      wrappedPrivateKeyBase64,
-      saltBase64,
-      'argon2id',
+    await e2eeService.initializeFromDerivedKeys(
+      { ...next.credential, descriptor: next.descriptorText },
+      next.wrapped,
       lifecycleGuard
     );
     return null;
@@ -357,17 +509,17 @@ async function adoptContinuationOrFailClosed(
   // is failing closed on the next line either way.
   lifecycle.watchedAccessToken = pair.accessToken;
   lifecycle.watchedSessionId = pair.sessionId;
-  const adoptedGeneration = useAuthStore
-    .getState()
-    .beginAuthLifecycleIfCurrent(expectedGeneration, pair.accessToken, pair.sessionId);
-  if (adoptedGeneration === null) {
-    // A DECLINED CAS is itself proof that a successor lifecycle became current —
-    // that is the only reason it can decline. So do NOT route this through
-    // `failClosedToReauth`: its `isCurrent()` check is blind to a generation-only
-    // supersession (it inspects the lifecycle, abort flag and user id, none of
-    // which moved), so it would call `nuclearReset()` and destroy the SUCCESSOR's
-    // credentials, its E2EE custody, and — via the owner-blind `clearTokens()` —
-    // its freshly persisted disk token. CWE-672.
+  const adoption = await adoptContinuationPair(pair, {
+    expectedGeneration,
+    selection,
+    userId: lifecycle.userId,
+  });
+  if (adoption.status === 'superseded') {
+    // Do NOT route this through `failClosedToReauth`: its `isCurrent()` check is
+    // blind to a generation-only supersession (it inspects the lifecycle, abort
+    // flag and user id, none of which moved), so it would call `nuclearReset()`
+    // and destroy the SUCCESSOR's credentials, its E2EE custody, and — via the
+    // owner-blind `clearTokens()` — its freshly persisted disk token. CWE-672.
     //
     // Deliberately NOT fixed by adding a generation clause to `isCurrent()`: that
     // is stricter at every `assertPasswordChangeCurrent` site, including inside
@@ -377,56 +529,10 @@ async function adoptContinuationOrFailClosed(
     // signal here; `isCurrent()` never needs to infer it.
     return { failClosed: { success: false, error: REAUTH_REQUIRED_NOTICE }, owner: null };
   }
-
-  // Republish to the main process so the adopted session survives a restart.
-  //
-  // Two SEPARATE conditions, deliberately not collapsed into
-  // `!electron?.storeRefreshToken` — Login.tsx draws the same distinction:
-  //   * no bridge at all (web/dev shell) -> nothing to persist, and there was no
-  //     persistence before #2415 either, so continuing is correct;
-  //   * bridge present but the method missing -> a preload regression. Silently
-  //     continuing would leave the OLD, now-revoked token on the keychain and
-  //     skip the E2EE re-persist, losing restart survival with no signal.
-  const electron = globalThis.electron;
-  if (!electron) return { failClosed: null, owner: null };
-  if (!electron.storeRefreshToken) {
+  if (adoption.status === 'failed') {
     return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
   }
-  // A self-hosted origin switch inside the change window would write this
-  // server's credentials into the successor origin's per-origin profile. Login
-  // fences every continuation the same way.
-  if (!runtimeServerSelectionIsCurrent(selection)) {
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  // `ipcRenderer.invoke` REJECTS when the main handler throws or the bridge is
-  // torn down mid-call. Unguarded, that rejection unwinds past the fail-closed
-  // check below into changePassword's catch, which reports a generic failure for
-  // a change that COMMITTED -- leaving the adopted session installed, the E2EE
-  // reinit unrun, and the `finally` restarting sync watchers under the OLD
-  // preferences key against already-rotated rows (the CWE-212 data-loss class
-  // #2422 fenced off). Mirror Login's abortForCredentialPersistenceFailure.
-  let owner: Awaited<ReturnType<NonNullable<typeof electron.storeRefreshToken>>>;
-  try {
-    owner = await electron.storeRefreshToken({
-      refreshToken: pair.refreshToken,
-      accessToken: pair.accessToken,
-      // The client's OWN consent, never the server's forced `remember_me`:
-      // persisted-token lifetime is a user decision and must not be silently
-      // upgraded by a security operation (spec 2.6 SE-2).
-      rememberMe: useAuthStore.getState().rememberMe,
-      apiBase: selection.apiBase,
-      // #86 T9: main derives this connection's preference account key from it.
-      serverUserId: lifecycle.userId,
-    });
-  } catch {
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  if (typeof owner !== 'number') {
-    // Main rejected the publish; restart-survival is gone and the keychain owner
-    // is unknown, so do not attempt the re-persist under a bad owner.
-    return { failClosed: failClosedToReauth(isCurrent, nuclearReset), owner: null };
-  }
-  return { failClosed: null, owner };
+  return { failClosed: null, owner: adoption.owner };
 }
 
 /**
@@ -532,11 +638,11 @@ async function assembleSyncDomainRotations(
  * /users/me/keys only serves a fresh sign-in, and a mid-session token has
  * usually been renewed by refresh.
  */
-function revealMyKeys(currentPassword: string, signal: AbortSignal): Promise<Response> {
+function revealMyKeys(currentAuth: AuthText, signal: AbortSignal): Promise<Response> {
   return apiFetch('/api/v1/users/me/keys/reveal', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ current_password: currentPassword }),
+    body: JSON.stringify({ current_password: currentAuth }),
     signal,
   });
 }
@@ -562,17 +668,17 @@ async function isInvalidCurrentPassword(res: Response): Promise<boolean> {
  */
 async function reconcileAmbiguousPasswordCommit(
   submittedSaltBase64: string,
-  currentPassword: string,
-  newPassword: string,
+  currentAuth: AuthText,
+  newAuth: AuthText,
   signal: AbortSignal
 ): Promise<'committed' | 'not-committed' | 'unknown'> {
   try {
-    let res = await revealMyKeys(currentPassword, signal);
+    let res = await revealMyKeys(currentAuth, signal);
     // A committed change makes the old password wrong (403
     // invalid_current_password), so the reveal can only see the new salt by
     // proving the new password. Any other 403 sends no second credential.
     if (res.status === 403 && (await isInvalidCurrentPassword(res))) {
-      res = await revealMyKeys(newPassword, signal);
+      res = await revealMyKeys(newAuth, signal);
     }
     if (!res.ok) return 'unknown';
     const raw: unknown = await res.json();
@@ -623,13 +729,12 @@ type PasswordResponseClassification =
   | { kind: 'terminal'; result: PasswordChangeResult };
 
 interface PasswordSubmitContext {
-  currentPassword: string;
-  newPassword: string;
-  newWrappedKeyBase64: string;
-  newSaltBase64: string;
+  currentAuth: AuthText;
+  next: WrappedAccountKey;
+  accountKeyGeneration: number;
+  mfaCode?: string;
   presenceOverrideEncryptedData: string;
   presenceOverrideExpectedVersion: number;
-  newPreferencesKey: CryptoKey;
   signal: AbortSignal;
   isCurrent: () => boolean;
   onSessionExpired: () => void;
@@ -643,9 +748,9 @@ async function reconcileAfterTransportFailure(
   // path; anything else is a genuinely ambiguous commit.
   assertPasswordChangeCurrent(ctx.isCurrent);
   const outcome = await reconcileAmbiguousPasswordCommit(
-    ctx.newSaltBase64,
-    ctx.currentPassword,
-    ctx.newPassword,
+    ctx.next.fields.key_derivation_salt,
+    ctx.currentAuth,
+    ctx.next.credential.auth,
     ctx.signal
   );
   assertPasswordChangeCurrent(ctx.isCurrent);
@@ -773,7 +878,7 @@ async function classifyRejectedPasswordChange(
   const message = typeof data.error === 'string' ? data.error : 'Failed to change password';
   return {
     kind: 'terminal',
-    result: { success: false, error: message },
+    result: { success: false, error: message, refused: { status: response.status, body: raw } },
   };
 }
 
@@ -788,7 +893,7 @@ async function submitAtomicPasswordChange(
 ): Promise<PasswordSubmitOutcome> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     const assembled = await assembleSyncDomainRotations(
-      ctx.newPreferencesKey,
+      ctx.next.credential.prefs,
       ctx.signal,
       ctx.isCurrent
     );
@@ -810,11 +915,11 @@ async function submitAtomicPasswordChange(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          current_password: ctx.currentPassword,
-          new_password: ctx.newPassword,
-          wrapped_private_key: ctx.newWrappedKeyBase64,
-          key_derivation_salt: ctx.newSaltBase64,
-          key_derivation_alg: 'argon2id',
+          ...ctx.next.fields,
+          current_password: ctx.currentAuth,
+          new_password: ctx.next.credential.auth,
+          account_key_generation: ctx.accountKeyGeneration,
+          mfa_code: ctx.mfaCode,
           presence_override: {
             encrypted_data: ctx.presenceOverrideEncryptedData,
             expected_version: ctx.presenceOverrideExpectedVersion,
@@ -919,6 +1024,27 @@ function validateSyncDomainVersions(value: unknown, policyRotation?: SyncDomainR
   return true;
 }
 
+function syncEmailVerified(user: UserProfile): void {
+  // The subscription below applies the gate once the server's policy is known.
+  if (isEmailGateUndecided(user)) return;
+  const { emailPolicy } = selectEffectiveRegistrationPolicy(useClientConfigStore.getState());
+  if (
+    typeof user.email_verified === 'boolean' ||
+    user.has_email === false ||
+    emailPolicy === 'disabled'
+  ) {
+    useAuthStore.getState().setEmailVerified(isEmailVerificationGateSatisfied(user, emailPolicy));
+  }
+}
+
+function syncUserAuthFlags(user: UserProfile | undefined): void {
+  if (!user) return;
+  syncEmailVerified(user);
+  if (typeof user.mfa_setup_required === 'boolean') {
+    useAuthStore.getState().setMfaSetupRequired(user.mfa_setup_required);
+  }
+}
+
 export const useUserStore = wrapStore(
   create<UserState>()(
     devtools(
@@ -926,55 +1052,65 @@ export const useUserStore = wrapStore(
         user: null,
         isLoading: false,
         error: null,
+        passwordChangeOutcome: null,
 
         fetchUser: async (guard) => {
           if (!isHydrationLifecycleCurrent(guard)) return;
+          const pendingFetch = activeUserFetch;
+          if (pendingFetch?.promise && isSameAuthLifecycle(pendingFetch.authSnapshot)) {
+            attachUserFetchWaiter(pendingFetch, guard);
+            await pendingFetch.promise;
+            return;
+          }
           const lifecycle = beginUserFetch(guard);
           const isCurrent = (): boolean => isUserFetchCurrent(lifecycle);
           set({ isLoading: true, error: null });
 
-          try {
-            const response = await apiFetch('/api/v1/users/me', {
-              signal: lifecycle.controller.signal,
-            });
-            if (!isCurrent()) return;
+          const requestPromise = (async () => {
+            try {
+              const response = await apiFetch('/api/v1/users/me', {
+                signal: lifecycle.controller.signal,
+              });
+              if (!isCurrent()) return;
 
-            if (response.status === 401) {
-              // Token expired and refresh failed. apiClient.handleRefreshFailure
-              // (inside apiFetch) already made the rememberMe-aware disk decision
-              // — do NOT also call electron.clearTokens() here, which would wipe a
-              // "Remember Me" session unconditionally on a transient 401 (#1768).
-              useAuthStore.getState().clearAccessToken();
-              set({ user: null, isLoading: false, error: null });
-              return;
-            }
+              if (response.status === 401) {
+                // Token expired and refresh failed. apiClient.handleRefreshFailure
+                // (inside apiFetch) already made the rememberMe-aware disk decision
+                // — do NOT also call electron.clearTokens() here, which would wipe a
+                // "Remember Me" session unconditionally on a transient 401 (#1768).
+                useAuthStore.getState().clearAccessToken();
+                set({ user: null, isLoading: false, error: null });
+                return;
+              }
 
-            if (!response.ok) {
+              if (!response.ok) {
+                const data = await response.json();
+                if (!isCurrent()) return;
+                throw new Error(data.error || 'Failed to fetch user');
+              }
+
               const data = await response.json();
               if (!isCurrent()) return;
-              throw new Error(data.error || 'Failed to fetch user');
-            }
+              if (typeof data.user?.id === 'string') {
+                cancelPasswordChangeForDifferentAccount(data.user.id);
+              }
+              set({ user: data.user, isLoading: false });
 
-            const data = await response.json();
-            if (!isCurrent()) return;
-            if (typeof data.user?.id === 'string') {
-              cancelPasswordChangeForDifferentAccount(data.user.id);
+              // Sync email_verified and mfa_setup_required to authStore so route guards reflect DB state
+              syncUserAuthFlags(data.user);
+            } catch (error) {
+              if (!isCurrent()) return;
+              set({
+                error: error instanceof Error ? error.message : 'Failed to fetch user',
+                isLoading: false,
+              });
+            } finally {
+              finishUserFetch(lifecycle);
             }
-            set({ user: data.user, isLoading: false });
+          })();
 
-            // Sync email_verified to authStore so route guards reflect DB state
-            if (data.user && typeof data.user.email_verified === 'boolean') {
-              useAuthStore.getState().setEmailVerified(data.user.email_verified);
-            }
-          } catch (error) {
-            if (!isCurrent()) return;
-            set({
-              error: error instanceof Error ? error.message : 'Failed to fetch user',
-              isLoading: false,
-            });
-          } finally {
-            finishUserFetch(lifecycle);
-          }
+          lifecycle.promise = requestPromise;
+          await requestPromise;
         },
 
         setUser: (user: UserProfile) => {
@@ -983,10 +1119,12 @@ export const useUserStore = wrapStore(
           set({ user, isLoading: false, error: null });
         },
 
+        setPasswordChangeOutcome: (passwordChangeOutcome) => set({ passwordChangeOutcome }),
+
         clearUser: () => {
           cancelActiveUserFetch();
           cancelActivePasswordChange();
-          set({ user: null, isLoading: false, error: null });
+          set({ user: null, isLoading: false, error: null, passwordChangeOutcome: null });
         },
 
         logout: async () => {
@@ -1033,13 +1171,32 @@ export const useUserStore = wrapStore(
         },
 
         updateProfile: async (updates: UpdateProfileData) => {
+          // Fence the entire PATCH lifecycle against both server switches and
+          // same-server account switches so a delayed 401 or 200 can never
+          // mutate or tear down a successor session.
+          const lifecycle = captureAuthLifecycle();
+          const serverSelection = captureRuntimeServerSelection();
+          const isCurrent = () =>
+            isSameAuthLifecycle(lifecycle) && runtimeServerSelectionIsCurrent(serverSelection);
+
           const response = await apiFetch('/api/v1/users/me', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updates),
           });
+          if (!runtimeServerSelectionIsCurrent(serverSelection)) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
 
           if (response.status === 401) {
+            // Same-session 401s already caused apiFetch to call clearAccessToken()
+            // (advancing authGeneration while leaving accessToken null), so only
+            // suppress when a successor session holds a live accessToken.
+            if (!isSameAuthLifecycle(lifecycle) && useAuthStore.getState().accessToken !== null) {
+              void response.body?.cancel().catch(() => undefined);
+              return;
+            }
             // Disk-token fate already decided by handleRefreshFailure
             // (rememberMe-aware); do NOT wipe persisted tokens here (#1768).
             useAuthStore.getState().clearAccessToken();
@@ -1047,7 +1204,13 @@ export const useUserStore = wrapStore(
             throw new Error('Session expired');
           }
 
+          if (!isCurrent()) {
+            void response.body?.cancel().catch(() => undefined);
+            return;
+          }
+
           const text = await response.text();
+          if (!isCurrent()) return;
           let data;
           try {
             data = JSON.parse(text);
@@ -1067,7 +1230,7 @@ export const useUserStore = wrapStore(
           getWebSocketService().sendProfileUpdate();
         },
 
-        changePassword: async (currentPassword: string, newPassword: string) => {
+        changePassword: async (currentPassword: string, newPassword: string, mfaCode?: string) => {
           const initiatingUserId = get().user?.id;
           if (initiatingUserId === undefined || useAuthStore.getState().accessToken === null) {
             return { success: false, error: 'Session expired' };
@@ -1077,35 +1240,20 @@ export const useUserStore = wrapStore(
           const adoptionGeneration = useAuthStore.getState().authGeneration;
           // Pin the origin for the whole flow so the continuation credentials can
           // only ever be persisted under the server that minted them.
-          const serverSelection = captureRuntimeServerSelection();
-          // Warm the per-origin machine-id cache. `apiFetch` reads it
-          // SYNCHRONOUSLY (getMachineIdSync) and omits X-Machine-Id when cold —
-          // and a session-restore launch never populates it, so the continuation
-          // row would land with machine_id NULL, which checkMachineIDTheft treats
-          // as permissive. That silently disables theft detection for what is now
-          // a live 30-day session.
-          // Deliberately tolerant, and deliberately OUTSIDE the try below is not
-          // an option: this runs before `beginPasswordChange`, so an unhandled
-          // rejection here would escape `changePassword` entirely and the
-          // caller's spinner/error handling would never run (Gitar, #2849).
-          //
-          // Warn-and-proceed rather than fail closed. `ensureMachineId` already
-          // returns '' when there is no bridge at all, so the only way to reach
-          // this catch is an IPC rejection — a broken bridge, where
-          // `storeRefreshToken` would fail the adoption closed a moment later
-          // anyway. Blocking a password change (a security operation the user may
-          // urgently need) on a machine-id hiccup is the worse trade; the cost of
-          // proceeding is the pre-#2415 status quo of an unbound continuation
-          // row, not a regression.
-          try {
-            await ensureMachineId(serverSelection.apiBase);
-          } catch {
-            console.warn(
-              'Machine-id warm-up failed; the password change will proceed without X-Machine-Id and its continuation session will not be machine-bound.'
-            );
+          const context = captureApiRequestContext();
+          const { serverSelection } = context;
+          await warmMachineId(serverSelection.apiBase);
+
+          // The wait above is long enough for another sign-in to finish.
+          if (
+            useAuthStore.getState().authGeneration !== adoptionGeneration ||
+            !runtimeServerSelectionIsCurrent(serverSelection)
+          ) {
+            return { success: false, error: PASSWORD_CHANGE_CANCELLED };
           }
 
           const lifecycle = beginPasswordChange(initiatingUserId);
+          const releaseHold = holdForCredentialChange();
           let policyPaused = false;
           const isCurrent = (): boolean =>
             activePasswordChange === lifecycle &&
@@ -1116,39 +1264,17 @@ export const useUserStore = wrapStore(
             isCurrent,
           };
           try {
-            // Step 1: Fetch current E2EE keys from the server
-            const keysRes = await revealMyKeys(currentPassword, lifecycle.controller.signal);
-            assertPasswordChangeCurrent(isCurrent);
+            // Steps 1 and 2: Fetch current E2EE keys from the server,
+            // and re-wrap the private key under the new password
+            const opened = await prepareNewWrap(
+              currentPassword,
+              newPassword,
+              context,
+              lifecycleGuard
+            );
+            if ('error' in opened) return { success: false, error: opened.error };
+            const { currentAuth, next, accountKeyGeneration } = opened;
 
-            if (!keysRes.ok) {
-              const keysData = await keysRes.json();
-              assertPasswordChangeCurrent(isCurrent);
-              return { success: false, error: keysData.error || 'Failed to fetch encryption keys' };
-            }
-
-            const keysData = await keysRes.json();
-            assertPasswordChangeCurrent(isCurrent);
-            const { wrapped_private_key, key_derivation_salt } = keysData.e2ee_keys;
-            const currentAlg: KeyDerivationAlgorithm =
-              keysData.e2ee_keys.key_derivation_alg || 'pbkdf2';
-
-            // Step 2: Unwrap private key with current password (using stored algorithm)
-            const currentSalt = new Uint8Array(base64ToArrayBuffer(key_derivation_salt));
-            const currentWrappingKey =
-              currentAlg === 'argon2id'
-                ? await deriveKeyArgon2id(currentPassword, currentSalt)
-                : await deriveKeyFromPassword(currentPassword, currentSalt);
-            assertPasswordChangeCurrent(isCurrent);
-            const wrappedKeyBuffer = base64ToArrayBuffer(wrapped_private_key);
-            const privateKey = await unwrapPrivateKey(wrappedKeyBuffer, currentWrappingKey);
-            assertPasswordChangeCurrent(isCurrent);
-
-            // Step 3: Re-wrap private key with new password (always Argon2id)
-            const newSalt = generateSalt();
-            const newWrappingKey = await deriveKeyArgon2id(newPassword, newSalt);
-            assertPasswordChangeCurrent(isCurrent);
-            const newWrappedKey = await wrapPrivateKey(privateKey, newWrappingKey);
-            assertPasswordChangeCurrent(isCurrent);
             // Build the replacement override ciphertext with the NEW
             // password-derived preferences key without mutating the live E2EE
             // service. The server CASes this document in the same transaction
@@ -1159,11 +1285,9 @@ export const useUserStore = wrapStore(
               v: 1,
               excludedUserIds: [...overrideState.excludedUserIds],
             });
-            const newPreferencesKey = await derivePreferencesKeyArgon2id(newPassword, newSalt);
-            assertPasswordChangeCurrent(isCurrent);
             const presenceOverrideEncryptedData = await encryptBlob(
               presenceOverrideSnapshot,
-              newPreferencesKey
+              next.credential.prefs
             );
             assertPasswordChangeCurrent(isCurrent);
 
@@ -1176,18 +1300,15 @@ export const useUserStore = wrapStore(
             // resetService imports userStore, so a static import would cycle (coderabbit).
             const { nuclearReset } = await import('../../services/system/resetService');
 
-            const newWrappedKeyBase64 = arrayBufferToBase64(newWrappedKey);
-            const newSaltBase64 = arrayBufferToBase64(newSalt.buffer as ArrayBuffer);
-
             // Quiesce the domain sync watchers for the rotation window (#2200
             // review, Codex P2): a debounced old-key push landing after the
             // server commit would overwrite an atomically rotated row. The
             // finally block restarts them only while this session is still
             // current (account teardown owns them otherwise). startWatching is
             // idempotent (it stops first), so early-return paths are safe.
-            // Accepted residual: a local edit inside its ≤3s debounce at this
-            // instant stays local-only until the user's next edit of that
-            // domain (no data loss — the store keeps it; the rotation pushes
+            // Accepted residual: a local edit that is not uploaded yet (inside its
+            // ≤3s debounce, or a preferences upload that waits for a retry) stays
+            // local-only until the user's next edit of that domain (no data loss — the store keeps it; the rotation pushes
             // the authoritative SERVER state). The alternative — letting the
             // debounce fire — is the old-key-overwrite race this quiesce
             // exists to close.
@@ -1198,16 +1319,15 @@ export const useUserStore = wrapStore(
             linkPreviewPolicySyncService.pauseForRotation();
             policyPaused = true;
 
-            // Step 4: atomic submission with retry-once + ambiguity
+            // Step 3: atomic submission with retry-once + ambiguity
             // reconciliation lives in submitAtomicPasswordChange (#2200).
             const submit = await submitAtomicPasswordChange({
-              currentPassword,
-              newPassword,
-              newWrappedKeyBase64,
-              newSaltBase64,
+              currentAuth,
+              next,
+              accountKeyGeneration,
+              mfaCode,
               presenceOverrideEncryptedData,
               presenceOverrideExpectedVersion: overrideState.appliedVersion,
-              newPreferencesKey,
               signal: lifecycle.controller.signal,
               isCurrent,
               onSessionExpired: () => {
@@ -1242,15 +1362,17 @@ export const useUserStore = wrapStore(
             );
             if (adoption.failClosed) return adoption.failClosed;
 
+            // Drafts that this launch has not loaded yet need the old key.
+            await rehydrateEncryptedDrafts({ isCurrent });
+            if (!isCurrent()) return failClosedToReauth(isCurrent, nuclearReset);
+
             // Re-initialize E2EE with the new password. The password POST above already
             // committed, so a teardown during the derivation (E2EEInitTeardownError, #2337)
             // is NOT retryable — reinitE2EEOrFailClosed fails closed with an honest re-auth
             // notice rather than the misleading "Password change was cancelled" (#2333
             // salvage). Returns non-null only on that fail-closed path.
             const failClosed = await reinitE2EEOrFailClosed(
-              newPassword,
-              newWrappedKeyBase64,
-              newSaltBase64,
+              next,
               lifecycleGuard,
               isCurrent,
               nuclearReset
@@ -1263,6 +1385,10 @@ export const useUserStore = wrapStore(
             // adoption's storeRefreshToken — AFTER reinit, because the new keys do
             // not exist until it runs.
             await persistAdoptedSessionKeys(adoption.owner);
+            assertPasswordChangeCurrent(isCurrent);
+            await rememberChangedAccount(get().user, serverSelection);
+            assertPasswordChangeCurrent(isCurrent);
+            await repersistDraftsUnderLiveKey();
             assertPasswordChangeCurrent(isCurrent);
 
             // Only `committed` and `committed-skew` reach here — the ambiguous and
@@ -1320,6 +1446,7 @@ export const useUserStore = wrapStore(
               }
             }
             finishPasswordChange(lifecycle);
+            releaseHold();
           }
         },
       }),
@@ -1327,3 +1454,17 @@ export const useUserStore = wrapStore(
     )
   )
 );
+
+// Apply the email gate again when the server's policy arrives or changes after the profile.
+useClientConfigStore.subscribe((state, previous) => {
+  if (
+    state.serviceDescriptor === null ||
+    (previous.serviceDescriptor !== null &&
+      selectEffectiveRegistrationPolicy(state).emailPolicy ===
+        selectEffectiveRegistrationPolicy(previous).emailPolicy)
+  ) {
+    return;
+  }
+  const { user } = useUserStore.getState();
+  if (user && useAuthStore.getState().accessToken) syncEmailVerified(user);
+});

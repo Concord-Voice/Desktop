@@ -80,6 +80,64 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('has exactly 112 rows, each in one of the five admission classes', () => {
+    const rows = Object.values(CHANNEL_CLASSES);
+    expect(rows).toHaveLength(112);
+    expect([...new Set(rows)].sort()).toEqual([
+      'app-global-mutate',
+      'app-global-read',
+      'connection-bound',
+      'exempt-low-stakes',
+      'saas-only',
+    ]);
+  });
+
+  it('classifies the Desktop#89 presentation index channels (contract v55–v56)', () => {
+    expect(CHANNEL_CLASSES['presentation:publish']).toBe('connection-bound');
+    expect(CHANNEL_CLASSES['presentation:getSnapshot']).toBe('connection-bound');
+    expect(CHANNEL_CLASSES['presentation:activateTarget']).toBe('app-global-mutate');
+    expect(CHANNEL_CLASSES['presentation:notify']).toBe('connection-bound');
+    expect(CHANNEL_CLASSES['presentation:routeAction']).toBe('app-global-mutate');
+  });
+
+  it('classifies the Desktop#90 CVNet SSO channels (contract v54)', () => {
+    expect(CHANNEL_CLASSES['sso:cvnetSignIn']).toBe('app-global-mutate');
+    expect(CHANNEL_CLASSES['sso:cvnetCancel']).toBe('connection-bound');
+  });
+
+  it('classifies the Desktop#88 connection catalog channels as app-global-mutate (contract v50)', () => {
+    for (const channel of [
+      'connection:list',
+      'connection:open',
+      'connection:checkReachability',
+      'connection:setLabel',
+      'connection:clearSignIn',
+      'connection:forget',
+    ]) {
+      expect(CHANNEL_CLASSES[channel]).toBe('app-global-mutate');
+    }
+  });
+
+  it('classifies auth:stageRegistrationE2EEKeys as connection-bound (contract v47)', () => {
+    expect(CHANNEL_CLASSES['auth:stageRegistrationE2EEKeys']).toBe('connection-bound');
+  });
+
+  it('classifies the call pop-out channels by what each one can do (contract v44)', () => {
+    // A call goes on in the background, so its connection must still pin its pop-out.
+    expect(CHANNEL_CLASSES['pip:setAlwaysOnTop']).toBe('connection-bound');
+    // Return to call takes the shell window, so only the connection in front may ask.
+    expect(CHANNEL_CLASSES['pip:return']).toBe('app-global-mutate');
+  });
+
+  it.each(['pip:open', 'pip:close', 'pip:session'])('no longer classifies %s', (channel) => {
+    expect(Object.hasOwn(CHANNEL_CLASSES, channel)).toBe(false);
+  });
+
+  it('classifies app:getVersion app-global-read and connection:whoAmI connection-bound', () => {
+    expect(CHANNEL_CLASSES['app:getVersion']).toBe('app-global-read');
+    expect(CHANNEL_CLASSES['connection:whoAmI']).toBe('connection-bound');
+  });
+
   it('classifies the #87 capture lease invokes connection-bound (contract v36)', () => {
     // A primary may release from the background and a holder may re-acquire there; the
     // foreground-only rule for a FRESH acquire is the lease's (captureLease.ts), not the
@@ -90,5 +148,12 @@ describe('IPC channel classification audit', () => {
 
   it('classifies the v39 media-endpoint check connection-bound', () => {
     expect(CHANNEL_CLASSES['selfHosted:mediaEndpoint']).toBe('connection-bound');
+  });
+
+  it('classifies update:getChannel as app-global-read and update:setChannel as app-global-mutate (#95)', () => {
+    expect(CHANNEL_CLASSES['update:getChannel']).toBe('app-global-read');
+    expect(CHANNEL_CLASSES['update:setChannel']).toBe('app-global-mutate');
+    expect(Object.hasOwn(CHANNEL_CLASSES, 'update:getAllowPrerelease')).toBe(false);
+    expect(Object.hasOwn(CHANNEL_CLASSES, 'update:setAllowPrerelease')).toBe(false);
   });
 });

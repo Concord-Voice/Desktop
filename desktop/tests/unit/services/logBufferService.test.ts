@@ -4,6 +4,7 @@ import {
   formatEntries,
   getEntries,
   install,
+  MAX_SANITIZE_INPUT_CHARS,
   sanitize,
   uninstall,
 } from '@/renderer/services/system/logBufferService';
@@ -177,6 +178,17 @@ describe('logBufferService', () => {
     it('does NOT redact short version strings like v1.2.3', () => {
       expect(sanitize('Running v1.2.3')).toBe('Running v1.2.3');
     });
+
+    it('truncates oversized input before sanitization while still redacting PII in the prefix', () => {
+      const prefix = 'user=alice@example.com ';
+      const huge = `${prefix}${'x'.repeat(MAX_SANITIZE_INPUT_CHARS + 5000)} tail@example.com`;
+      const out = sanitize(huge);
+      expect(out).toContain('<email>');
+      expect(out).not.toContain('alice@example.com');
+      expect(out).not.toContain('tail@example.com');
+      expect(out.endsWith('...[truncated]')).toBe(true);
+      expect(out.length).toBeLessThan(MAX_SANITIZE_INPUT_CHARS + 32);
+    });
   });
 
   // SC-3: the PII patterns were converted to String.raw (removing one backslash
@@ -270,6 +282,19 @@ describe('logBufferService', () => {
       const out = sanitize("RTCConfiguration { credential: 'zzz', password: 'qqq' }");
       expect(out).not.toContain('zzz');
       expect(out).not.toContain('qqq');
+    });
+
+    it.each(['auth', 'pending_auth', 'legacy_proof', 'upgrade_proof', 'ticket'])(
+      'redacts the split credential field %s by key, whatever its value looks like',
+      (key) => {
+        expect(sanitize(JSON.stringify({ [key]: 'short-secret' }))).toBe(`{"${key}":"<redacted>"}`);
+        expect(sanitize(`${key}: 'short-secret'`)).not.toContain('short-secret');
+      }
+    );
+
+    it('redacts a credential descriptor, whose text holds escaped quotes', () => {
+      const line = JSON.stringify({ credential_descriptor: '["v1","realm","c2FsdA=="]', next: 1 });
+      expect(sanitize(line)).toBe('{"credential_descriptor":"<redacted>","next":1}');
     });
 
     it('never enters the ring buffer raw (capture-time, not read-time)', () => {

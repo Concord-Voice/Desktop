@@ -9,6 +9,7 @@ import LoadingSpinner from '../Auth/LoadingSpinner';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { ServerWithRole } from '../../types/server';
+import { ServerRoleSchema } from '../../types/ws-events';
 import {
   MAX_ICON_SIZE,
   MAX_BANNER_SIZE,
@@ -17,6 +18,13 @@ import {
   type ServerFormErrors,
 } from './serverConstants';
 import { ServerNameField, ServerFormBanners } from './ServerNameField';
+import {
+  OwningServiceSelector,
+  connectionDisplayLabel,
+  routeActionToService,
+  useOwningServicesCatalog,
+} from '../Connections/OwningServiceSelector';
+import type { ServiceId } from '../../../shared/connectionIdentity';
 import './CreateServerModal.css';
 
 interface CreateServerModalProps {
@@ -27,6 +35,12 @@ interface CreateServerModalProps {
 
 const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const [name, setName] = useState('');
+  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
+  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
+  const effectiveServiceId = selectedServiceId ?? localServiceId;
+  const selectedEntry = entries.find((e) => e.serviceId === effectiveServiceId) ?? null;
+  const switchingService =
+    hasSelfHosted && effectiveServiceId !== null && effectiveServiceId !== localServiceId;
   const {
     errors,
     setErrors,
@@ -51,6 +65,7 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
 
   const resetForm = () => {
     setName('');
+    setSelectedServiceId(null);
     icon.reset();
     banner.reset();
     resetFormState();
@@ -73,6 +88,31 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
     e.preventDefault();
     setErrors({});
     setSuccessMessage(null);
+
+    if (switchingService && effectiveServiceId) {
+      setIsSubmitting(true);
+      try {
+        const routed = await routeActionToService(
+          effectiveServiceId,
+          'create-server',
+          undefined,
+          selectedEntry?.isLive ?? false
+        );
+        if (!routed) {
+          setErrors({
+            general: 'Could not switch to the selected service. Open Connections to sign in first.',
+          });
+          setIsSubmitting(false);
+          return;
+        }
+        resetForm();
+        onClose();
+      } catch {
+        setErrors({ general: 'Could not switch to the selected service.' });
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (!validateForm()) return;
 
@@ -101,7 +141,7 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
 
       const serverWithRole: ServerWithRole = {
         ...data.server,
-        role: data.role as ServerWithRole['role'],
+        role: ServerRoleSchema.parse(data.role),
       };
       useServerStore.getState().addServer(serverWithRole);
 
@@ -118,6 +158,12 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
       setIsSubmitting(false);
     }
   };
+
+  const submittingLabel = switchingService ? 'Switching...' : 'Creating...';
+  const submitLabel =
+    switchingService && selectedEntry
+      ? `Continue on ${connectionDisplayLabel(selectedEntry)}`
+      : 'Create Server';
 
   return (
     <Modal isOpen={isOpen} onClose={handleClose} title="Create a Server" width="medium">
@@ -143,6 +189,15 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
           onFileChange={banner.handleChange}
           fileInputRef={banner.fileInputRef}
           hint="PNG, JPEG, GIF, WebP — max 5MB. Optional."
+        />
+
+        <OwningServiceSelector
+          id="create-server-service"
+          label="Create server on"
+          entries={entries}
+          selectedServiceId={effectiveServiceId}
+          onSelect={setSelectedServiceId}
+          disabled={isSubmitting}
         />
 
         <ServerNameField
@@ -176,11 +231,11 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
           >
             {isSubmitting ? (
               <>
-                Creating...
+                {submittingLabel}
                 <LoadingSpinner size="small" inline />
               </>
             ) : (
-              'Create Server'
+              submitLabel
             )}
           </button>
         </div>
