@@ -677,6 +677,11 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   const independent = emailPhoneHardened !== undefined;
   const phoneAvailableOnServer = Boolean(phoneMfaSetup);
   const effectiveHardened = phoneAvailableOnServer && emailPhoneHardened === true;
+  const showRecoveryHardenedWarning = Boolean(
+    recoveryHardened &&
+      !effectiveHardened &&
+      (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms))
+  );
   const pairReady =
     independent &&
     hasRealMFA &&
@@ -1143,9 +1148,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                   <span className="mfa-recovery-only-label">Hardened Mode</span>
                   <span id="mfa-hardened-hint" className="mfa-recovery-only-hint">
                     {hardenedHint()}
-                    {recoveryHardened &&
-                      !effectiveHardened &&
-                      (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms)) &&
+                    {showRecoveryHardenedWarning &&
                       ' Your existing recovery policy still requires both codes.'}
                   </span>
                 </div>
