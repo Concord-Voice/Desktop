@@ -254,6 +254,96 @@ describe('usePresentationSync', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
+  it('unmounts cleanly without throwing when bridge.clear is absent (pre-v57 shell)', () => {
+    useAuthStore.setState({ accessToken: null });
+    const unsubUpdated = vi.fn();
+    const unsubNavigate = vi.fn();
+    const unsubAction = vi.fn();
+    usePresentationStore.getState().setSnapshot(makeSnapshot('Stale Guild'));
+
+    globalThis.electron = {
+      ...originalElectron,
+      connection: {
+        whoAmI: () => ({
+          connectionId: CONN_SAAS,
+          generation: GEN_1,
+          serviceId: SAAS,
+          kind: 'saas',
+          apiOrigin: 'https://api.concordvoice.chat',
+        }),
+        create: vi.fn(),
+        activate: vi.fn(),
+        onGenerationChanged: vi.fn(() => () => {}),
+        preferenceScope: vi.fn(),
+      },
+      presentation: {
+        publish: vi.fn().mockResolvedValue(true),
+        getSnapshot: vi.fn().mockResolvedValue(makeSnapshot('Guild A')),
+        activateTarget: vi.fn().mockResolvedValue(true),
+        notify: vi.fn().mockResolvedValue(true),
+        onUpdated: vi.fn(() => unsubUpdated),
+        onNavigate: vi.fn(() => unsubNavigate),
+        onAction: vi.fn(() => unsubAction),
+      },
+    } as unknown as typeof globalThis.electron;
+
+    const { unmount } = renderHook(() => usePresentationSync());
+    expect(() => unmount()).not.toThrow();
+    expect(unsubUpdated).toHaveBeenCalledTimes(1);
+    expect(unsubNavigate).toHaveBeenCalledTimes(1);
+    expect(unsubAction).toHaveBeenCalledTimes(1);
+    expect(usePresentationStore.getState().snapshot.services).toEqual([]);
+  });
+
+  it('cancels a pending debounced publish on credential-end generation event', () => {
+    useAuthStore.setState({ accessToken: 'test-access-token' });
+    let onGenCb: ((event: { reason: string }) => void) | null = null;
+    const publish = vi.fn().mockResolvedValue(true);
+
+    globalThis.electron = {
+      ...originalElectron,
+      connection: {
+        whoAmI: () => ({
+          connectionId: CONN_SAAS,
+          generation: GEN_1,
+          serviceId: SAAS,
+          kind: 'saas',
+          apiOrigin: 'https://api.concordvoice.chat',
+        }),
+        create: vi.fn(),
+        activate: vi.fn(),
+        onGenerationChanged: vi.fn((cb) => {
+          onGenCb = cb;
+          return () => {
+            onGenCb = null;
+          };
+        }),
+        preferenceScope: vi.fn(),
+      },
+      presentation: {
+        publish,
+        clear: vi.fn().mockResolvedValue(true),
+        getSnapshot: vi.fn().mockResolvedValue(makeSnapshot('Guild A')),
+        activateTarget: vi.fn().mockResolvedValue(true),
+        notify: vi.fn().mockResolvedValue(true),
+        onUpdated: vi.fn(() => () => {}),
+        onNavigate: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof globalThis.electron;
+
+    const { unmount } = renderHook(() => usePresentationSync());
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useConnectionStore.setState({ phase: 'fatal' });
+      onGenCb?.({ reason: 'credential-end' });
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(publish).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
   it('buildPresentationPublishPayload maps servers, 1:1 DMs, group DMs, and clamps counts', () => {
     useUserStore.setState({ user: { id: 'me', username: 'me' } as never });
     useConnectionStore.setState({ phase: 'stable' });

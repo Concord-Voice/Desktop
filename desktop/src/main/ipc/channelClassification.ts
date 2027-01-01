@@ -164,10 +164,12 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:setBadgeCount': 'connection-bound',
   'app:flashFrame': 'connection-bound',
   'app:focusWindow': 'app-global-mutate',
-  // Desktop #89 (contract v55): unified owner-tagged presentation index. Background
-  // views publish their own bounded display metadata, read the display-only snapshot,
-  // and request OS notifications (main stamps the owner and activates only on click).
-  // Activating/switching to another service's target is foreground-only.
+  // Desktop #89 (contract v55–v57): unified owner-tagged presentation index. Background
+  // views publish their own bounded display metadata, clear their own entry on sign-out
+  // (`presentation:clear`), read the display-only snapshot, and request OS notifications
+  // (main stamps the owner and activates only on click). Activating/switching to another
+  // service's target (`presentation:activateTarget`) or handing off a modal action
+  // (`presentation:routeAction`) is foreground-only.
   'presentation:publish': 'connection-bound',
   'presentation:clear': 'connection-bound',
   'presentation:getSnapshot': 'connection-bound',

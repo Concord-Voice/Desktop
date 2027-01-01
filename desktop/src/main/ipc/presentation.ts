@@ -1,14 +1,16 @@
-// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55).
+// IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55–v57).
 //
 //   presentation:publish        connection-bound  -> boolean (rate-limited, exact-key validated)
 //   presentation:clear          connection-bound  -> boolean (zero-arg sign-out cleanup for sender)
 //   presentation:getSnapshot    connection-bound  -> PresentationSnapshot
 //   presentation:activateTarget app-global-mutate -> boolean (foreground-only, switches + navigates)
+//   presentation:routeAction    app-global-mutate -> boolean (foreground-only, modal action handoff)
 //   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate)
 //
 // Pushes:
 //   presentation:updated  -> PresentationSnapshot (broadcast to live primaries)
 //   presentation:navigate -> PresentationNavigateEvent (to the owning connection only, generation-fenced)
+//   presentation:action   -> PresentationActionEvent (to the owning connection only, generation-fenced)
 
 import { Notification, type IpcMainInvokeEvent } from 'electron';
 import type {
@@ -246,6 +248,9 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
     (sender: ConnectionSender, _event: IpcMainInvokeEvent, raw: unknown): boolean => {
       const allow = getBucket(publishBuckets, sender.record.connectionId, PUBLISH_RATE_PER_SEC);
       if (!allow()) return false;
+      if (sender.custody.getCredentialCustodyState?.().credentialOwner === null) {
+        return false;
+      }
       const payload = validatePresentationPublish(raw);
       if (payload === null) return false;
       publishPresentation(

@@ -161,6 +161,13 @@ export function usePresentationSync(): void {
       usePresentationStore.getState().setPendingAction(event);
     });
 
+    const unsubGeneration = globalThis.electron?.connection?.onGenerationChanged?.((event) => {
+      if (event.reason === 'credential-end' && timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
+
     const unsubStores = [
       useServerStore.subscribe(schedulePublish),
       useDMStore.subscribe(schedulePublish),
@@ -176,13 +183,14 @@ export function usePresentationSync(): void {
       active = false;
       if (timer !== null) clearTimeout(timer);
       if (!useAuthStore.getState().accessToken) {
-        void bridge.clear?.().catch(() => {
+        void bridge.clear?.()?.catch(() => {
           /* non-fatal best-effort presentation cleanup */
         });
       }
       unsubUpdated();
       unsubNavigate();
       unsubAction?.();
+      unsubGeneration?.();
       for (const unsub of unsubStores) unsub();
       usePresentationStore.getState().reset();
     };

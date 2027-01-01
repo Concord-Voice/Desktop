@@ -4485,11 +4485,7 @@ registerIpc(
       forgetDeliveredDeepLinks();
     }
     clearPresentationForConnection(sender.record.connectionId);
-    try {
-      await sender.custody.performLogout(data?.accessToken);
-    } finally {
-      clearPresentationForConnection(sender.record.connectionId);
-    }
+    await sender.custody.performLogout(data?.accessToken);
     return undefined;
   }
 );

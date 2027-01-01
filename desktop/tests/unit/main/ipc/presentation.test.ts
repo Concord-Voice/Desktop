@@ -118,15 +118,25 @@ describe('main/ipc/presentation', () => {
 
   function setupTwoConnections() {
     const makeSession = () => ({}) as Electron.Session;
-    const makeCustody = () => ({}) as never;
+    const custodyStateByOrigin = new Map<
+      string,
+      { credentialOwner: number | null; pendingE2EEUnlock: boolean }
+    >();
+    const makeCustody = (serviceId: string) => {
+      const state = { credentialOwner: 1 as number | null, pendingE2EEUnlock: false };
+      custodyStateByOrigin.set(serviceId, state);
+      return {
+        getCredentialCustodyState: () => state,
+      } as never;
+    };
     const saasSvc = registerService('https://api.concordvoice.chat', {
       makeSession,
-      makeCustody,
+      makeCustody: () => makeCustody('saas'),
       isValidatedSelfHostedApiBase: () => true,
     });
     const hostSvc = registerService('https://alpha.example.com', {
       makeSession,
-      makeCustody,
+      makeCustody: () => makeCustody('host'),
       isValidatedSelfHostedApiBase: () => true,
     });
     if (!saasSvc.ok || !hostSvc.ok) throw new Error('register failed');
@@ -147,6 +157,10 @@ describe('main/ipc/presentation', () => {
       hostWc,
       saasConn: saasConn.record,
       hostConn: hostConn.record,
+      setCredentialOwner: (which: 'saas' | 'host', owner: number | null) => {
+        const state = custodyStateByOrigin.get(which);
+        if (state) state.credentialOwner = owner;
+      },
     };
   }
 
@@ -532,5 +546,41 @@ describe('main/ipc/presentation', () => {
     const snap = getSnapshot(eventFor(hostWc)) as PresentationSnapshot;
     expect(snap.services.map((s) => s.serviceId)).toEqual([saasSvc.serviceId]);
     expect(snap.communities.map((c) => c.id)).toEqual(['a-c1']);
+  });
+
+  it('refuses presentation:publish when the sender has no live credential in custody', () => {
+    const { saasSvc, hostSvc, saasWc, hostWc, setCredentialOwner } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+
+    expect(
+      publish(eventFor(saasWc), {
+        v: 1,
+        state: 'online',
+        communities: [
+          { id: 'a-c1', name: 'SaaS Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [],
+      })
+    ).toBe(true);
+
+    setCredentialOwner('host', null);
+    broadcast.mockClear();
+
+    expect(
+      publish(eventFor(hostWc), {
+        v: 1,
+        state: 'offline',
+        communities: [
+          { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [],
+      })
+    ).toBe(false);
+    expect(broadcast).not.toHaveBeenCalled();
+
+    const snap = getSnapshot(eventFor(saasWc)) as PresentationSnapshot;
+    expect(snap.services.map((s) => s.serviceId)).toEqual([saasSvc.serviceId]);
+    expect(snap.services.filter((s) => s.serviceId === hostSvc.serviceId)).toEqual([]);
   });
 });

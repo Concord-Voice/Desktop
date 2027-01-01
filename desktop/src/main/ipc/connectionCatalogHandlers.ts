@@ -214,12 +214,8 @@ async function clearConnectionSignIn(
       await service.custody.performLogout();
     } catch {
       /* best effort network logout */
-    } finally {
-      service.custody.clearTokens();
-      clearLivePresentation();
     }
-  } else {
-    clearLivePresentation();
+    service.custody.clearTokens();
   }
   deps.clearProfileCustodyFiles(target.origin);
   return { status: 'ok', serviceId: target.serviceId };
