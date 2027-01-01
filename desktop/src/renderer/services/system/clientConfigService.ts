@@ -243,6 +243,7 @@ export class ClientConfigService {
           expirationPinnedPolicySupported: descriptor.capabilities.expirationPinnedPolicySupported,
           serverTagsSupported: descriptor.capabilities.serverTagsSupported,
           vanityInvitesSupported: descriptor.capabilities.vanityInvitesSupported,
+          airspaceSupported: descriptor.capabilities.airspaceSupported,
           linkPreviewPolicySync: descriptor.capabilities.linkPreviewPolicySync,
         },
       });
