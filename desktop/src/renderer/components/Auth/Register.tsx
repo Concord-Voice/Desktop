@@ -155,7 +155,7 @@ async function admitDirectRegistrationSession(params: {
     );
   }
   try {
-    await persistE2EESessionKeys(e2eeService.getSessionKeys());
+    await persistE2EESessionKeys(e2eeService.getSessionKeys(), credentialOwner ?? undefined);
   } catch {
     await abortDirectSession(
       issuedSession,
