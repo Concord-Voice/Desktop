@@ -4,13 +4,13 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ForgotPasswordInSessionFlow from '@/renderer/components/Settings/ForgotPasswordInSessionFlow';
 import { useAccountRecoveryStore } from '@/renderer/stores/auth/accountRecoveryStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
+import type * as AccountRecoveryApiModule from '@/renderer/services/auth/accountRecoveryApi';
 
 const mockSendForgotCode = vi.hoisted(() => vi.fn());
 const mockSendSecondaryCode = vi.hoisted(() => vi.fn());
 
 vi.mock('@/renderer/services/auth/accountRecoveryApi', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@/renderer/services/auth/accountRecoveryApi')>();
+  const actual = await importOriginal<typeof AccountRecoveryApiModule>();
   return {
     ...actual,
     sendForgotPasswordEmailCode: mockSendForgotCode,

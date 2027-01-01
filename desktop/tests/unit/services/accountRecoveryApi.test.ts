@@ -21,9 +21,10 @@ import {
 } from '@/renderer/services/auth/accountRecoveryApi';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { captureApiRequestContext } from '@/renderer/services/system/requestContext';
+import type * as ApiClientModule from '@/renderer/services/system/apiClient';
 
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/renderer/services/system/apiClient')>();
+  const actual = await importOriginal<typeof ApiClientModule>();
   return {
     ...actual,
     apiFetch: vi.fn(),

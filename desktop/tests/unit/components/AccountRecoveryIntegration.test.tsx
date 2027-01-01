@@ -15,6 +15,7 @@ import { useSettingsNavStore } from '@/renderer/stores/ui/settingsNavStore';
 import { getApiBase } from '@/renderer/services/system/runtimeServerBase';
 import { captureApiRequestContext } from '@/renderer/services/system/requestContext';
 import { resetAllStores } from '../../helpers/store-helpers';
+import type * as MfaStepUpModule from '@/renderer/components/Settings/mfaStepUp';
 
 const mockSubmitMfaStepUp = vi.hoisted(() => vi.fn());
 const mockKeepSession = vi.hoisted(() => vi.fn());
@@ -102,7 +103,7 @@ vi.mock('@/renderer/components/Auth/StepUpCredentials', () => ({
 }));
 
 vi.mock('@/renderer/components/Settings/mfaStepUp', async () => {
-  const actual = await vi.importActual<typeof import('@/renderer/components/Settings/mfaStepUp')>(
+  const actual = await vi.importActual<typeof MfaStepUpModule>(
     '@/renderer/components/Settings/mfaStepUp'
   );
   return {
