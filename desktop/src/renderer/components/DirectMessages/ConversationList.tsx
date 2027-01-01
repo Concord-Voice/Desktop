@@ -671,6 +671,58 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   );
 };
 
+const ForeignConversationItem: React.FC<{
+  entry: PresentationDmEntry;
+  compact: boolean;
+  onActivate: (entry: PresentationDmEntry) => void;
+}> = ({ entry, compact, onActivate }) => {
+  const showUnread = entry.unreadCount > 0 && !entry.muted;
+  const boundedUnread = entry.unreadCount > 99 ? '99+' : entry.unreadCount;
+  const initial = entry.name.charAt(0).toUpperCase() || '?';
+  const offlineSuffix = entry.state === 'offline' ? ' (offline)' : '';
+  const ariaLabel = `${entry.name} on ${entry.serviceLabel}${offlineSuffix}`;
+
+  return (
+    <button
+      type="button"
+      className={`conversation-item conversation-item--foreign${compact ? ' conversation-item--compact' : ''}${entry.state === 'offline' ? ' offline' : ''}`}
+      data-service-id={entry.serviceId}
+      data-offline={entry.state === 'offline' ? 'true' : undefined}
+      aria-label={ariaLabel}
+      onClick={() => onActivate(entry)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <div className={`conversation-avatar${entry.isGroup ? ' group' : ''}`}>
+        {entry.isGroup ? (
+          <Users size={18} aria-hidden="true" />
+        ) : (
+          <span className="conversation-avatar-initial">{initial}</span>
+        )}
+      </div>
+      {!compact && (
+        <div className="conversation-info">
+          <div className="conversation-header">
+            <span className="conversation-name">{entry.name}</span>
+            <span className="conversation-service-badge">{entry.serviceLabel}</span>
+          </div>
+          <div className="conversation-preview-row">
+            {entry.state === 'offline' && (
+              <span className="conversation-offline-indicator">
+                <WifiOff size={12} aria-hidden="true" />
+                Offline
+              </span>
+            )}
+            {showUnread && <span className="conversation-unread-badge">{boundedUnread}</span>}
+          </div>
+        </div>
+      )}
+    </button>
+  );
+};
+
 const ConversationList: React.FC<ConversationListProps> = ({
   compact = false,
   selectedThreadId,
@@ -1232,54 +1284,13 @@ const ConversationList: React.FC<ConversationListProps> = ({
               );
             }
 
-            const entry = row.entry;
-            const showUnread = entry.unreadCount > 0 && !entry.muted;
-            const boundedUnread = entry.unreadCount > 99 ? '99+' : entry.unreadCount;
-            const initial = entry.name.charAt(0).toUpperCase() || '?';
-            const offlineSuffix = entry.state === 'offline' ? ' (offline)' : '';
-            const ariaLabel = `${entry.name} on ${entry.serviceLabel}${offlineSuffix}`;
-
             return (
-              <button
+              <ForeignConversationItem
                 key={row.key}
-                type="button"
-                className={`conversation-item conversation-item--foreign${compact ? ' conversation-item--compact' : ''}${entry.state === 'offline' ? ' offline' : ''}`}
-                data-service-id={entry.serviceId}
-                data-offline={entry.state === 'offline' ? 'true' : undefined}
-                aria-label={ariaLabel}
-                onClick={() => handleForeignDmClick(entry)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-              >
-                <div className={`conversation-avatar${entry.isGroup ? ' group' : ''}`}>
-                  {entry.isGroup ? (
-                    <Users size={18} aria-hidden="true" />
-                  ) : (
-                    <span className="conversation-avatar-initial">{initial}</span>
-                  )}
-                </div>
-                {!compact && (
-                  <div className="conversation-info">
-                    <div className="conversation-header">
-                      <span className="conversation-name">{entry.name}</span>
-                      <span className="conversation-service-badge">{entry.serviceLabel}</span>
-                    </div>
-                    <div className="conversation-preview-row">
-                      {entry.state === 'offline' && (
-                        <span className="conversation-offline-indicator">
-                          <WifiOff size={12} aria-hidden="true" />
-                          Offline
-                        </span>
-                      )}
-                      {showUnread && (
-                        <span className="conversation-unread-badge">{boundedUnread}</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </button>
+                entry={row.entry}
+                compact={compact}
+                onActivate={handleForeignDmClick}
+              />
             );
           })}
       <CreateGroupModal isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} />

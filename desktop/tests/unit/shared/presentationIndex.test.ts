@@ -115,12 +115,131 @@ describe('shared/presentationIndex', () => {
           isForeground: true,
         },
       ],
-      communities: [],
-      dms: [],
+      communities: [
+        {
+          serviceId: SAAS,
+          kind: 'saas',
+          serviceLabel: 'Concord Voice',
+          id: 'c1',
+          name: 'General',
+          unreadCount: 1,
+          hasMention: false,
+          muted: false,
+          state: 'online',
+        },
+      ],
+      dms: [
+        {
+          serviceId: HOST_A,
+          kind: 'selfhost',
+          serviceLabel: 'Guild A',
+          id: 'd1',
+          name: 'Alice',
+          unreadCount: 2,
+          hasMention: true,
+          muted: false,
+          lastActivityMs: 1234,
+          isGroup: true,
+          state: 'offline',
+        },
+      ],
     });
     expect(snap).not.toBeNull();
+    expect(snap?.communities).toHaveLength(1);
+    expect(snap?.dms).toHaveLength(1);
+
+    // Invalid snapshot shapes
     expect(
       validatePresentationSnapshot({ v: 2, services: [], communities: [], dms: [] })
+    ).toBeNull();
+    expect(validatePresentationSnapshot(null)).toBeNull();
+    expect(
+      validatePresentationSnapshot({ v: 1, services: 'bad', communities: [], dms: [] })
+    ).toBeNull();
+    expect(
+      validatePresentationSnapshot({ v: 1, services: [], communities: 'bad', dms: [] })
+    ).toBeNull();
+    expect(
+      validatePresentationSnapshot({ v: 1, services: [], communities: [], dms: 'bad' })
+    ).toBeNull();
+    expect(
+      validatePresentationSnapshot({
+        v: 1,
+        services: [
+          { serviceId: 'bad', kind: 'saas', label: 'x', state: 'online', isForeground: true },
+        ],
+        communities: [],
+        dms: [],
+      })
+    ).toBeNull();
+    expect(
+      validatePresentationSnapshot({
+        v: 1,
+        services: [],
+        communities: [{ bad: true }],
+        dms: [],
+      })
+    ).toBeNull();
+    expect(
+      validatePresentationSnapshot({
+        v: 1,
+        services: [],
+        communities: [],
+        dms: [{ bad: true }],
+      })
+    ).toBeNull();
+  });
+
+  it('rejects non-plain objects, accessors, and invalid nested items', () => {
+    const withGetter = {};
+    Object.defineProperty(withGetter, 'v', { get: () => 1, enumerable: true });
+    expect(validatePresentationPublish(withGetter)).toBeNull();
+    expect(validatePresentationPublish([])).toBeNull();
+    expect(
+      validatePresentationPublish({ v: 1, state: 'online', communities: 'nope', dms: [] })
+    ).toBeNull();
+    expect(
+      validatePresentationPublish({ v: 1, state: 'online', communities: [], dms: 'nope' })
+    ).toBeNull();
+    expect(
+      validatePresentationPublish({
+        v: 1,
+        state: 'online',
+        communities: [],
+        dms: [
+          {
+            id: 'd1',
+            name: 'A',
+            unreadCount: 0,
+            hasMention: false,
+            muted: false,
+            lastActivityMs: -1,
+            isGroup: false,
+          },
+        ],
+      })
+    ).toBeNull();
+    expect(validatePresentationNotify({ v: 1, title: 'Hi', body: 'Body', tag: 't' })).toEqual({
+      v: 1,
+      title: 'Hi',
+      body: 'Body',
+      tag: 't',
+    });
+    expect(
+      validatePresentationNotify({
+        v: 1,
+        title: 'Hi',
+        body: 'Body',
+        tag: 't',
+        target: { kind: 'bad', entityId: '1' },
+      })
+    ).toBeNull();
+    expect(
+      validatePresentationActivateTarget({
+        serviceId: HOST_A,
+        kind: 'dm',
+        entityId: 'bad\u0000id',
+      })
     ).toBeNull();
   });
 });

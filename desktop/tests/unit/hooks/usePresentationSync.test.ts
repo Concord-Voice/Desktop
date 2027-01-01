@@ -6,10 +6,16 @@ import type {
   PresentationSnapshot,
 } from '../../../src/shared/presentationIndex';
 import { _resetBootConnectionForTesting } from '@/renderer/services/system/bootConnection';
-import { usePresentationSync } from '@/renderer/hooks/ui/usePresentationSync';
+import {
+  buildPresentationPublishPayload,
+  usePresentationSync,
+} from '@/renderer/hooks/ui/usePresentationSync';
 import { usePresentationStore } from '@/renderer/stores/ui/presentationStore';
 import { useNotificationNavigationStore } from '@/renderer/stores/ui/notificationNavigationStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
+import { useDMStore } from '@/renderer/stores/chat/dmStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
 import { resetAllStores } from '../../helpers/store-helpers';
 
@@ -121,7 +127,7 @@ describe('usePresentationSync', () => {
     });
     expect(useNotificationNavigationStore.getState().pendingNavigation).toBeNull();
 
-    // Matching serviceId schedules local navigation
+    // Matching serviceId schedules local navigation (community)
     act(() => {
       onNavigateCb?.({ serviceId: SAAS, kind: 'community', entityId: 'srv-local' });
     });
@@ -130,6 +136,15 @@ describe('usePresentationSync', () => {
       type: 'channel',
       targetId: '',
       serverId: 'srv-local',
+    });
+
+    // Matching serviceId schedules local navigation (dm)
+    act(() => {
+      onNavigateCb?.({ serviceId: SAAS, kind: 'dm', entityId: 'dm-local' });
+    });
+    expect(useNotificationNavigationStore.getState().pendingNavigation).toEqual({
+      type: 'dm',
+      targetId: 'dm-local',
     });
 
     // Store change triggers debounced publish
@@ -145,5 +160,73 @@ describe('usePresentationSync', () => {
 
     unmount();
     expect(usePresentationStore.getState().snapshot.services).toEqual([]);
+  });
+
+  it('buildPresentationPublishPayload maps servers, 1:1 DMs, group DMs, and clamps counts', () => {
+    useUserStore.setState({ user: { id: 'me', username: 'me' } as never });
+    useConnectionStore.setState({ phase: 'stable' });
+    useServerStore.setState({
+      servers: [{ id: 's1', name: 'General\u202e' } as never],
+    });
+    useUnreadStore.setState({
+      serverUnreadSet: new Set(['s1']),
+      serverMentionSet: new Set(['s1']),
+    });
+    useDMStore.setState({
+      conversations: [
+        {
+          id: 'dm-1',
+          isGroup: false,
+          isPersonal: false,
+          name: null,
+          participants: [
+            { userId: 'me', username: 'me' },
+            { userId: 'u2', username: 'alice', displayName: 'Alice' },
+          ],
+          lastMessage: { createdAt: '2027-01-01T00:00:05.000Z' },
+          unreadCount: 99999,
+          createdAt: '2027-01-01T00:00:00.000Z',
+        } as never,
+        {
+          id: 'dm-2',
+          isGroup: true,
+          isPersonal: false,
+          name: '',
+          participants: [
+            { userId: 'me', username: 'me', displayName: 'Me' },
+            { userId: 'u3', username: 'bob' },
+          ],
+          lastMessage: null,
+          unreadCount: -5,
+          createdAt: '',
+        } as never,
+      ],
+    });
+
+    const payload = buildPresentationPublishPayload();
+    expect(payload.state).toBe('online');
+    expect(payload.communities).toEqual([
+      { id: 's1', name: 'General', unreadCount: 1, hasMention: true, muted: false },
+    ]);
+    expect(payload.dms).toEqual([
+      {
+        id: 'dm-1',
+        name: 'Alice',
+        unreadCount: 9999,
+        hasMention: false,
+        muted: false,
+        lastActivityMs: Date.parse('2027-01-01T00:00:05.000Z'),
+        isGroup: false,
+      },
+      {
+        id: 'dm-2',
+        name: 'Me, bob',
+        unreadCount: 0,
+        hasMention: false,
+        muted: false,
+        lastActivityMs: 0,
+        isGroup: true,
+      },
+    ]);
   });
 });

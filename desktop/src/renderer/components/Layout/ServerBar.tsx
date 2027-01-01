@@ -772,9 +772,8 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
 
       <div className="server-bar-sticky">
         {offlineServices.length > 0 && (
-          <div
+          <output
             className="server-bar-offline-pill"
-            role="status"
             aria-label={`Offline services: ${offlineServices.map((s) => s.label).join(', ')}`}
             title={`Offline: ${offlineServices.map((s) => s.label).join(', ')}`}
           >
@@ -784,7 +783,7 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
                 ? `${offlineServices[0].label} offline`
                 : `${offlineServices.length} offline`}
             </span>
-          </div>
+          </output>
         )}
         {!airspaceUnsupported && (
           <button

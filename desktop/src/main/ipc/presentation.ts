@@ -122,6 +122,17 @@ function wireNotificationClick(
   });
 }
 
+function clearActiveNotifications(): void {
+  for (const notification of activeNotifications) {
+    try {
+      notification.close?.();
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+  activeNotifications.clear();
+}
+
 function clearSubscriptions(): void {
   for (const unsubscribe of unsubscribers) unsubscribe();
   unsubscribers = [];
@@ -132,7 +143,7 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
   clearSubscriptions();
   publishBuckets.clear();
   notifyBuckets.clear();
-  activeNotifications.clear();
+  clearActiveNotifications();
   resetPresentationIndexForTesting();
 
   const emitUpdated = (): void => {
@@ -248,6 +259,6 @@ export function resetPresentationIpcForTesting(): void {
   clearSubscriptions();
   publishBuckets.clear();
   notifyBuckets.clear();
-  activeNotifications.clear();
+  clearActiveNotifications();
   resetPresentationIndexForTesting();
 }
