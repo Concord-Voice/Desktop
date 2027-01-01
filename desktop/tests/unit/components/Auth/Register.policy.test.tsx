@@ -54,6 +54,7 @@ vi.mock('@/renderer/services/system/ageClaim/jurisdictionPolicyService', () => (
 }));
 
 describe('Register self-hosted policies', () => {
+  const originalElectron = globalThis.electron;
   let timeZoneSpy: { mockRestore: () => void } | undefined;
 
   beforeEach(() => {
@@ -63,6 +64,7 @@ describe('Register self-hosted policies', () => {
 
   afterEach(() => {
     timeZoneSpy?.mockRestore();
+    globalThis.electron = originalElectron;
   });
 
   function setSelfHostedDescriptor(overrides: {
@@ -192,8 +194,15 @@ describe('Register self-hosted policies', () => {
     expect(useUserStore.getState().user?.username).toBe('alice_local');
   });
 
-  it('saves the encryption keys under the credential it just stored', async () => {
-    vi.mocked(globalThis.electron!.storeRefreshToken!).mockResolvedValueOnce(7);
+  it.each([
+    ['saves the encryption keys under the credential it just stored', 7],
+    ['names no owner for the encryption keys when no credential was stored', undefined],
+  ])('%s', async (_name, owner) => {
+    const electron = globalThis.electron!;
+    globalThis.electron = {
+      ...electron,
+      storeRefreshToken: owner && vi.fn().mockResolvedValue(owner),
+    } as unknown as typeof globalThis.electron;
     setSelfHostedDescriptor({
       emailPolicy: 'disabled',
       agePolicy: 'disabled',
@@ -233,7 +242,12 @@ describe('Register self-hosted policies', () => {
 
     await waitFor(() => expect(onDirectSuccess).toHaveBeenCalled());
     // The main process refuses keys that name no owner, so the restart would ask for a new sign-in.
-    expect(globalThis.electron!.storeE2EEKeysIfOwner).toHaveBeenCalledWith(expect.anything(), 7);
+    if (owner) {
+      expect(electron.storeE2EEKeysIfOwner).toHaveBeenCalledWith(expect.anything(), owner);
+    } else {
+      expect(electron.storeE2EEKeysIfOwner).not.toHaveBeenCalled();
+      expect(electron.storeE2EEKeys).toHaveBeenCalledWith(expect.anything());
+    }
   });
 
   it('requires service invite code when serviceInviteRequired is true', async () => {
