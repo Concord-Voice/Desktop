@@ -854,5 +854,24 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       />
     );
     expect(screen.queryByRole('region', { name: 'Included server boost' })).not.toBeInTheDocument();
+
+    rerender(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'seat',
+          expiry: '2027-03-02T00:00:00Z',
+          boostSlot: { slot_id: 'slot-1', tier: 'mach1' },
+          billing: 'available',
+          seats: [],
+          invites: [],
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.queryByRole('region', { name: 'Included server boost' })).not.toBeInTheDocument();
   });
 });

@@ -1055,7 +1055,8 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const squadronCapacity = resolveSquadronCapacity(plans, info.stripe);
   const showSquadronRoster = !pending && isSquadron && info.billing === 'available';
   const showSeatWell = !pending && !isSquadron && info.stripe && info.seat?.role === 'payer';
-  const showBoostWell = !pending && info.boostSlot !== undefined;
+  const showBoostWell =
+    !pending && info.boostSlot !== undefined && Boolean(info.stripe || info.source === 'code');
 
   return (
     <div
