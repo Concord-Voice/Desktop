@@ -1,5 +1,6 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
+  isAirspaceUnsupported,
   useClientConfigStore,
   usePhoneMfa,
   usePurgeKeepsPinned,
@@ -2373,5 +2374,111 @@ describe('refreshServiceDescriptor', () => {
     await clientConfigService.refreshServiceDescriptor();
 
     expect(useClientConfigStore.getState().serverCapabilities?.auth.passkeysSupported).toBe(true);
+  });
+
+  const serviceDescriptorPayload = (airspaceSupported: boolean) => ({
+    schemaVersion: 1,
+    protocolVersion: 1,
+    service: {
+      id: '11111111-1111-4111-8111-111111111111',
+      displayName: 'Concord Voice',
+      version: '0.7.0',
+      instanceType: 'saas',
+    },
+    compatibility: {
+      protocolVersion: 1,
+      supportedProtocolVersions: [1],
+    },
+    registration: {
+      mode: 'open',
+      emailVerificationRequired: true,
+      mfaRequiredAtSignup: true,
+    },
+    auth: {
+      mfaMethods: ['totp', 'webauthn'],
+      passkeysSupported: true,
+      oauthProviders: ['google', 'apple'],
+    },
+    capabilities: {
+      media: true,
+      gifsEnabled: true,
+      e2eeEnforcedEverywhere: true,
+      voiceTiersSupported: true,
+      entitlementMode: 'saas',
+      chunkedAttachmentUpload: true,
+      mfaEnforcedDangerousActions: true,
+      purgeKeepsPinned: true,
+      expirationPinnedPolicySupported: true,
+      serverTagsSupported: true,
+      vanityInvitesSupported: true,
+      airspaceSupported,
+      linkPreviewPolicySync: true,
+    },
+    media: { turn: {} },
+  });
+
+  it('preserves features.airspaceSupported: true when syncing service descriptor into capabilities', async () => {
+    mockApiFetch.mockReset();
+    useClientConfigStore.getState().resetForRuntimeServer();
+    mockApiFetch.mockResolvedValueOnce(jsonResponse(serviceDescriptorPayload(true)));
+
+    await clientConfigService.refreshServiceDescriptor();
+
+    const { serverCapabilities } = useClientConfigStore.getState();
+    expect(serverCapabilities?.features.airspaceSupported).toBe(true);
+    expect(isAirspaceUnsupported(serverCapabilities)).toBe(false);
+  });
+
+  it('preserves features.airspaceSupported: false when syncing service descriptor into capabilities', async () => {
+    mockApiFetch.mockReset();
+    useClientConfigStore.getState().resetForRuntimeServer();
+    mockApiFetch.mockResolvedValueOnce(jsonResponse(serviceDescriptorPayload(false)));
+
+    await clientConfigService.refreshServiceDescriptor();
+
+    const { serverCapabilities } = useClientConfigStore.getState();
+    expect(serverCapabilities?.features.airspaceSupported).toBe(false);
+    expect(isAirspaceUnsupported(serverCapabilities)).toBe(true);
+  });
+
+  it('preserves features.airspaceSupported: true during concurrent fetch() when capabilities resolves before descriptor', async () => {
+    mockApiFetch.mockReset();
+    useClientConfigStore.getState().resetForRuntimeServer();
+
+    const configDef = deferred<Response>();
+    const capDef = deferred<Response>();
+    const descDef = deferred<Response>();
+    mockApiFetch.mockImplementation((path) => {
+      if (path === '/api/v1/server/capabilities') return capDef.promise;
+      if (path === '/api/v1/service/descriptor') return descDef.promise;
+      return configDef.promise;
+    });
+
+    const fetchPromise = clientConfigService.fetch();
+    // /api/v1/server/capabilities resolves FIRST, then /api/v1/service/descriptor resolves SECOND.
+    capDef.resolve(
+      jsonResponse({
+        server: { name: 'Concord Voice', version: 'test', instanceType: 'saas' },
+        auth: { emailVerificationRequired: true, oauthProviders: ['google'] },
+        features: { voiceTiersSupported: true, airspaceSupported: true },
+        policyVersion: 'test',
+      })
+    );
+    await flushFetchPath();
+    descDef.resolve(jsonResponse(serviceDescriptorPayload(true)));
+    await flushFetchPath();
+    configDef.resolve(
+      jsonResponse({
+        minVersion: '0.2.0',
+        featureFlags: { gifsEnabled: true },
+        mediaPlaneUrl: 'https://media.test/',
+        turn: { host: 'turn.test', realm: 'r' },
+      })
+    );
+    await fetchPromise;
+
+    const { serverCapabilities } = useClientConfigStore.getState();
+    expect(serverCapabilities?.features.airspaceSupported).toBe(true);
+    expect(isAirspaceUnsupported(serverCapabilities)).toBe(false);
   });
 });
