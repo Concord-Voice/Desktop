@@ -515,8 +515,14 @@ import type {
  *        approved connection; adds optional `advertisedServiceId` on
  *        `ConnectionCatalogEntry`. Additive and feature-detected, so
  *        `SPA_MIN_CONTRACT` stays 51.
+ * - v57: Sign-out cleanup for the unified presentation index. Adds
+ *        `presentation:clear` (`connection-bound`, zero arguments) so a
+ *        connection clears its own presentation entry and closes its active
+ *        notifications on sign-out paths that do not emit `credential-end`
+ *        (e.g., `rememberMe: true` refresh failure). Additive and
+ *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 56;
+export const IPC_CONTRACT_VERSION = 57;
 
 export type {
   PresentationActionEvent,

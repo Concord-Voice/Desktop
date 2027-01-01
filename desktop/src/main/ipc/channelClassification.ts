@@ -169,6 +169,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // and request OS notifications (main stamps the owner and activates only on click).
   // Activating/switching to another service's target is foreground-only.
   'presentation:publish': 'connection-bound',
+  'presentation:clear': 'connection-bound',
   'presentation:getSnapshot': 'connection-bound',
   'presentation:activateTarget': 'app-global-mutate',
   'presentation:routeAction': 'app-global-mutate',

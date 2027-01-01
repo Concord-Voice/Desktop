@@ -32,6 +32,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Fixed
+
+- **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and `rememberMe` refresh failures), while preserving entries across token refreshes and cancelled navigations.
+
 ## [1.0.1] - 2027-01-01
 
 Restores Explore Airspace and server directory settings after reload by keeping `airspaceSupported` when syncing service descriptor capabilities. This patch release also includes the recent self-hosting updates for Concord Voice sign-in, cross-service navigation, and service-bound invite and friend codes.

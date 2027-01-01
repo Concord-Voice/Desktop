@@ -23,6 +23,7 @@ import type { ApprovalRecord } from '../selfHostedApprovals';
 import { serviceIdForApiBase } from '../selfHostedProfile';
 import type { ConnectionCreateResult } from '../ipcContract';
 import type { ConnectionSender } from './connectionSender';
+import { clearPresentationForConnection } from './presentation';
 import { registerIpc } from './registry';
 
 export interface ConnectionCatalogDeps {
@@ -199,14 +200,26 @@ async function clearConnectionSignIn(
 ): Promise<ConnectionMutationResult> {
   const target = resolveApprovedSelfHostOrigin(serviceId, deps);
   if (target === null) return { status: 'rejected', reason: 'not-approved' };
+  const clearLivePresentation = (): void => {
+    for (const record of liveConnections()) {
+      if (record.serviceId === target.serviceId && record.state !== 'disposed') {
+        clearPresentationForConnection(record.connectionId);
+      }
+    }
+  };
+  clearLivePresentation();
   const service = getService(target.serviceId);
   if (service) {
     try {
       await service.custody.performLogout();
     } catch {
       /* best effort network logout */
+    } finally {
+      service.custody.clearTokens();
+      clearLivePresentation();
     }
-    service.custody.clearTokens();
+  } else {
+    clearLivePresentation();
   }
   deps.clearProfileCustodyFiles(target.origin);
   return { status: 'ok', serviceId: target.serviceId };

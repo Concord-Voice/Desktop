@@ -1,6 +1,7 @@
 // IPC handlers for the unified owner-tagged presentation index (Desktop#89, contract v55).
 //
 //   presentation:publish        connection-bound  -> boolean (rate-limited, exact-key validated)
+//   presentation:clear          connection-bound  -> boolean (zero-arg sign-out cleanup for sender)
 //   presentation:getSnapshot    connection-bound  -> PresentationSnapshot
 //   presentation:activateTarget app-global-mutate -> boolean (foreground-only, switches + navigates)
 //   presentation:notify         connection-bound  -> boolean (native OS notification; click-only focus/activate)
@@ -20,6 +21,7 @@ import {
   MAX_NOTIFICATION_TITLE_LENGTH,
   PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
+  PRESENTATION_CLEAR,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
@@ -45,6 +47,7 @@ import {
   type ServiceRecord,
 } from '../connectionRegistry';
 import {
+  clearPresentation,
   getPresentationSnapshot,
   handlePresentationGeneration,
   presentationEntryCount,
@@ -72,6 +75,7 @@ const publishBuckets = new Map<ConnectionId, () => boolean>();
 const notifyBuckets = new Map<ConnectionId, () => boolean>();
 const activeNotificationsByConnection = new Map<ConnectionId, Set<Notification>>();
 let unsubscribers: Array<() => void> = [];
+let emitUpdatedFn: (() => void) | null = null;
 
 function trackNotification(connectionId: ConnectionId, notification: Notification): void {
   let set = activeNotificationsByConnection.get(connectionId);
@@ -151,6 +155,8 @@ function wireNotificationClick(
   notification.on('close', cleanup);
   notification.on('failed', cleanup);
   notification.on('click', () => {
+    const active = activeNotificationsByConnection.get(sender.record.connectionId);
+    if (!active?.has(notification)) return;
     cleanup();
     if (!isOwnerCurrent(owner)) return;
     deps.focusShellWindow();
@@ -182,9 +188,22 @@ function clearActiveNotifications(): void {
 function clearSubscriptions(): void {
   for (const unsubscribe of unsubscribers) unsubscribe();
   unsubscribers = [];
+  emitUpdatedFn = null;
 }
 
-/** Register the four `presentation:*` IPC channels and lifecycle broadcasts. */
+/**
+ * Close active OS notifications for a connection, remove its presentation entry,
+ * and broadcast an updated snapshot only if an entry was actually removed.
+ * Safe and idempotent to call across overlapping sign-out edges.
+ */
+export function clearPresentationForConnection(connectionId: ConnectionId): boolean {
+  clearNotificationsFor(connectionId);
+  const removed = clearPresentation(connectionId);
+  if (removed) emitUpdatedFn?.();
+  return removed;
+}
+
+/** Register the `presentation:*` IPC channels and lifecycle broadcasts. */
 export function registerPresentationIpc(deps: PresentationIpcDeps): void {
   clearSubscriptions();
   publishBuckets.clear();
@@ -195,6 +214,7 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
   const emitUpdated = (): void => {
     deps.broadcast(PRESENTATION_UPDATED, currentSnapshot());
   };
+  emitUpdatedFn = emitUpdated;
 
   const onGeneration = (
     connectionId: ConnectionId,
@@ -206,6 +226,8 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
     if (reason === 'disposed' || reason === 'renderer-gone') {
       publishBuckets.delete(connectionId);
       notifyBuckets.delete(connectionId);
+      clearNotificationsFor(connectionId);
+    } else if (reason === 'credential-end') {
       clearNotificationsFor(connectionId);
     }
     if (removed) emitUpdated();
@@ -237,6 +259,16 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
         payload
       );
       emitUpdated();
+      return true;
+    },
+    { refusal: () => false }
+  );
+
+  registerIpc(
+    PRESENTATION_CLEAR,
+    CHANNEL_CLASSES[PRESENTATION_CLEAR],
+    (sender: ConnectionSender): boolean => {
+      clearPresentationForConnection(sender.record.connectionId);
       return true;
     },
     { refusal: () => false }

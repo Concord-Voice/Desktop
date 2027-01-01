@@ -10,6 +10,7 @@ import {
   type PresentationPublishPayload,
 } from '../../../shared/presentationIndex';
 import { bootConnection } from '../../services/system/bootConnection';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
 import { useServerStore } from '../../stores/chat/serverStore';
@@ -114,7 +115,7 @@ export function usePresentationSync(): void {
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const publishNow = () => {
-      if (!active) return;
+      if (!active || !useAuthStore.getState().accessToken) return;
       void bridge.publish(buildPresentationPublishPayload()).catch(() => {
         /* non-fatal best-effort presentation sync */
       });
@@ -174,6 +175,11 @@ export function usePresentationSync(): void {
     return () => {
       active = false;
       if (timer !== null) clearTimeout(timer);
+      if (!useAuthStore.getState().accessToken) {
+        void bridge.clear?.().catch(() => {
+          /* non-fatal best-effort presentation cleanup */
+        });
+      }
       unsubUpdated();
       unsubNavigate();
       unsubAction?.();

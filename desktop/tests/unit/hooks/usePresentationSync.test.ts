@@ -14,6 +14,7 @@ import { usePresentationStore } from '@/renderer/stores/ui/presentationStore';
 import { useNotificationNavigationStore } from '@/renderer/stores/ui/notificationNavigationStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { useDMStore } from '@/renderer/stores/chat/dmStore';
+import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { useUnreadStore } from '@/renderer/stores/chat/unreadStore';
 import { useConnectionStore } from '@/renderer/stores/ui/connectionStore';
@@ -65,9 +66,11 @@ describe('usePresentationSync', () => {
   });
 
   it('hydrates snapshot, debounces publishes, and filters onNavigate to local serviceId', async () => {
+    useAuthStore.setState({ accessToken: 'test-access-token' });
     let onUpdatedCb: ((s: PresentationSnapshot) => void) | null = null;
     let onNavigateCb: ((e: PresentationNavigateEvent) => void) | null = null;
     const publish = vi.fn().mockResolvedValue(true);
+    const clear = vi.fn().mockResolvedValue(true);
     const getSnapshot = vi.fn().mockResolvedValue(makeSnapshot('Guild A'));
 
     globalThis.electron = {
@@ -87,6 +90,7 @@ describe('usePresentationSync', () => {
       },
       presentation: {
         publish,
+        clear,
         getSnapshot,
         activateTarget: vi.fn().mockResolvedValue(true),
         notify: vi.fn().mockResolvedValue(true),
@@ -159,7 +163,95 @@ describe('usePresentationSync', () => {
     expect(publish.mock.calls[1][0].state).toBe('offline');
 
     unmount();
+    expect(clear).not.toHaveBeenCalled();
     expect(usePresentationStore.getState().snapshot.services).toEqual([]);
+  });
+
+  it('calls bridge.clear on unmount when accessToken is cleared and cancels pending publish', () => {
+    useAuthStore.setState({ accessToken: 'test-access-token' });
+    const publish = vi.fn().mockResolvedValue(true);
+    const clear = vi.fn().mockResolvedValue(true);
+    const getSnapshot = vi.fn().mockResolvedValue(makeSnapshot('Guild A'));
+
+    globalThis.electron = {
+      ...originalElectron,
+      connection: {
+        whoAmI: () => ({
+          connectionId: CONN_SAAS,
+          generation: GEN_1,
+          serviceId: SAAS,
+          kind: 'saas',
+          apiOrigin: 'https://api.concordvoice.chat',
+        }),
+        create: vi.fn(),
+        activate: vi.fn(),
+        onGenerationChanged: vi.fn(() => () => {}),
+        preferenceScope: vi.fn(),
+      },
+      presentation: {
+        publish,
+        clear,
+        getSnapshot,
+        activateTarget: vi.fn().mockResolvedValue(true),
+        notify: vi.fn().mockResolvedValue(true),
+        onUpdated: vi.fn(() => () => {}),
+        onNavigate: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof globalThis.electron;
+
+    const { unmount } = renderHook(() => usePresentationSync());
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useServerStore.setState({ servers: [] });
+      useAuthStore.setState({ accessToken: null });
+    });
+
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish on mount when accessToken is null', () => {
+    useAuthStore.setState({ accessToken: null });
+    const publish = vi.fn().mockResolvedValue(true);
+    const clear = vi.fn().mockResolvedValue(true);
+    const getSnapshot = vi.fn().mockResolvedValue(makeSnapshot('Guild A'));
+
+    globalThis.electron = {
+      ...originalElectron,
+      connection: {
+        whoAmI: () => ({
+          connectionId: CONN_SAAS,
+          generation: GEN_1,
+          serviceId: SAAS,
+          kind: 'saas',
+          apiOrigin: 'https://api.concordvoice.chat',
+        }),
+        create: vi.fn(),
+        activate: vi.fn(),
+        onGenerationChanged: vi.fn(() => () => {}),
+        preferenceScope: vi.fn(),
+      },
+      presentation: {
+        publish,
+        clear,
+        getSnapshot,
+        activateTarget: vi.fn().mockResolvedValue(true),
+        notify: vi.fn().mockResolvedValue(true),
+        onUpdated: vi.fn(() => () => {}),
+        onNavigate: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof globalThis.electron;
+
+    const { unmount } = renderHook(() => usePresentationSync());
+    expect(publish).not.toHaveBeenCalled();
+    unmount();
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 
   it('buildPresentationPublishPayload maps servers, 1:1 DMs, group DMs, and clamps counts', () => {

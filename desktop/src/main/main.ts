@@ -37,7 +37,7 @@ import {
   setTrayOwner,
   trayActionTarget,
 } from './ipc/trayStatus';
-import { registerPresentationIpc } from './ipc/presentation';
+import { clearPresentationForConnection, registerPresentationIpc } from './ipc/presentation';
 import { TRAY_ACTION } from '../shared/trayStatus';
 import {
   audiocapMachineCapability,
@@ -4484,7 +4484,12 @@ registerIpc(
       cachedSpaDecision = null;
       forgetDeliveredDeepLinks();
     }
-    await sender.custody.performLogout(data?.accessToken);
+    clearPresentationForConnection(sender.record.connectionId);
+    try {
+      await sender.custody.performLogout(data?.accessToken);
+    } finally {
+      clearPresentationForConnection(sender.record.connectionId);
+    }
     return undefined;
   }
 );
@@ -4530,6 +4535,7 @@ registerIpc('auth:clearTokens', 'connection-bound', (sender, _event, opts: unkno
   // connection's profile, nor one chosen from disk or by default (the double-clear
   // class above, #86).
   sender.custody.clearTokens();
+  clearPresentationForConnection(sender.record.connectionId);
   if (sender.service.serviceId === SAAS_SERVICE_ID) {
     cachedSpaDecision = null;
   }
