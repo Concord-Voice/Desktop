@@ -679,8 +679,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   const effectiveHardened = phoneAvailableOnServer && emailPhoneHardened === true;
   const showRecoveryHardenedWarning = Boolean(
     recoveryHardened &&
-      !effectiveHardened &&
-      (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms))
+    !effectiveHardened &&
+    (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms))
   );
   const pairReady =
     independent &&
