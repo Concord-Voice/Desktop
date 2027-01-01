@@ -1,0 +1,188 @@
+import '@testing-library/jest-dom/vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import ForgotPasswordInSessionFlow from '@/renderer/components/Settings/ForgotPasswordInSessionFlow';
+import { useAccountRecoveryStore } from '@/renderer/stores/auth/accountRecoveryStore';
+import { useUserStore } from '@/renderer/stores/auth/userStore';
+
+const mockSendForgotCode = vi.hoisted(() => vi.fn());
+const mockSendSecondaryCode = vi.hoisted(() => vi.fn());
+
+vi.mock('@/renderer/services/auth/accountRecoveryApi', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/renderer/services/auth/accountRecoveryApi')>();
+  return {
+    ...actual,
+    sendForgotPasswordEmailCode: mockSendForgotCode,
+    sendSecondaryMfaCode: mockSendSecondaryCode,
+  };
+});
+
+vi.mock('@/renderer/services/system/requestContext', () => ({
+  captureApiRequestContext: () => ({ id: 1, serverSelection: { apiBase: 'https://voice.test' } }),
+  isAbortError: (err: unknown) => err instanceof Error && err.name === 'AbortError',
+}));
+
+const STRONG_PASSWORD = 'Correct-Horse-Battery-Staple-99!';
+
+describe('ForgotPasswordInSessionFlow', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAccountRecoveryStore.getState().clearRecoveryState();
+    useUserStore.setState({ changePassword: vi.fn() });
+  });
+
+  it('sends email code, displays masked_email, and gates submit behind unchecked destructive-reset checkbox', async () => {
+    mockSendForgotCode.mockResolvedValueOnce({
+      challenge_id: 'fp-ch-1',
+      masked_email: 'm***@example.com',
+      expires_at: '2027-01-01T18:30:00Z',
+    });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Send verification code to primary email/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText('m***@example.com')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+
+    const checkbox = screen.getByRole('checkbox');
+    const submitBtn = screen.getByRole('button', { name: 'Reset Password' });
+    expect(checkbox).not.toBeChecked();
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.click(checkbox);
+    expect(submitBtn).toBeEnabled();
+  });
+
+  it('transitions to SecondaryMfaStep when changePassword returns secondaryMfaRequired', async () => {
+    mockSendForgotCode.mockResolvedValueOnce({
+      challenge_id: 'fp-ch-2',
+      masked_email: 'u***@example.com',
+      expires_at: '2027-01-01T18:30:00Z',
+    });
+    const changePassword = vi.fn().mockResolvedValueOnce({
+      success: false,
+      code: 'secondary_mfa_required',
+      secondaryMfaRequired: {
+        error: 'Secondary MFA required',
+        code: 'secondary_mfa_required' as const,
+        secondary_challenge_id: 'sec-2',
+        secondary_methods: ['totp' as const],
+        webauthn_purpose: 'account.password_change',
+        backup_emails: [],
+      },
+    });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Send verification code to primary email/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText('u***@example.com')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '112233' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Confirm this sensitive change using a second verification method/i)
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('displays PostRecoveryCooldownBanner when changePassword returns postRecoveryCooldownUntil', async () => {
+    const cooldownUntil = '2027-01-05T12:00:00Z';
+    mockSendForgotCode.mockResolvedValueOnce({
+      challenge_id: 'fp-ch-3',
+      masked_email: 'c***@example.com',
+      expires_at: '2027-01-01T18:30:00Z',
+    });
+    const changePassword = vi.fn().mockResolvedValueOnce({
+      success: false,
+      code: 'post_recovery_cooldown',
+      postRecoveryCooldownUntil: cooldownUntil,
+    });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Send verification code to primary email/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText('c***@example.com')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '445566' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/temporarily locked until/i);
+    });
+    expect(useAccountRecoveryStore.getState().cooldownUntil).toBe(cooldownUntil);
+  });
+
+  it('clears sensitive inputs on cancel and on unmount', () => {
+    const onCancel = vi.fn();
+    const { unmount } = render(
+      <ForgotPasswordInSessionFlow onCancel={onCancel} onSuccess={vi.fn()} />
+    );
+
+    const codeInput = screen.getByLabelText('6-digit Verification Code') as HTMLInputElement;
+    const newPasswordInput = screen.getByLabelText('New Password') as HTMLInputElement;
+    const confirmInput = screen.getByLabelText('Confirm New Password') as HTMLInputElement;
+
+    fireEvent.change(codeInput, { target: { value: '123456' } });
+    fireEvent.change(newPasswordInput, { target: { value: STRONG_PASSWORD } });
+    fireEvent.change(confirmInput, { target: { value: STRONG_PASSWORD } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(codeInput.value).toBe('');
+    expect(newPasswordInput.value).toBe('');
+    expect(confirmInput.value).toBe('');
+
+    // Fill again and unmount
+    fireEvent.change(codeInput, { target: { value: '654321' } });
+    fireEvent.change(newPasswordInput, { target: { value: STRONG_PASSWORD } });
+    fireEvent.change(confirmInput, { target: { value: STRONG_PASSWORD } });
+    unmount();
+    expect(codeInput.value).toBe('');
+    expect(newPasswordInput.value).toBe('');
+    expect(confirmInput.value).toBe('');
+  });
+});
