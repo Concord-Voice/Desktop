@@ -148,7 +148,7 @@
 }
 
 .cvnet-consent__submit:hover:not(:disabled) {
-  background: var(--accent-primary-hover, var(--accent-primary));
+  background: var(--accent-primary);
 }
 
 .cvnet-consent__submit:disabled {

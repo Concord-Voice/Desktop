@@ -79,6 +79,6 @@
 }
 
 .sso-button--cvnet:hover:not(:disabled) {
-  background: var(--accent-primary-hover, var(--accent-primary));
-  border-color: var(--accent-primary-hover, var(--accent-primary));
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
 }
