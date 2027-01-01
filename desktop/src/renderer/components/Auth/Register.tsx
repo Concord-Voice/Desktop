@@ -253,6 +253,30 @@ async function pendingAuth(
 
 type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
 
+function getSSOButtonVisibility(oauthProviders: readonly string[]) {
+  const hosted = isHostedService();
+  const showGoogleSSO = hosted && oauthProviders.includes('google');
+  const showAppleSSO = hosted && oauthProviders.includes('apple');
+  const showCVNetSSO =
+    !hosted &&
+    oauthProviders.includes('cvnet') &&
+    typeof globalThis.electron?.sso?.cvnetSignIn === 'function';
+  return {
+    showGoogleSSO,
+    showAppleSSO,
+    showCVNetSSO,
+    hasDefaultSSO: showGoogleSSO || showAppleSSO || showCVNetSSO,
+  };
+}
+
+function openCVNetCreateConsent(serviceInviteCode?: string): void {
+  useSSOStore.getState().setState({
+    phase: 'cvnet_consent',
+    intent: 'create',
+    ...(serviceInviteCode ? { serviceInviteCode } : {}),
+  });
+}
+
 const EMPTY_OAUTH_PROVIDERS: string[] = [];
 
 const Register: React.FC<RegisterProps> = ({
@@ -286,14 +310,8 @@ const Register: React.FC<RegisterProps> = ({
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
   );
-  const hosted = isHostedService();
-  const showGoogleSSO = hosted && oauthProviders.includes('google');
-  const showAppleSSO = hosted && oauthProviders.includes('apple');
-  const showCVNetSSO =
-    !hosted &&
-    oauthProviders.includes('cvnet') &&
-    typeof globalThis.electron?.sso?.cvnetSignIn === 'function';
-  const hasDefaultSSO = showGoogleSSO || showAppleSSO || showCVNetSSO;
+  const { showGoogleSSO, showAppleSSO, showCVNetSSO, hasDefaultSSO } =
+    getSSOButtonVisibility(oauthProviders);
 
   useEffect(() => {
     if (agePolicyEnabled) {
@@ -565,11 +583,7 @@ const Register: React.FC<RegisterProps> = ({
       .getState()
       .recordSignupObligation(obligationLevel, obligationLevel >= 1);
     if (provider === 'cvnet') {
-      useSSOStore.getState().setState({
-        phase: 'cvnet_consent',
-        intent: 'create',
-        ...(serviceInviteCode ? { serviceInviteCode } : {}),
-      });
+      openCVNetCreateConsent(serviceInviteCode);
       return;
     }
     void beginSSO(provider, serviceInviteCode);

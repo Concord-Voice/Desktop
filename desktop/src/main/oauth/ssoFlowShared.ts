@@ -78,17 +78,36 @@ export interface MapSessionOptions {
   allowAccountLink?: boolean;
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function mapRegistrationBranch(
+  body: Record<string, unknown>,
+  allowEmptyEmail: boolean
+): MainSSOSignInResult | null {
+  const hasValidEmail =
+    typeof body.email === 'string' || (allowEmptyEmail && body.email === undefined);
+  const isNewUser =
+    body.sso_registration_required === true || body.status === 'registration_required';
+  if (!isNewUser || typeof body.sso_token !== 'string' || !hasValidEmail) return null;
+  return {
+    kind: 'sso_token',
+    branch: 'new_user',
+    ssoToken: body.sso_token,
+    email: typeof body.email === 'string' ? body.email : '',
+    name: isNonEmptyString(body.name) ? body.name : undefined,
+  };
+}
+
 export function mapSessionResponse(
   body: Record<string, unknown>,
   opts?: MapSessionOptions
 ): MainSSOSignInResult {
   if (
-    typeof body.access_token === 'string' &&
-    body.access_token.length > 0 &&
-    typeof body.refresh_token === 'string' &&
-    body.refresh_token.length > 0 &&
-    typeof body.session_id === 'string' &&
-    body.session_id.length > 0
+    isNonEmptyString(body.access_token) &&
+    isNonEmptyString(body.refresh_token) &&
+    isNonEmptyString(body.session_id)
   ) {
     return {
       kind: 'tokens',
@@ -100,25 +119,11 @@ export function mapSessionResponse(
         : {}),
     };
   }
-  if (typeof body.mfa_challenge_token === 'string' && body.mfa_challenge_token.length > 0) {
+  if (isNonEmptyString(body.mfa_challenge_token)) {
     return mapMfaChallenge(body, body.mfa_challenge_token);
   }
-  const hasValidEmail =
-    typeof body.email === 'string' || (opts?.allowEmptyEmail === true && body.email === undefined);
-  if (
-    // Invite-only servers answer a new account with `status` instead of the flag.
-    (body.sso_registration_required === true || body.status === 'registration_required') &&
-    typeof body.sso_token === 'string' &&
-    hasValidEmail
-  ) {
-    return {
-      kind: 'sso_token',
-      branch: 'new_user',
-      ssoToken: body.sso_token,
-      email: typeof body.email === 'string' ? body.email : '',
-      name: typeof body.name === 'string' && body.name.length > 0 ? body.name : undefined,
-    };
-  }
+  const registration = mapRegistrationBranch(body, opts?.allowEmptyEmail === true);
+  if (registration) return registration;
   if (
     opts?.allowAccountLink !== false &&
     body.account_link_available === true &&

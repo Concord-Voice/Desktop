@@ -697,6 +697,20 @@ export function registerSSOIPC(): void {
   const isLive = (ctx: SignInContext): boolean =>
     isOwnerCurrent(ctx.owner) && signInGeneration.get(ctx.id) === ctx.signIn;
 
+  const recordPendingAgeAssurance = (
+    ctx: SignInContext,
+    credentialOwner: CredentialOwner,
+    assurance: PendingSSOAgeAssurance | undefined
+  ): void => {
+    if (!assurance) return;
+    pendingAgeAssurance.set(ctx.id, {
+      apiBase: ctx.apiBase,
+      credentialOwner,
+      owner: ctx.owner,
+      assurance,
+    });
+  };
+
   const finishSignIn = async (
     result: MainSSOSignInResult,
     ctx: SignInContext,
@@ -728,14 +742,7 @@ export function registerSSOIPC(): void {
         return { kind: 'error', code: 'sso_cancelled' };
       }
       pendingCompletion.delete(id);
-      if (result.ageAssurance) {
-        pendingAgeAssurance.set(id, {
-          apiBase,
-          credentialOwner: storedOwner,
-          owner: ctx.owner,
-          assurance: result.ageAssurance,
-        });
-      }
+      recordPendingAgeAssurance(ctx, storedOwner, result.ageAssurance);
       return {
         kind: 'tokens',
         accessToken: result.accessToken,
@@ -754,14 +761,7 @@ export function registerSSOIPC(): void {
         ssoToken: result.ssoToken,
         owner: ctx.owner,
       });
-      if (result.ageAssurance) {
-        pendingAgeAssurance.set(id, {
-          apiBase,
-          credentialOwner,
-          owner: ctx.owner,
-          assurance: result.ageAssurance,
-        });
-      }
+      recordPendingAgeAssurance(ctx, credentialOwner, result.ageAssurance);
       const { ageAssurance: _stripped, ...rendererResult } = result;
       return rendererResult;
     }
@@ -781,14 +781,7 @@ export function registerSSOIPC(): void {
         ...(result.existingAccountFallback ? { existingAccountFallback: true as const } : {}),
         owner: ctx.owner,
       });
-      if (result.ageAssurance) {
-        pendingAgeAssurance.set(id, {
-          apiBase,
-          credentialOwner,
-          owner: ctx.owner,
-          assurance: result.ageAssurance,
-        });
-      }
+      recordPendingAgeAssurance(ctx, credentialOwner, result.ageAssurance);
       const { ageAssurance: _stripped, ...rendererResult } = result;
       return { ...rendererResult, credentialOwner };
     }
