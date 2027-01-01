@@ -79,15 +79,18 @@ export function buildPresentationPublishPayload(): PresentationPublishPayload {
       };
     });
 
-  const dms: PresentationPublishDm[] = conversations.slice(0, MAX_PRESENTATION_DMS).map((conv) => ({
-    id: conv.id,
-    name: dmDisplayName(conv, currentUserId),
-    unreadCount: clampCount(conv.unreadCount),
-    hasMention: false,
-    muted: isEntryCurrentlyMuted(mutedDMs.get(conv.id)),
-    lastActivityMs: dmLastActivityMs(conv),
-    isGroup: conv.isGroup,
-  }));
+  const dms: PresentationPublishDm[] = conversations
+    .filter((conv) => !conv.isPersonal)
+    .slice(0, MAX_PRESENTATION_DMS)
+    .map((conv) => ({
+      id: conv.id,
+      name: dmDisplayName(conv, currentUserId),
+      unreadCount: clampCount(conv.unreadCount),
+      hasMention: false,
+      muted: isEntryCurrentlyMuted(mutedDMs.get(conv.id)),
+      lastActivityMs: dmLastActivityMs(conv),
+      isGroup: conv.isGroup,
+    }));
 
   return { v: 1, state, communities, dms };
 }

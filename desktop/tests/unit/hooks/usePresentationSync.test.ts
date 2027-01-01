@@ -188,6 +188,16 @@ describe('usePresentationSync', () => {
           createdAt: '2027-01-01T00:00:00.000Z',
         } as never,
         {
+          id: 'dm-personal',
+          isGroup: false,
+          isPersonal: true,
+          name: null,
+          participants: [{ userId: 'me', username: 'me' }],
+          lastMessage: null,
+          unreadCount: 1,
+          createdAt: '2027-01-01T00:00:00.000Z',
+        } as never,
+        {
           id: 'dm-2',
           isGroup: true,
           isPersonal: false,

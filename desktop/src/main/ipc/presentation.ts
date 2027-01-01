@@ -54,6 +54,7 @@ import { createTokenBucket } from './trayStatus';
 
 const PUBLISH_RATE_PER_SEC = 20;
 const NOTIFY_RATE_PER_SEC = 10;
+const MAX_ACTIVE_NOTIFICATIONS_PER_CONNECTION = 20;
 
 export interface PresentationIpcDeps {
   activateConnection(serviceId: ServiceRecord['serviceId']): boolean;
@@ -65,8 +66,47 @@ export interface PresentationIpcDeps {
 
 const publishBuckets = new Map<ConnectionId, () => boolean>();
 const notifyBuckets = new Map<ConnectionId, () => boolean>();
-const activeNotifications = new Set<Notification>();
+const activeNotificationsByConnection = new Map<ConnectionId, Set<Notification>>();
 let unsubscribers: Array<() => void> = [];
+
+function trackNotification(connectionId: ConnectionId, notification: Notification): void {
+  let set = activeNotificationsByConnection.get(connectionId);
+  if (!set) {
+    set = new Set<Notification>();
+    activeNotificationsByConnection.set(connectionId, set);
+  }
+  while (set.size >= MAX_ACTIVE_NOTIFICATIONS_PER_CONNECTION) {
+    const oldest = set.values().next().value;
+    if (!oldest) break;
+    set.delete(oldest);
+    try {
+      oldest.close?.();
+    } catch {
+      /* best-effort eviction */
+    }
+  }
+  set.add(notification);
+}
+
+function untrackNotification(connectionId: ConnectionId, notification: Notification): void {
+  const set = activeNotificationsByConnection.get(connectionId);
+  if (!set) return;
+  set.delete(notification);
+  if (set.size === 0) activeNotificationsByConnection.delete(connectionId);
+}
+
+function clearNotificationsFor(connectionId: ConnectionId): void {
+  const set = activeNotificationsByConnection.get(connectionId);
+  if (!set) return;
+  for (const notification of set) {
+    try {
+      notification.close?.();
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+  activeNotificationsByConnection.delete(connectionId);
+}
 
 function getBucket(
   buckets: Map<ConnectionId, () => boolean>,
@@ -102,7 +142,7 @@ function wireNotificationClick(
 ): void {
   const owner = bindOwner('notification', sender.ref);
   const cleanup = (): void => {
-    activeNotifications.delete(notification);
+    untrackNotification(sender.record.connectionId, notification);
   };
   notification.on('close', cleanup);
   notification.on('failed', cleanup);
@@ -110,7 +150,7 @@ function wireNotificationClick(
     cleanup();
     if (!isOwnerCurrent(owner)) return;
     deps.focusShellWindow();
-    deps.activateConnection(sender.service.serviceId);
+    if (!deps.activateConnection(sender.service.serviceId)) return;
     if (target) {
       const payload: PresentationNavigateEvent = {
         serviceId: sender.service.serviceId,
@@ -123,14 +163,9 @@ function wireNotificationClick(
 }
 
 function clearActiveNotifications(): void {
-  for (const notification of activeNotifications) {
-    try {
-      notification.close?.();
-    } catch {
-      /* best-effort cleanup */
-    }
+  for (const connectionId of [...activeNotificationsByConnection.keys()]) {
+    clearNotificationsFor(connectionId);
   }
-  activeNotifications.clear();
 }
 
 function clearSubscriptions(): void {
@@ -157,9 +192,10 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
     reason: GenerationReason
   ): void => {
     const removed = handlePresentationGeneration(connectionId, to, reason);
-    if (reason === 'disposed') {
+    if (reason === 'disposed' || reason === 'renderer-gone') {
       publishBuckets.delete(connectionId);
       notifyBuckets.delete(connectionId);
+      clearNotificationsFor(connectionId);
     }
     if (removed) emitUpdated();
   };
@@ -244,9 +280,9 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
       const notification = new Notification({
         title,
         body: payload.body,
-        silent: false,
+        silent: true,
       });
-      activeNotifications.add(notification);
+      trackNotification(sender.record.connectionId, notification);
       wireNotificationClick(notification, deps, sender, payload.target);
       notification.show();
       return true;

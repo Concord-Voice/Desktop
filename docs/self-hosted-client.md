@@ -264,8 +264,8 @@ cross-origin media fetches:
 - **Notifications and offline state:** Notifications sent through
   `presentation:notify` prefix self-hosted titles with the owning service label and
   only focus the window or activate the owning connection on a real OS click. Offline
-  connections show per-item indicators and a shared `role="status"` pill in the
-  `ServerBar`.
+  connections show per-item indicators and a shared `<output>` (implicit
+  `role="status"`) pill in the `ServerBar`.
 
 ## Local Email, Age, and Recovery Policies
 

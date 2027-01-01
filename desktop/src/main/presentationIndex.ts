@@ -95,11 +95,6 @@ export function publishPresentation(
   });
 }
 
-/** Remove one connection's entry. Returns true when an entry was removed. */
-export function dropPresentation(connectionId: ConnectionId): boolean {
-  return entries.delete(connectionId);
-}
-
 /**
  * Keep the index aligned with connection lifecycle transitions.
  * - `disposed` / `renderer-gone`: forget immediately (returns true if removed).

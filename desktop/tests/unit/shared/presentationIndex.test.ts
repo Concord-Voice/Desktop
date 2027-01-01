@@ -235,6 +235,44 @@ describe('shared/presentationIndex', () => {
       })
     ).toBeNull();
     expect(
+      validatePresentationPublish({
+        v: 1,
+        state: 'online',
+        communities: [
+          { id: 'dup', name: 'A', unreadCount: 0, hasMention: false, muted: false },
+          { id: 'dup', name: 'B', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [],
+      })
+    ).toBeNull();
+    expect(
+      validatePresentationPublish({
+        v: 1,
+        state: 'online',
+        communities: [],
+        dms: [
+          {
+            id: 'dup-dm',
+            name: 'A',
+            unreadCount: 0,
+            hasMention: false,
+            muted: false,
+            lastActivityMs: 0,
+            isGroup: false,
+          },
+          {
+            id: 'dup-dm',
+            name: 'B',
+            unreadCount: 0,
+            hasMention: false,
+            muted: false,
+            lastActivityMs: 0,
+            isGroup: false,
+          },
+        ],
+      })
+    ).toBeNull();
+    expect(
       validatePresentationActivateTarget({
         serviceId: HOST_A,
         kind: 'dm',

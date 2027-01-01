@@ -60,7 +60,8 @@ import {
   type PresentationSnapshot,
 } from '../shared/presentationIndex';
 
-// The ONLY runtime local imports in this file (the four below and `connectionIdentity`). `scripts/build-preload.mjs`
+// The ONLY runtime local imports in this file (the four below, `connectionIdentity`,
+// and `presentationIndex`). `scripts/build-preload.mjs`
 // runs esbuild with `bundle: true, external: ['electron']`, so all four are
 // inlined into `dist/preload/preload.js` rather than becoming a `require` — which
 // is what keeps `tests/integration/preload-sandbox-contract.test.ts` green.

@@ -123,6 +123,8 @@ export interface PresentationNotifyPayload {
 
 const CONTROL_OR_BIDI_RE =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const CONTROL_OR_BIDI_TEST_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const SELFHOST_SERVICE_ID_RE = /^selfhost-[0-9a-f]{16}$/;
 
 const PUBLISH_KEYS = ['v', 'state', 'communities', 'dms'] as const;
@@ -220,7 +222,7 @@ function isBoundedId(value: unknown): value is string {
     value.length > 0 &&
     value.length <= MAX_PRESENTATION_ID_LENGTH &&
     !value.includes('\0') &&
-    !CONTROL_OR_BIDI_RE.test(value)
+    !CONTROL_OR_BIDI_TEST_RE.test(value)
   );
 }
 
@@ -238,7 +240,6 @@ function isTimestampMs(value: unknown): value is number {
 }
 
 function readSafeId(value: unknown): string | null {
-  CONTROL_OR_BIDI_RE.lastIndex = 0;
   return isBoundedId(value) ? value : null;
 }
 
@@ -308,16 +309,20 @@ export function validatePresentationPublish(value: unknown): PresentationPublish
   }
   if (!Array.isArray(value.dms) || value.dms.length > MAX_PRESENTATION_DMS) return null;
 
+  const seenCommunityIds = new Set<string>();
   const communities: PresentationPublishCommunity[] = [];
   for (const item of value.communities) {
     const parsed = validatePublishCommunity(item);
-    if (parsed === null) return null;
+    if (parsed === null || seenCommunityIds.has(parsed.id)) return null;
+    seenCommunityIds.add(parsed.id);
     communities.push(parsed);
   }
+  const seenDmIds = new Set<string>();
   const dms: PresentationPublishDm[] = [];
   for (const item of value.dms) {
     const parsed = validatePublishDm(item);
-    if (parsed === null) return null;
+    if (parsed === null || seenDmIds.has(parsed.id)) return null;
+    seenDmIds.add(parsed.id);
     dms.push(parsed);
   }
   return { v: 1, state: value.state, communities, dms };
