@@ -812,4 +812,47 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
     );
     expect(leaveSeat).toHaveBeenCalledTimes(1);
   });
+
+  it('shows plan name and boost slot for code-sourced hypersonic_mach1 when billing is available', () => {
+    const { rerender } = render(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'code',
+          expiry: '2027-03-02T00:00:00Z',
+          codePlan: 'hypersonic_mach1',
+          boostSlot: { slot_id: 'slot-1', tier: 'mach1' },
+          billing: 'available',
+          seats: [],
+          invites: [],
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.getByText('Hypersonic (Mach 1)')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Included server boost' })).toBeInTheDocument();
+
+    rerender(
+      <PlanCard
+        info={{
+          tier: 'premium',
+          status: 'active',
+          source: 'code',
+          expiry: '2027-03-02T00:00:00Z',
+          codePlan: 'hypersonic_mach1',
+          boostSlot: { slot_id: 'slot-1', tier: 'mach1' },
+          billing: 'not_configured',
+          seats: [],
+          invites: [],
+          loading: false,
+          error: false,
+          refetch: vi.fn(),
+        }}
+      />
+    );
+    expect(screen.queryByRole('region', { name: 'Included server boost' })).not.toBeInTheDocument();
+  });
 });
