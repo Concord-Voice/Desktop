@@ -33,6 +33,7 @@ import {
   validatePresentationRouteAction,
   type PresentationActionEvent,
   type PresentationNavigateEvent,
+  type PresentationNotifyTarget,
   type PresentationSnapshot,
 } from '../../shared/presentationIndex';
 import { bindOwner, isOwnerCurrent } from '../connectionCapability';
@@ -142,7 +143,7 @@ function wireNotificationClick(
   notification: Notification,
   deps: PresentationIpcDeps,
   sender: ConnectionSender,
-  target: { readonly kind: 'community' | 'dm'; readonly entityId: string } | undefined
+  target: PresentationNotifyTarget | undefined
 ): void {
   const owner = bindOwner('notification', sender.ref);
   const cleanup = (): void => {
@@ -160,6 +161,7 @@ function wireNotificationClick(
         serviceId: sender.service.serviceId,
         kind: target.kind,
         entityId: target.entityId,
+        ...(target.channelId !== undefined ? { channelId: target.channelId } : {}),
       };
       deps.sendToConnection(owner.ref, PRESENTATION_NAVIGATE, payload);
     }

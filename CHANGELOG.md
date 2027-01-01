@@ -32,6 +32,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Fixed
+
+- **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.
+
 ## [1.0.1] - 2027-01-01
 
 Restores Explore Airspace and server directory settings after reload by keeping `airspaceSupported` when syncing service descriptor capabilities. This patch release also includes the recent self-hosting updates for Concord Voice sign-in, cross-service navigation, and service-bound invite and friend codes.

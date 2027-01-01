@@ -65,7 +65,10 @@ describe('IPC contract numbers', () => {
     // v56 (Self-Hosted#114) adds `presentation:routeAction` and the
     // `presentation:action` push for cross-service modal action handoff;
     // `SPA_MIN_CONTRACT` stays 51.
-    expect(IPC_CONTRACT_VERSION).toBe(56);
+    // v57 adds optional `channelId` on `PresentationNotifyTarget` and
+    // `PresentationNavigateEvent` for `kind: 'community'` so channel
+    // notification clicks open the notified channel; `SPA_MIN_CONTRACT` stays 51.
+    expect(IPC_CONTRACT_VERSION).toBe(57);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

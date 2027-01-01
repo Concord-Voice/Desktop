@@ -138,6 +138,22 @@ describe('usePresentationSync', () => {
       serverId: 'srv-local',
     });
 
+    // Matching serviceId schedules local navigation (community with channelId)
+    act(() => {
+      onNavigateCb?.({
+        serviceId: SAAS,
+        kind: 'community',
+        entityId: 'srv-local',
+        channelId: 'ch-42',
+      });
+    });
+    expect(useServerStore.getState().activeServerId).toBe('srv-local');
+    expect(useNotificationNavigationStore.getState().pendingNavigation).toEqual({
+      type: 'channel',
+      targetId: 'ch-42',
+      serverId: 'srv-local',
+    });
+
     // Matching serviceId schedules local navigation (dm)
     act(() => {
       onNavigateCb?.({ serviceId: SAAS, kind: 'dm', entityId: 'dm-local' });
