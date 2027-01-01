@@ -686,13 +686,13 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     !recoveryOnlyMethods.includes('email') &&
     !recoveryOnlyMethods.includes('sms');
   function hardenedHint() {
+    if (!independent) return 'This server does not support paired sign-in.';
     if (!phoneAvailableOnServer)
       return 'Hardened Mode stays off while phone verification is disabled on this server.';
     if (effectiveHardened)
       return 'Enter your email code, then your phone code. Other sign-in options stay available. Turn off Hardened Mode before removing either method or using it for recovery only.';
     if (pairReady)
       return 'Combine email and phone into one sign-in option. Enter the email code first, then the phone code. Other methods stay available. Recovery requires both codes.';
-    if (!independent) return 'This server does not support paired sign-in.';
     if (!hasRealMFA) return 'Enable a Standard or higher MFA method first.';
     if (!hasEmail) return 'Set up email verification first.';
     if (phoneEnrolled !== true) return 'Set up phone verification first.';
@@ -1002,7 +1002,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 hasWebauthn={hasWebauthn}
                 emailEnabled={hasEmail}
                 phoneEnabled={phoneEnrolled === true}
-                emailPhoneHardened={effectiveHardened}
+                emailPhoneHardened={emailPhoneHardened === true}
                 onRename={onRenameTOTP}
                 onRevoke={onResetTOTP && (() => setActionModal({ type: 'reset-totp' }))}
                 onRefreshMFAStatus={onRefreshMFAStatus}
@@ -1145,7 +1145,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     {hardenedHint()}
                     {recoveryHardened &&
                       !effectiveHardened &&
-                      phoneEnrolled === true &&
+                      (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms)) &&
                       ' Your existing recovery policy still requires both codes.'}
                   </span>
                 </div>

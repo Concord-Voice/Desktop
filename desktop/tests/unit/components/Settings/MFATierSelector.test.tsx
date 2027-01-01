@@ -747,9 +747,7 @@ describe('MFATierSelector', () => {
     const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
     expect(toggle).toBeDisabled();
     expect(toggle).not.toBeChecked();
-    expect(
-      screen.getByText(/Phone verification is unavailable on this server/)
-    ).toBeInTheDocument();
+    expect(screen.getByText('This server does not support paired sign-in.')).toBeInTheDocument();
   });
 
   it('offers independent email setup with phone enrolled and requires both before pairing', () => {
@@ -791,11 +789,12 @@ describe('MFATierSelector', () => {
   });
 
   it('keeps Hardened Mode off and disabled when phone verification is disabled on the server', () => {
-    render(
+    const view = render(
       <MFATierSelector
         {...defaultProps}
         activeMethods={['totp', 'email', 'sms']}
         emailPhoneHardened
+        recoveryHardened
       />
     );
     const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
@@ -803,11 +802,26 @@ describe('MFATierSelector', () => {
     expect(toggle).toBeDisabled();
     expect(
       screen.getByText(
-        'Hardened Mode stays off while phone verification is disabled on this server.'
+        /Hardened Mode stays off while phone verification is disabled on this server\./
       )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Your existing recovery policy still requires both codes\./)
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: 'Email recovery only' })).toBeEnabled();
+
+    view.rerender(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email']}
+        emailPhoneHardened={false}
+        recoveryHardened
+      />
+    );
+    expect(
+      screen.queryByText(/Your existing recovery policy still requires both codes\./)
+    ).not.toBeInTheDocument();
   });
 
   it('defaults Hardened Mode to off and opens confirmation dialog when toggled on with phone and email enabled', () => {
