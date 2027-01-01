@@ -100,7 +100,7 @@ describe('serviceDescriptor', () => {
     expect(legacy.capabilities.media).toBe(true);
     expect(legacy.capabilities.gifsEnabled).toBe(true);
     expect(legacy.auth.oauthProviders).toEqual([]);
-    expect(legacy.auth.passkeysSupported).toBe(false);
+    expect(legacy.auth.passkeysSupported).toBeUndefined();
     expect(legacy.media.turn).toEqual({ host: '', realm: '' });
   });
 
@@ -129,6 +129,13 @@ describe('serviceDescriptor', () => {
       false
     );
     expect(legacy.auth.passkeysSupported).toBe(true);
+
+    const legacyFalse = synthesizeLegacyServiceDescriptor(
+      { minVersion: '0.4.0' },
+      { auth: { passkeysSupported: false } },
+      false
+    );
+    expect(legacyFalse.auth.passkeysSupported).toBe(false);
   });
 
   it('preserves auth.oauthProviders and media.turn on parsed descriptors', () => {

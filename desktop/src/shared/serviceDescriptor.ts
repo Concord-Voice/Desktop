@@ -456,7 +456,9 @@ export function synthesizeLegacyServiceDescriptor(
       oauthProviders: Array.isArray(auth.oauthProviders)
         ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
         : [],
-      passkeysSupported: auth.passkeysSupported === true,
+      ...(typeof auth.passkeysSupported === 'boolean'
+        ? { passkeysSupported: auth.passkeysSupported }
+        : {}),
       ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
     },
     capabilities: {
