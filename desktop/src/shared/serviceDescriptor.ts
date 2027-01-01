@@ -381,6 +381,19 @@ function extractLegacyEnvelopeVersions(features: Record<string, unknown>): (2 | 
   return features.attachmentEnvelopeVersions.filter((v): v is 2 | 3 => v === 2 || v === 3);
 }
 
+function extractLegacyAuth(auth: Record<string, unknown>): ServiceDescriptorSnapshot['auth'] {
+  const oauthProviders = Array.isArray(auth.oauthProviders)
+    ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
+    : [];
+  return {
+    oauthProviders,
+    ...(typeof auth.passkeysSupported === 'boolean'
+      ? { passkeysSupported: auth.passkeysSupported }
+      : {}),
+    ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
+  };
+}
+
 /**
  * Legacy Discovery Adapter: synthesizes a bounded descriptor from an older
  * server's `/api/v1/client/config` and `/api/v1/server/capabilities` payloads.
@@ -452,15 +465,7 @@ export function synthesizeLegacyServiceDescriptor(
         privacyPolicyUrl: parseOptionalHttpUrl(auth.privacyPolicyUrl),
       };
     })(),
-    auth: {
-      oauthProviders: Array.isArray(auth.oauthProviders)
-        ? auth.oauthProviders.filter((p): p is string => typeof p === 'string').slice(0, 16)
-        : [],
-      ...(typeof auth.passkeysSupported === 'boolean'
-        ? { passkeysSupported: auth.passkeysSupported }
-        : {}),
-      ...(auth.phoneMfa !== undefined ? { phoneMfa: auth.phoneMfa } : {}),
-    },
+    auth: extractLegacyAuth(auth),
     capabilities: {
       media: hasMediaPlaneUrl,
       gifsEnabled: featureFlags.gifsEnabled === true,
