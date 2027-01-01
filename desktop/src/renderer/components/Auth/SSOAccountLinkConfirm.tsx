@@ -134,11 +134,12 @@ const SSOAccountLinkConfirm: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [terminal, setTerminal] = useState(false);
 
-  // Defensive: only render in the link_required phase. Any other phase
-  // routing is the responsibility of AuthFlow (Task 21).
-  if (state.phase !== 'link_required') {
+  // Defensive: only render in the link_required phase for linkable providers.
+  // CVNet SSO never offers password-account linking.
+  if (state.phase !== 'link_required' || state.provider === 'cvnet') {
     return null;
   }
+  const linkProvider = state.provider;
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -240,7 +241,7 @@ const SSOAccountLinkConfirm: React.FC = () => {
       if (!requestIsCurrent()) return;
       const result = await completeSSOLink(
         {
-          provider: state.provider,
+          provider: linkProvider,
           ssoToken: state.ssoToken,
           auth,
         },

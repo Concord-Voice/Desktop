@@ -105,6 +105,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   // stay connection-bound and owner-only, so a hidden owner may still cancel its own.
   'sso:appleSignIn': 'app-global-mutate',
   'sso:googleSignIn': 'app-global-mutate',
+  'sso:cvnetSignIn': 'app-global-mutate',
   // #86 Task 7B (tray:setStatus): connection-bound so the registry admits any bound primary; the
   // handler keeps each connection's snapshot as its own and renders only the tray source's:
   // trayOwner() when the #87 capture lease names one (a stale owner shows a neutral tray), else
@@ -148,6 +149,7 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'sso:consumePendingAgeAssurance': 'connection-bound',
   'sso:appleCancel': 'connection-bound',
   'sso:googleCancel': 'connection-bound',
+  'sso:cvnetCancel': 'connection-bound',
   'audiocap:stop': 'connection-bound',
   // #86 (C6, accepted security finding): the OS browser opens over every connection, so a
   // hidden view must not launch one behind the visible connection; the foreground primary

@@ -199,6 +199,7 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
   // wrapped key; only signing out and back in mints a token that can.
   const [reauthRequired, setReauthRequired] = useState(false);
   const ssoCredentialOwner = useE2EEStore((state) => state.ssoCredentialOwner);
+  const ssoExistingAccountFallback = useE2EEStore((state) => state.ssoExistingAccountFallback);
   // Set once the server says that the account is a legacy one.
   const [mustUpgrade, setMustUpgrade] = useState(false);
   const [upgraded, setUpgraded] = useState(false);
@@ -506,6 +507,11 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
     <>
       <form className="sso-eager-unlock" onSubmit={handleSubmit} noValidate>
         <h2 className="sso-eager-unlock__title">Unlock your encrypted messages</h2>
+        {ssoExistingAccountFallback && (
+          <output className="sso-eager-unlock__intro">
+            You already have an account here. Unlock it with your passphrase.
+          </output>
+        )}
         <p className="sso-eager-unlock__intro">
           {mustUpgrade
             ? 'Your account needs a one-time security update. Enter the sign-in name of this account and your Concord passphrase.'

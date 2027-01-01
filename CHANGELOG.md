@@ -32,6 +32,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+### Added
+
+- **Self-hosting:** Added **Sign in with Concord Voice** and **Create account with Concord Voice** on self-hosted servers that enable Concord Voice sign-in, with a consent screen explaining what is shared. First-time SSO passphrase setup also now has a **Cancel** button so you can leave without reloading the app.
+
 ## [1.0.0] - 2027-01-01
 
 Concord Voice 1.0 is here: private text, voice, video and screen sharing for Windows, macOS and Linux, on our service or on a server you run yourself. Messages, files and calls are end-to-end encrypted, and your password stays on your device when you sign in. Update every device, because versions before 0.7.0 cannot sign in to an account that has moved to the new sign-in.

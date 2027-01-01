@@ -297,6 +297,42 @@ forms without weakening CVNet (SaaS) defaults:
 Implemented across `Concord-Voice/Self-Hosted#935` and `Concord-Voice/Desktop`
 for [Self-Hosted#116](https://github.com/Concord-Voice/Self-Hosted/issues/116).
 
+## CVNet SSO on Self-Hosted Connections
+
+When a self-hosted control plane advertises `"cvnet"` in `auth.oauthProviders` and the
+Desktop shell supports IPC contract **v54** (`sso:cvnetSignIn`, `sso:cvnetCancel`),
+Desktop offers **Sign in with Concord Voice** on the login screen and **Create account
+with Concord Voice** on the registration screen. Google and Apple SSO buttons remain
+suppressed on self-hosted connections.
+
+- **Trusted-client consent (`CVNetSSOConsent`):** Starting CVNet SSO opens an explicit
+  consent screen naming the independently operated server, clarifying that Concord Voice
+  never shares your password or encryption keys, and collecting a **Service Invite Code**
+  when creating an account on an invite-gated server.
+- **Main-process OIDC PKCE (`desktop/src/main/oauth/cvnet/`):** `sso:cvnetSignIn`
+  (`app-global-mutate`) is restricted to `selfhost` connections and rejects
+  `serviceInviteCode` on `sign_in`; `sso:cvnetCancel` is `connection-bound`
+  (owner-only). `sso:completeRegistration` and `sso:completeMFA` accept `cvnet`.
+  OpenID Provider endpoints (`issuer`, `token_endpoint`, `jwks_uri`,
+  `authorization_endpoint`) are pinned to Concord Voice's origin; the
+  authorization-code exchange is cookie-less with no `client_secret`, and ID tokens are
+  verified locally with `ES384`, required `exp`/`iat`, exact `iss`/`aud`/`azp`,
+  constant-time `nonce`, `sub`, and `jti`. Any failure or cancellation after `/initiate`
+  sends a best-effort `POST /api/v1/auth/sso/cvnet/cancel` to release server-side invite
+  reservations. Account linking (`sso:completeLink`) is never permitted for `cvnet`.
+- **Existing-account fallback:** When a `create` attempt matches an existing linked
+  account on the self-hosted server, the server sets `existing_account_fallback: true`
+  and Desktop surfaces a non-blocking status notice on both the MFA challenge and
+  eager-unlock screens.
+- **Passphrase setup exit ([Desktop#62](https://github.com/Concord-Voice/Desktop/issues/62)):**
+  First-time SSO passphrase setup now provides a **Cancel** / **Back to sign in** action
+  that releases the main-process credential reservation and returns to sign-in without
+  reloading the app. For CVNet registrations, `ageAcknowledged: true` is forwarded when
+  `AGE_POLICY=enabled`, empty email addresses are supported when `EMAIL_POLICY=disabled`,
+  rejected invite codes (`service_invite_invalid`) route back to `CVNetSSOConsent`
+  immediately, and expired tokens (`sso_token_invalid`) route back there when the user
+  clicks **Sign in with Concord Voice again**.
+
 ## TLS Modes
 
 - **Let's Encrypt / public CA:** supported.

@@ -141,6 +141,7 @@ import LoadingSpinner from './LoadingSpinner';
 import { SSOButton } from './SSOButton';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
 import { useSSOStore } from '../../stores/auth/ssoStore';
+import { isHostedService } from '../../services/system/hostedService';
 import KeyRecoveryPrompt from './KeyRecoveryPrompt';
 import { Eye, EyeOff } from 'lucide-react';
 import {
@@ -474,9 +475,17 @@ const Login: React.FC<LoginProps> = ({
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
   );
-  const showGoogleSSO = oauthProviders.includes('google');
-  const showAppleSSO = oauthProviders.includes('apple');
-  const hasDefaultSSO = showGoogleSSO || showAppleSSO;
+  const hosted = isHostedService();
+  const showGoogleSSO = hosted && oauthProviders.includes('google');
+  const showAppleSSO = hosted && oauthProviders.includes('apple');
+  const showCVNetSSO =
+    !hosted &&
+    oauthProviders.includes('cvnet') &&
+    typeof globalThis.electron?.sso?.cvnetSignIn === 'function';
+  const hasDefaultSSO = showGoogleSSO || showAppleSSO || showCVNetSSO;
+  const openCVNetConsent = () => {
+    useSSOStore.getState().setState({ phase: 'cvnet_consent', intent: 'sign_in' });
+  };
 
   // MFA state
   const [mfaRequired, setMfaRequired] = useState(false);
@@ -1844,11 +1853,19 @@ const Login: React.FC<LoginProps> = ({
           </div>
 
           <div className="login-form login-form--sso-only">
-            {!isEmpty && ssoOnlyProviders.includes('google') && (
+            {!isEmpty && hosted && ssoOnlyProviders.includes('google') && (
               <SSOButton provider="google" onClick={() => beginSSO('google')} disabled={authBusy} />
             )}
-            {!isEmpty && ssoOnlyProviders.includes('apple') && (
+            {!isEmpty && hosted && ssoOnlyProviders.includes('apple') && (
               <SSOButton provider="apple" onClick={() => beginSSO('apple')} disabled={authBusy} />
+            )}
+            {!isEmpty && showCVNetSSO && ssoOnlyProviders.includes('cvnet') && (
+              <SSOButton
+                provider="cvnet"
+                label="Sign in with Concord Voice"
+                onClick={openCVNetConsent}
+                disabled={authBusy}
+              />
             )}
 
             <button
@@ -1887,6 +1904,14 @@ const Login: React.FC<LoginProps> = ({
             )}
             {showAppleSSO && (
               <SSOButton provider="apple" onClick={() => beginSSO('apple')} disabled={authBusy} />
+            )}
+            {showCVNetSSO && (
+              <SSOButton
+                provider="cvnet"
+                label="Sign in with Concord Voice"
+                onClick={openCVNetConsent}
+                disabled={authBusy}
+              />
             )}
           </div>
         )}

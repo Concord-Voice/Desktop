@@ -3,6 +3,7 @@ import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import Register from '@/renderer/components/Auth/Register';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
+import { useSSOStore } from '@/renderer/stores/auth/ssoStore';
 import { useUserStore } from '@/renderer/stores/auth/userStore';
 import { fetchCredentialSettings } from '@/renderer/services/auth/credentialSettings';
 import { authOf, newKeyFields } from '../../../helpers/fakeAccountKey';
@@ -369,7 +370,7 @@ describe('Register self-hosted policies', () => {
 
   // Sydney resolves to a blocked region, and Chicago to one that needs a residency answer.
   it.each(['Australia/Sydney', 'America/Chicago'])(
-    'starts Google sign-up from %s without an age gate when agePolicy is disabled',
+    'starts CVNet sign-up from %s without an age gate when agePolicy is disabled and suppresses Google',
     async (timeZone) => {
       setTimeZone(timeZone);
       setSelfHostedDescriptor({
@@ -378,13 +379,20 @@ describe('Register self-hosted policies', () => {
         serviceInviteRequired: false,
       });
       useClientConfigStore.setState({
-        serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+        serverCapabilities: { auth: { oauthProviders: ['google', 'cvnet'] }, features: {} },
       });
+      (globalThis.electron as unknown as Record<string, unknown>).sso = { cvnetSignIn: vi.fn() };
       render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
 
-      await userEvent.setup().click(screen.getByRole('button', { name: /google/i }));
+      expect(screen.queryByRole('button', { name: /google/i })).not.toBeInTheDocument();
+      await userEvent
+        .setup()
+        .click(screen.getByRole('button', { name: /create account with concord voice/i }));
 
-      expect(mockBegin).toHaveBeenCalledWith('google', undefined);
+      expect(useSSOStore.getState().state).toEqual({
+        phase: 'cvnet_consent',
+        intent: 'create',
+      });
       const { pendingLevel1Gate, obligationLevel } = useJurisdictionGateStore.getState();
       expect({ pendingLevel1Gate, obligationLevel }).toEqual({
         pendingLevel1Gate: false,
@@ -393,7 +401,7 @@ describe('Register self-hosted policies', () => {
     }
   );
 
-  it('asks for residency before Google sign-up when agePolicy is enabled', async () => {
+  it('asks for residency before CVNet sign-up when agePolicy is enabled', async () => {
     setTimeZone('America/Chicago');
     setSelfHostedDescriptor({
       emailPolicy: 'required',
@@ -401,38 +409,49 @@ describe('Register self-hosted policies', () => {
       serviceInviteRequired: false,
     });
     useClientConfigStore.setState({
-      serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+      serverCapabilities: { auth: { oauthProviders: ['google', 'cvnet'] }, features: {} },
     });
+    (globalThis.electron as unknown as Record<string, unknown>).sso = { cvnetSignIn: vi.fn() };
     render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
 
-    await userEvent.setup().click(screen.getByRole('button', { name: /google/i }));
+    expect(screen.queryByRole('button', { name: /google/i })).not.toBeInTheDocument();
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: /create account with concord voice/i }));
 
     expect(await screen.findByText(/confirm your residency status/i)).toBeInTheDocument();
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
     expect(mockBegin).not.toHaveBeenCalled();
   });
 
-  it('sends the service invite code with Google sign-up, and asks for it when missing', async () => {
+  it('sends the service invite code into cvnet_consent, and asks for it when missing', async () => {
     setSelfHostedDescriptor({
       emailPolicy: 'required',
       agePolicy: 'disabled',
       serviceInviteRequired: true,
     });
     useClientConfigStore.setState({
-      serverCapabilities: { auth: { oauthProviders: ['google'] }, features: {} },
+      serverCapabilities: { auth: { oauthProviders: ['google', 'cvnet'] }, features: {} },
     });
+    (globalThis.electron as unknown as Record<string, unknown>).sso = { cvnetSignIn: vi.fn() };
     render(<Register onBack={vi.fn()} onSuccess={vi.fn()} onSwitchToLogin={vi.fn()} />);
     const user = userEvent.setup();
-    const google = screen.getByRole('button', { name: /google/i });
+    expect(screen.queryByRole('button', { name: /google/i })).not.toBeInTheDocument();
+    const cvnet = screen.getByRole('button', { name: /create account with concord voice/i });
 
-    await user.click(google);
+    await user.click(cvnet);
     expect(await screen.findByText(/service invite code is required/i)).toBeInTheDocument();
     const field = screen.getByLabelText(/service invite code/i);
     expect(field).toHaveFocus();
     expect(field).toHaveAccessibleDescription(/service invite code is required/i);
-    expect(mockBegin).not.toHaveBeenCalled();
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
 
     await user.type(field, '  cvsi1.code ');
-    await user.click(google);
-    expect(mockBegin).toHaveBeenCalledWith('google', 'cvsi1.code');
+    await user.click(cvnet);
+    expect(useSSOStore.getState().state).toEqual({
+      phase: 'cvnet_consent',
+      intent: 'create',
+      serviceInviteCode: 'cvsi1.code',
+    });
   });
 });

@@ -667,4 +667,12 @@ describe('SSOEagerUnlock', () => {
       await screen.findByText(/incorrect passphrase/i);
     });
   });
+
+  it('shows existing-account fallback notice when ssoExistingAccountFallback is true', () => {
+    useE2EEStore.getState().setNeedsSSOUnlock(true, 99, { existingAccountFallback: true });
+    render(<SSOEagerUnlock onUnlock={vi.fn()} onSocialRecovery={vi.fn()} />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /you already have an account here\. unlock it with your passphrase\./i
+    );
+  });
 });

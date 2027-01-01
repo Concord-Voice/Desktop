@@ -7,6 +7,8 @@ import { SSOButton } from './SSOButton';
 import NegativeCertificationField from './NegativeCertificationField';
 import Level2SignupBlock from './Level2SignupBlock';
 import { useSSOFlow } from '../../hooks/ui/useSSOFlow';
+import { useSSOStore } from '../../stores/auth/ssoStore';
+import { isHostedService } from '../../services/system/hostedService';
 import { deriveSplitCredential, type AuthText } from '../../utils/crypto/splitCredential';
 import {
   fetchCredentialSettings,
@@ -251,6 +253,30 @@ async function pendingAuth(
 
 type FormErrors = RegistrationFormErrors & { negativeCertification?: string };
 
+function getSSOButtonVisibility(oauthProviders: readonly string[]) {
+  const hosted = isHostedService();
+  const showGoogleSSO = hosted && oauthProviders.includes('google');
+  const showAppleSSO = hosted && oauthProviders.includes('apple');
+  const showCVNetSSO =
+    !hosted &&
+    oauthProviders.includes('cvnet') &&
+    typeof globalThis.electron?.sso?.cvnetSignIn === 'function';
+  return {
+    showGoogleSSO,
+    showAppleSSO,
+    showCVNetSSO,
+    hasDefaultSSO: showGoogleSSO || showAppleSSO || showCVNetSSO,
+  };
+}
+
+function openCVNetCreateConsent(serviceInviteCode?: string): void {
+  useSSOStore.getState().setState({
+    phase: 'cvnet_consent',
+    intent: 'create',
+    ...(serviceInviteCode ? { serviceInviteCode } : {}),
+  });
+}
+
 const EMPTY_OAUTH_PROVIDERS: string[] = [];
 
 const Register: React.FC<RegisterProps> = ({
@@ -284,9 +310,8 @@ const Register: React.FC<RegisterProps> = ({
   const oauthProviders = useClientConfigStore(
     (state) => state.serverCapabilities?.auth.oauthProviders ?? EMPTY_OAUTH_PROVIDERS
   );
-  const showGoogleSSO = oauthProviders.includes('google');
-  const showAppleSSO = oauthProviders.includes('apple');
-  const hasDefaultSSO = showGoogleSSO || showAppleSSO;
+  const { showGoogleSSO, showAppleSSO, showCVNetSSO, hasDefaultSSO } =
+    getSSOButtonVisibility(oauthProviders);
 
   useEffect(() => {
     if (agePolicyEnabled) {
@@ -539,7 +564,7 @@ const Register: React.FC<RegisterProps> = ({
   const handleConfirmPasswordBlur = validatePasswordMatch;
   const handlePasswordBlur = validatePasswordMatch;
 
-  const handleStartSSO = (provider: 'google' | 'apple') => {
+  const handleStartSSO = (provider: 'google' | 'apple' | 'cvnet') => {
     if (isLevel2Blocked) return;
     if (agePolicyEnabled && jurisdiction.requiresNegativeCertification) {
       setErrors((prev) => ({
@@ -557,6 +582,10 @@ const Register: React.FC<RegisterProps> = ({
     useJurisdictionGateStore
       .getState()
       .recordSignupObligation(obligationLevel, obligationLevel >= 1);
+    if (provider === 'cvnet') {
+      openCVNetCreateConsent(serviceInviteCode);
+      return;
+    }
     void beginSSO(provider, serviceInviteCode);
   };
 
@@ -606,6 +635,14 @@ const Register: React.FC<RegisterProps> = ({
               <SSOButton
                 provider="apple"
                 onClick={() => handleStartSSO('apple')}
+                disabled={isSubmitting}
+              />
+            )}
+            {showCVNetSSO && (
+              <SSOButton
+                provider="cvnet"
+                label="Create account with Concord Voice"
+                onClick={() => handleStartSSO('cvnet')}
                 disabled={isSubmitting}
               />
             )}

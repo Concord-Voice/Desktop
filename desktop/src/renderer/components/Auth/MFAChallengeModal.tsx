@@ -663,6 +663,12 @@ const MFAChallengeModal: React.FC = () => {
           {panel.subtitle}
         </p>
 
+        {purpose === 'sso_login' && ssoContext?.existingAccountFallback && (
+          <output className="mfa-modal-desc">
+            You already have an account here. Signing you in instead.
+          </output>
+        )}
+
         {unavailable && (
           <p className="totp-error" role="alert">
             No available verification method. Cancel and start again.

@@ -35,7 +35,11 @@ import {
   estimateJurisdictionObligation,
   type NegativeCertificationResponse,
 } from '../../../shared/age';
-import { completeSSORegistration, SSOServiceError } from '../../services/system/ssoService';
+import {
+  abandonSSOReservation,
+  completeSSORegistration,
+  SSOServiceError,
+} from '../../services/system/ssoService';
 import { revokeAbortedSession, type AbortedSessionRef } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
@@ -112,17 +116,46 @@ function mapServerErrorToMessage(
  * cognitive-complexity threshold; the caller has already run its
  * `requestIsCurrent()` guard, so this only maps the error to user-facing copy.
  */
-function applySSORegistrationError(
-  err: unknown,
-  keyMaterialPrepared: boolean,
-  providerName: string,
-  setError: (message: string) => void,
-  setTokenExpired: (expired: boolean) => void,
-  setSubmitting: (submitting: boolean) => void
-): void {
+const PROVIDER_DISPLAY_NAMES: Record<'google' | 'apple' | 'cvnet', string> = {
+  google: 'Google',
+  apple: 'Apple',
+  cvnet: 'Concord Voice',
+};
+
+interface ApplySSORegistrationErrorParams {
+  err: unknown;
+  keyMaterialPrepared: boolean;
+  provider: 'google' | 'apple' | 'cvnet';
+  providerName: string;
+  serviceInviteCode: string | undefined;
+  setError: (message: string) => void;
+  setTokenExpired: (expired: boolean) => void;
+  setSubmitting: (submitting: boolean) => void;
+}
+
+function applySSORegistrationError(params: ApplySSORegistrationErrorParams): void {
+  const {
+    err,
+    keyMaterialPrepared,
+    provider,
+    providerName,
+    serviceInviteCode,
+    setError,
+    setTokenExpired,
+    setSubmitting,
+  } = params;
   if (err instanceof SSOServiceError) {
     const body = (err.body ?? {}) as CompleteRegistrationErrorBody;
     if (err.status === 403 && body.error_code === 'service_invite_invalid') {
+      if (provider === 'cvnet') {
+        useSSOStore.getState().setState({
+          phase: 'cvnet_consent',
+          intent: 'create',
+          serviceInviteCode,
+          error: 'service_invite_invalid',
+        });
+        return;
+      }
       // The sign-up cannot continue without another code, and this form has no field for it.
       useSSOStore.getState().setState({ phase: 'error', message: 'service_invite_invalid' });
       return;
@@ -141,6 +174,57 @@ function applySSORegistrationError(
     setError('Could not prepare encryption keys. Please try again.');
   }
   setSubmitting(false);
+}
+
+interface SSOPassphraseSetupActionsProps {
+  tokenExpired: boolean;
+  submitting: boolean;
+  valid: boolean;
+  providerName: string;
+  onCancel: () => void;
+  onRetryProvider: () => void;
+}
+
+function SSOPassphraseSetupActions({
+  tokenExpired,
+  submitting,
+  valid,
+  providerName,
+  onCancel,
+  onRetryProvider,
+}: Readonly<SSOPassphraseSetupActionsProps>) {
+  return (
+    <div className="sso-passphrase-setup__actions">
+      <button
+        type="button"
+        className="sso-passphrase-setup__cancel"
+        onClick={onCancel}
+        disabled={submitting}
+      >
+        {tokenExpired ? 'Back to sign in' : 'Cancel'}
+      </button>
+      {tokenExpired ? (
+        <button type="button" className="sso-passphrase-setup__submit" onClick={onRetryProvider}>
+          Sign in with {providerName} again
+        </button>
+      ) : (
+        <button
+          type="submit"
+          className="sso-passphrase-setup__submit"
+          disabled={!valid || submitting}
+        >
+          {submitting ? (
+            <>
+              Creating account…
+              <LoadingSpinner size="small" inline />
+            </>
+          ) : (
+            'Create account'
+          )}
+        </button>
+      )}
+    </div>
+  );
 }
 
 const SSOPassphraseSetup: React.FC = () => {
@@ -207,10 +291,8 @@ const SSOPassphraseSetup: React.FC = () => {
     );
   }
 
-  // Display name for the expiry copy + re-initiate button + intro line. This
-  // screen serves BOTH Google and Apple SSO (SSOProvider = 'google' | 'apple'),
-  // so the recovery/intro copy must not hardcode a provider (#2045 review).
-  const providerName = state.provider === 'apple' ? 'Apple' : 'Google';
+  // Display name for the expiry copy + re-initiate button + intro line.
+  const providerName = PROVIDER_DISPLAY_NAMES[state.provider];
 
   const passphraseWeakness = passwordProblem(passphrase);
   const matches = passphrase === confirm && passphrase.length > 0;
@@ -369,7 +451,7 @@ const SSOPassphraseSetup: React.FC = () => {
         useAuthStore.getState().setCommunityEntryPending(isHostedService());
         setSSOState({ phase: 'idle' });
         if (flowInitializationReceipt) {
-          const names = [state.email, username];
+          const names = [state.email, username].filter(Boolean);
           void rememberAccount(names, flowInitializationReceipt.sessionKeys, requestSelection);
         }
       } else {
@@ -380,7 +462,7 @@ const SSOPassphraseSetup: React.FC = () => {
     try {
       await requireSupportedVersion(requestSelection);
       const settings = await fetchCredentialSettings(
-        signInName(state.email, emailPolicy),
+        signInName(state.email || username, emailPolicy),
         requestSelection
       );
       const keys = await newAccountKey(passphrase, settings.descriptor.realm, 1);
@@ -403,6 +485,9 @@ const SSOPassphraseSetup: React.FC = () => {
           publicKey: keys.fields.public_key,
           termsAccepted,
           privacyAccepted,
+          ...(state.provider === 'cvnet' && agePolicyEnabled && ageConfirmed
+            ? { ageAcknowledged: true }
+            : {}),
         },
         requestSelection
       );
@@ -423,18 +508,41 @@ const SSOPassphraseSetup: React.FC = () => {
       const mayReport = requestIsCurrent();
       await cleanupIssuedSession();
       if (!mayReport || !requestIsCurrent()) return;
-      applySSORegistrationError(
+      applySSORegistrationError({
         err,
         keyMaterialPrepared,
+        provider: state.provider,
         providerName,
+        serviceInviteCode: state.serviceInviteCode,
         setError,
         setTokenExpired,
-        setSubmitting
-      );
+        setSubmitting,
+      });
     }
   };
 
+  const handleCancel = () => {
+    // Desktop#62: offer an explicit exit from passphrase setup without reloading.
+    // Release the orphaned main-process reservation so a later password sign-in
+    // or registration is not blocked.
+    void abandonSSOReservation();
+    setSSOState({ phase: 'idle' });
+  };
+
+  const handleRetryProvider = () => {
+    if (state.provider === 'cvnet') {
+      setSSOState({
+        phase: 'cvnet_consent',
+        intent: 'create',
+        serviceInviteCode: state.serviceInviteCode,
+      });
+      return;
+    }
+    void begin(state.provider, state.serviceInviteCode);
+  };
+
   const firstName = state.name?.split(' ')[0];
+  const hasEmail = Boolean(state.email);
 
   return (
     <div className="sso-passphrase-setup">
@@ -443,9 +551,13 @@ const SSOPassphraseSetup: React.FC = () => {
           {firstName ? `Welcome to Concord, ${firstName}` : 'Welcome to Concord'}
         </h2>
         <p className="sso-passphrase-setup__intro">
-          Signing in as <strong>{state.email}</strong>. Create a passphrase to protect your
-          encrypted messages — even we can&apos;t read them without it. You can still sign in with{' '}
-          {providerName} anytime.
+          {hasEmail ? (
+            <>
+              Signing in as <strong>{state.email}</strong>.{' '}
+            </>
+          ) : null}
+          Create a passphrase to protect your encrypted messages — even we can&apos;t read them
+          without it. You can still sign in with {providerName} anytime.
         </p>
 
         <div className="sso-passphrase-setup__field">
@@ -563,32 +675,14 @@ const SSOPassphraseSetup: React.FC = () => {
           </div>
         )}
 
-        {tokenExpired ? (
-          <button
-            type="button"
-            className="sso-passphrase-setup__submit"
-            onClick={() => {
-              void begin(state.provider, state.serviceInviteCode);
-            }}
-          >
-            Sign in with {providerName} again
-          </button>
-        ) : (
-          <button
-            type="submit"
-            className="sso-passphrase-setup__submit"
-            disabled={!valid || submitting}
-          >
-            {submitting ? (
-              <>
-                Creating account…
-                <LoadingSpinner size="small" inline />
-              </>
-            ) : (
-              'Create account'
-            )}
-          </button>
-        )}
+        <SSOPassphraseSetupActions
+          tokenExpired={tokenExpired}
+          submitting={submitting}
+          valid={valid}
+          providerName={providerName}
+          onCancel={handleCancel}
+          onRetryProvider={handleRetryProvider}
+        />
       </form>
     </div>
   );
