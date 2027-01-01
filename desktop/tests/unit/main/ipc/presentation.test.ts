@@ -322,7 +322,9 @@ describe('main/ipc/presentation', () => {
       publish(eventFor(saasWc), {
         v: 1,
         state: 'online',
-        communities: [{ id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false }],
+        communities: [
+          { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+        ],
         dms: [
           {
             id: 'a-dm1',
@@ -340,7 +342,9 @@ describe('main/ipc/presentation', () => {
       publish(eventFor(hostWc), {
         v: 1,
         state: 'online',
-        communities: [{ id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false }],
+        communities: [
+          { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
         dms: [
           {
             id: 'b-dm1',
@@ -428,13 +432,17 @@ describe('main/ipc/presentation', () => {
     publish(eventFor(saasWc), {
       v: 1,
       state: 'online',
-      communities: [{ id: 'a-c1', name: 'SaaS Guild', unreadCount: 0, hasMention: false, muted: false }],
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
       dms: [],
     });
     publish(eventFor(hostWc), {
       v: 1,
       state: 'online',
-      communities: [{ id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false }],
+      communities: [
+        { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
       dms: [],
     });
     notify(eventFor(hostWc), {
@@ -474,13 +482,17 @@ describe('main/ipc/presentation', () => {
     publish(eventFor(saasWc), {
       v: 1,
       state: 'online',
-      communities: [{ id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false }],
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+      ],
       dms: [],
     });
     publish(eventFor(hostWc), {
       v: 1,
       state: 'online',
-      communities: [{ id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false }],
+      communities: [
+        { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
       dms: [],
     });
 
@@ -504,7 +516,9 @@ describe('main/ipc/presentation', () => {
     publish(eventFor(saasWc), {
       v: 1,
       state: 'online',
-      communities: [{ id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false }],
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+      ],
       dms: [],
     });
 
