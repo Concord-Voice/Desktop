@@ -39,6 +39,27 @@ export type MfaSeamHandler<Lead extends readonly unknown[] = []> = (
   ]
 ) => Promise<MfaStepUpResult>;
 
+const RECOVERY_REFUSAL_CODES = new Set([
+  'secondary_mfa_required',
+  'secondary_mfa_not_ready',
+  'secondary_mfa_invalid',
+  'post_recovery_cooldown',
+  'sso_reauth_required',
+  'sso_reauth_not_allowed',
+]);
+
+function isRecoveryRefusalBody(body: unknown): boolean {
+  if (body === null || typeof body !== 'object') return false;
+  const record = body as Record<string, unknown>;
+  const code =
+    typeof record.code === 'string'
+      ? record.code
+      : typeof record.error_code === 'string'
+        ? record.error_code
+        : null;
+  return code !== null && RECOVERY_REFUSAL_CODES.has(code);
+}
+
 /** Maps a response from a step-up-gated route onto {@link MfaStepUpResult}. */
 export async function mapMfaStepUpResponse(res: Response): Promise<MfaStepUpResult> {
   if (res.ok) {
@@ -47,7 +68,7 @@ export async function mapMfaStepUpResponse(res: Response): Promise<MfaStepUpResu
   }
   const body: unknown = await res.json().catch(() => ({}));
   const refusal = classifyStepUpRefusal(res.status, body);
-  return res.status === 403 ? { ...refusal, rawBody: body } : refusal;
+  return res.status === 403 && isRecoveryRefusalBody(body) ? { ...refusal, rawBody: body } : refusal;
 }
 
 export interface SubmitMfaStepUpOptions {
