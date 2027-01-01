@@ -21,6 +21,7 @@ import type { ServiceId } from '../../../shared/connectionIdentity';
 import {
   OwningServiceSelector,
   connectionDisplayLabel,
+  matchStructuredIssuer,
   openConnectionsOnboarding,
   routeActionToService,
   useOwningServicesCatalog,
@@ -68,21 +69,27 @@ function resolveInviteOwner(
   entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
   effectiveServiceId: ServiceId | null,
   localServiceId: ServiceId | null,
-  hasSelfHosted: boolean
+  hasSelfHosted: boolean,
+  catalogLoaded: boolean
 ) {
   const parsedCode = parseServiceCode(code, 'community_invite');
   const kindMismatchLabel =
     parsedCode.status === 'kind-mismatch' ? serviceCodeKindLabel(parsedCode.actualKind) : null;
-  const issuerEntry =
+  const issuerMatch =
     parsedCode.status === 'structured'
-      ? (entries.find((e) => e.advertisedServiceId === parsedCode.serviceUuid) ?? null)
-      : null;
+      ? matchStructuredIssuer(entries, parsedCode.serviceUuid)
+      : { status: 'none' as const };
+  const issuerEntry = issuerMatch.status === 'unique' ? issuerMatch.entry : null;
+  const awaitingCatalog = !catalogLoaded && parsedCode.status === 'structured';
+  const ambiguousIssuer =
+    catalogLoaded && parsedCode.status === 'structured' && issuerMatch.status === 'ambiguous';
+  const unapprovedIssuer =
+    catalogLoaded && parsedCode.status === 'structured' && issuerMatch.status === 'none';
   const issuerMismatch =
     parsedCode.status === 'structured' &&
     issuerEntry !== null &&
     effectiveServiceId !== null &&
     issuerEntry.serviceId !== effectiveServiceId;
-  const unapprovedIssuer = parsedCode.status === 'structured' && issuerEntry === null;
   const targetServiceId =
     parsedCode.status === 'structured' && issuerEntry !== null
       ? issuerEntry.serviceId
@@ -93,6 +100,8 @@ function resolveInviteOwner(
     parsedCode,
     kindMismatchLabel,
     issuerEntry,
+    awaitingCatalog,
+    ambiguousIssuer,
     issuerMismatch,
     unapprovedIssuer,
     targetServiceId,
@@ -112,18 +121,28 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
   const [isJoining, setIsJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
+  const { localServiceId, entries, hasSelfHosted, catalogLoaded } =
+    useOwningServicesCatalog(isOpen);
   const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
   const effectiveServiceId = selectedServiceId ?? localServiceId;
   const {
     parsedCode,
     kindMismatchLabel,
     issuerEntry,
+    awaitingCatalog,
+    ambiguousIssuer,
     issuerMismatch,
     unapprovedIssuer,
     targetServiceId,
     switchingService,
-  } = resolveInviteOwner(code, entries, effectiveServiceId, localServiceId, hasSelfHosted);
+  } = resolveInviteOwner(
+    code,
+    entries,
+    effectiveServiceId,
+    localServiceId,
+    hasSelfHosted,
+    catalogLoaded
+  );
   const inputRef = useRef<HTMLInputElement>(null);
   const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Monotonic preview generation. Clearing the timer below only stops a request
@@ -180,6 +199,8 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
       setError(null);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears success message when modal closes; not a render loop
       setSuccessMessage(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: resets selected owning service when modal closes; not a render loop
+      setSelectedServiceId(null);
     }
   }, [isOpen]);
 
@@ -200,6 +221,28 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
       setIsLoadingPreview(false);
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: surfaces explicit kind mismatch message
       setError(`This is a ${kindMismatchLabel}, not a server invite.`);
+      return;
+    }
+
+    if (awaitingCatalog) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: wait for catalog before evaluating structured issuer
+      setPreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: avoid spinner flash while catalog loads
+      setIsLoadingPreview(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: suppress transient unapproved-issuer error
+      setError(null);
+      return;
+    }
+
+    if (ambiguousIssuer) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: block lookup on duplicate advertised service IDs
+      setPreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: stop spinner on ambiguous issuer
+      setIsLoadingPreview(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: surface ambiguity error
+      setError(
+        'Multiple approved services advertise this server ID. Remove duplicate approvals in Connections before joining.'
+      );
       return;
     }
 
@@ -288,6 +331,8 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
     getInviteInfo,
     parsedCode.status,
     kindMismatchLabel,
+    awaitingCatalog,
+    ambiguousIssuer,
     unapprovedIssuer,
     issuerMismatch,
     switchingService,
@@ -302,15 +347,35 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
   };
 
   const handleJoin = async () => {
-    if (unapprovedIssuer || issuerMismatch || parsedCode.status === 'kind-mismatch') return;
+    if (
+      awaitingCatalog ||
+      ambiguousIssuer ||
+      unapprovedIssuer ||
+      issuerMismatch ||
+      parsedCode.status === 'kind-mismatch'
+    ) {
+      return;
+    }
     if (switchingService && targetServiceId) {
+      const resolvedTarget =
+        entries.find((e) => e.serviceId === targetServiceId) ?? entries[0] ?? null;
       setIsJoining(true);
-      const routed = await routeActionToService(targetServiceId, 'join-server', code);
-      setIsJoining(false);
-      if (routed) {
-        onClose();
-      } else {
+      try {
+        const routed = await routeActionToService(
+          targetServiceId,
+          'join-server',
+          code,
+          resolvedTarget?.isLive ?? false
+        );
+        if (routed) {
+          onClose();
+        } else {
+          setError('Could not switch to the owning service. Open Connections to sign in first.');
+        }
+      } catch {
         setError('Could not switch to the owning service. Open Connections to sign in first.');
+      } finally {
+        setIsJoining(false);
       }
       return;
     }
@@ -521,6 +586,8 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
             type="submit"
             className="join-server-submit-btn"
             disabled={
+              awaitingCatalog ||
+              ambiguousIssuer ||
               unapprovedIssuer ||
               issuerMismatch ||
               parsedCode.status === 'kind-mismatch' ||

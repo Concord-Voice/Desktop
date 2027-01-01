@@ -274,7 +274,8 @@ server PR [Self-Hosted#999](https://github.com/Concord-Voice/Self-Hosted/pull/99
 Desktop parses and displays versioned, typed, service-bound code envelopes via
 `desktop/src/shared/serviceCodes.ts` (parity with Go `internal/servicecodes`):
 
-- **Service admission invite:** `cvsi1.<m|o>.<serviceUUID>.<b64url(24B)>`
+- **Service admission invite (`cvsi1.`):** Recognized by prefix only for local
+  kind-mismatch refusal; not parsed or displayed by `serviceCodes.ts`.
 - **Community invite:** `cvci1.<serviceUUID>.<8-char-or-vanity>`
 - **Friend code:** `cvfc1.<serviceUUID>.<8-char>`
 - **Legacy bare codes:** Accepted only on the explicitly selected owning service;
@@ -294,11 +295,14 @@ Behavior across modals and IPC:
 - **Cross-service action handoff (IPC v56):** `presentation:routeAction`
   (`app-global-mutate`, foreground-only) activates the target live connection and sends
   `presentation:action` (`create-server`, `join-server`, or `add-friend` with optional
-  code prefill) so the owning view opens the modal directly.
+  code prefill; `code` is rejected for `create-server`) so the owning view opens the
+  modal directly. When the target connection is not yet live, Desktop falls back to
+  `connection:open` without opening the modal or carrying code prefill.
 - **Secrets out of URLs:** Invite preview (`POST /api/v1/invites/preview`), friend code
   preview (`POST /api/v1/friends/codes/preview`), and friend code claim
   (`POST /api/v1/friends/codes/claim`) send the code in the JSON body first, falling
-  back to legacy path routes only on HTTP `404` or `405`.
+  back to legacy path routes only on HTTP `404` or `405` **and** only for legacy bare
+  codes — structured and unknown `cv*.` envelopes never fall back to URL-path routes.
 
 ## Local Email, Age, and Recovery Policies
 

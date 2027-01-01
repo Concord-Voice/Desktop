@@ -58,6 +58,13 @@ describe('service-bound invite & friend stores (Self-Hosted#114)', () => {
     const structured = await useInviteStore.getState().getInviteInfo(STRUCTURED_INVITE);
     expect(structured).toBeNull();
     expect(apiFetchMock).toHaveBeenCalledTimes(1);
+
+    // Unknown future structured prefix (cvxx1.) must never fall back to URL-path GET.
+    apiFetchMock.mockReset();
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Not Found' }, 404));
+    const unknown = await useInviteStore.getState().getInviteInfo(`cvxx1.${UUID_A}.AbCd2345`);
+    expect(unknown).toBeNull();
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('uses POST body endpoints for friend code preview/claim and never falls back for structured codes', async () => {

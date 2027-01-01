@@ -20,6 +20,7 @@ import type { ServiceId } from '../../../shared/connectionIdentity';
 import {
   OwningServiceSelector,
   connectionDisplayLabel,
+  matchStructuredIssuer,
   openConnectionsOnboarding,
   routeActionToService,
   useOwningServicesCatalog,
@@ -61,7 +62,8 @@ function evaluateFriendCodeGate(
   entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
   effectiveServiceId: ServiceId | null,
   localServiceId: ServiceId | null,
-  switchingService: boolean
+  switchingService: boolean,
+  catalogLoaded: boolean
 ): FriendCodeGate {
   if (parsed.status === 'kind-mismatch') {
     return {
@@ -70,14 +72,23 @@ function evaluateFriendCodeGate(
     };
   }
   if (parsed.status === 'structured') {
-    const matched = entries.find((e) => e.advertisedServiceId === parsed.serviceUuid) ?? null;
-    if (!matched) {
+    if (!catalogLoaded) return { kind: 'stop' };
+    const match = matchStructuredIssuer(entries, parsed.serviceUuid);
+    if (match.status === 'ambiguous') {
+      return {
+        kind: 'stop',
+        error:
+          'Multiple approved services advertise this server ID. Remove duplicate approvals in Connections before claiming this code.',
+      };
+    }
+    if (match.status === 'none') {
       return {
         kind: 'stop',
         error:
           'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.',
       };
     }
+    const matched = match.entry;
     if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
       return {
         kind: 'stop',
@@ -95,21 +106,25 @@ function evaluateFriendCodeGate(
   return { kind: 'proceed' };
 }
 
-const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initialCode }) => {
-  // Friend code claim
-  const [codeInput, setCodeInput] = useState('');
-  const [codePreview, setCodePreview] = useState<FriendCodePreview | null>(null);
-  const [codeError, setCodeError] = useState('');
-  const [revokeError, setRevokeError] = useState('');
-  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
-  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
-  const effectiveServiceId = selectedServiceId ?? localServiceId;
+function resolveFriendCodeOwner(
+  codeInput: string,
+  entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
+  effectiveServiceId: ServiceId | null,
+  localServiceId: ServiceId | null,
+  hasSelfHosted: boolean,
+  catalogLoaded: boolean
+) {
   const parsedCode = parseServiceCode(codeInput, 'friend_code');
-  const issuerEntry =
+  const issuerMatch =
     parsedCode.status === 'structured'
-      ? (entries.find((e) => e.advertisedServiceId === parsedCode.serviceUuid) ?? null)
-      : null;
-  const unapprovedIssuer = parsedCode.status === 'structured' && issuerEntry === null;
+      ? matchStructuredIssuer(entries, parsedCode.serviceUuid)
+      : { status: 'none' as const };
+  const issuerEntry = issuerMatch.status === 'unique' ? issuerMatch.entry : null;
+  const awaitingCatalog = !catalogLoaded && parsedCode.status === 'structured';
+  const ambiguousIssuer =
+    catalogLoaded && parsedCode.status === 'structured' && issuerMatch.status === 'ambiguous';
+  const unapprovedIssuer =
+    catalogLoaded && parsedCode.status === 'structured' && issuerMatch.status === 'none';
   const issuerMismatch =
     parsedCode.status === 'structured' &&
     issuerEntry !== null &&
@@ -121,9 +136,51 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
       : effectiveServiceId;
   const switchingService =
     hasSelfHosted && targetServiceId !== null && targetServiceId !== localServiceId;
+  return {
+    parsedCode,
+    issuerEntry,
+    awaitingCatalog,
+    ambiguousIssuer,
+    unapprovedIssuer,
+    issuerMismatch,
+    targetServiceId,
+    switchingService,
+  };
+}
+
+const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initialCode }) => {
+  // Friend code claim
+  const [codeInput, setCodeInput] = useState('');
+  const [codePreview, setCodePreview] = useState<FriendCodePreview | null>(null);
+  const [codeError, setCodeError] = useState('');
+  const [revokeError, setRevokeError] = useState('');
+  const { localServiceId, entries, hasSelfHosted, catalogLoaded } =
+    useOwningServicesCatalog(isOpen);
+  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
+  const effectiveServiceId = selectedServiceId ?? localServiceId;
+  const {
+    parsedCode,
+    issuerEntry,
+    awaitingCatalog,
+    ambiguousIssuer,
+    unapprovedIssuer,
+    issuerMismatch,
+    targetServiceId,
+    switchingService,
+  } = resolveFriendCodeOwner(
+    codeInput,
+    entries,
+    effectiveServiceId,
+    localServiceId,
+    hasSelfHosted,
+    catalogLoaded
+  );
   const codeInputRef = useRef<HTMLInputElement | null>(null);
+  const previewGenerationRef = useRef(0);
+  const seededInitialCodeRef = useRef<string | null>(null);
   const [claimStatus, setClaimStatus] = useState('');
   const [isClaiming, setIsClaiming] = useState(false);
+  const [isRouting, setIsRouting] = useState(false);
 
   // User search
   const [searchQuery, setSearchQuery] = useState('');
@@ -181,38 +238,88 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
     }
   }, []);
 
-  // Preview friend code on input
-  const handleCodeInput = useCallback(
-    async (value: string) => {
-      setCodeInput(value);
-      setCodeError('');
+  // Simple input handler — preview evaluation runs in the fenced effect below.
+  const handleCodeInput = useCallback((value: string) => {
+    setCodeInput(value);
+    setClaimStatus('');
+  }, []);
+
+  // Reset form state when modal closes so reopening starts clean.
+  useEffect(() => {
+    if (!isOpen) {
+      seededInitialCodeRef.current = null;
+      previewGenerationRef.current += 1;
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset friend code input on close
+      setCodeInput('');
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset preview on close
       setCodePreview(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset error on close
+      setCodeError('');
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset claim status on close
       setClaimStatus('');
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset routing state on close
+      setIsRouting(false);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset selected service on close
+      setSelectedServiceId(null);
+    }
+  }, [isOpen]);
 
-      const trimmed = value.trim();
-      if (trimmed.length === 0) return;
+  // Seed from a deep link once per open/initialCode so async catalog loads or
+  // service switches never clobber user edits or steal focus (#945).
+  useEffect(() => {
+    if (!isOpen || !initialCode) return;
+    if (seededInitialCodeRef.current === initialCode) return;
+    seededInitialCodeRef.current = initialCode;
+    setCodeInput(initialCode);
+    const input = codeInputRef.current;
+    if (input) {
+      input.focus();
+      input.setSelectionRange(initialCode.length, initialCode.length);
+    }
+  }, [isOpen, initialCode]);
 
-      const parsed = parseServiceCode(trimmed, 'friend_code');
-      const gate = evaluateFriendCodeGate(
-        trimmed,
-        parsed,
-        entries,
-        effectiveServiceId,
-        localServiceId,
-        switchingService
-      );
-      if (gate.kind === 'stop') {
-        if (gate.error) setCodeError(gate.error);
-        return;
-      }
+  // Monotonically fenced friend-code gate and preview evaluation.
+  useEffect(() => {
+    if (!isOpen) return;
+    previewGenerationRef.current += 1;
+    const generation = previewGenerationRef.current;
+    const isCurrent = () => previewGenerationRef.current === generation;
 
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clear stale preview/error before evaluating current code
+    setCodeError('');
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clear stale preview before evaluating current code
+    setCodePreview(null);
+
+    const trimmed = codeInput.trim();
+    if (trimmed.length === 0) return;
+
+    const parsed = parseServiceCode(trimmed, 'friend_code');
+    const gate = evaluateFriendCodeGate(
+      trimmed,
+      parsed,
+      entries,
+      effectiveServiceId,
+      localServiceId,
+      switchingService,
+      catalogLoaded
+    );
+    if (gate.kind === 'stop') {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: surface local validation/ownership error
+      if (gate.error) setCodeError(gate.error);
+      return;
+    }
+
+    void (async () => {
       try {
         const preview = await previewFriendCode(trimmed);
+        if (!isCurrent()) return;
         setCodePreview(preview);
         if (!preview.valid) setCodeError('This code is expired or has been used');
       } catch (err) {
+        if (!isCurrent()) return;
         if (parsed.status === 'legacy') {
           const isServerInvite = await checkIfServerInvite(trimmed);
+          if (!isCurrent()) return;
           if (isServerInvite) {
             setCodeError(
               'This looks like a server invite code, not a friend code. Use the Join Server button to use it.'
@@ -222,32 +329,33 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
         }
         setCodeError(err instanceof Error ? err.message : 'Invalid code');
       }
-    },
-    [
-      previewFriendCode,
-      checkIfServerInvite,
-      entries,
-      effectiveServiceId,
-      localServiceId,
-      switchingService,
-    ]
-  );
-
-  // Prefill from a deep link. Never auto-claims: the user still clicks
-  // Send Friend Request, so opening a link stays a preview, not an action (#945).
-  useEffect(() => {
-    if (!isOpen || !initialCode) return;
-    void handleCodeInput(initialCode);
-    const input = codeInputRef.current;
-    if (input) {
-      input.focus();
-      input.setSelectionRange(initialCode.length, initialCode.length);
-    }
-  }, [isOpen, initialCode, handleCodeInput]);
+    })();
+  }, [
+    isOpen,
+    codeInput,
+    entries,
+    catalogLoaded,
+    effectiveServiceId,
+    localServiceId,
+    switchingService,
+    previewFriendCode,
+    checkIfServerInvite,
+  ]);
 
   // Claim friend code
   const handleClaim = useCallback(async () => {
-    if (!codeInput.trim() || isClaiming) return;
+    if (
+      !codeInput.trim() ||
+      isClaiming ||
+      awaitingCatalog ||
+      ambiguousIssuer ||
+      unapprovedIssuer ||
+      issuerMismatch ||
+      switchingService ||
+      parsedCode.status === 'kind-mismatch'
+    ) {
+      return;
+    }
     setIsClaiming(true);
     setClaimStatus('');
     try {
@@ -264,7 +372,17 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
     } finally {
       setIsClaiming(false);
     }
-  }, [codeInput, isClaiming, claimFriendCode]);
+  }, [
+    codeInput,
+    isClaiming,
+    awaitingCatalog,
+    ambiguousIssuer,
+    unapprovedIssuer,
+    issuerMismatch,
+    switchingService,
+    parsedCode.status,
+    claimFriendCode,
+  ]);
 
   // Search users
   const handleSearch = useCallback(
@@ -445,35 +563,53 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
             </div>
           )}
 
-          {switchingService && targetServiceId && !unapprovedIssuer && !issuerMismatch && (
-            <div className="owning-service-notice">
-              <div className="owning-service-notice-actions">
-                <button
-                  type="button"
-                  className="owning-service-action-btn"
-                  onClick={async () => {
-                    const routed = await routeActionToService(
-                      targetServiceId,
-                      'add-friend',
-                      codeInput.trim() || undefined
-                    );
-                    if (routed) {
-                      onClose();
-                    } else {
-                      setCodeError(
-                        'Could not switch to the owning service. Open Connections to sign in first.'
-                      );
-                    }
-                  }}
-                >
-                  Continue on{' '}
-                  {connectionDisplayLabel(
-                    entries.find((e) => e.serviceId === targetServiceId) ?? entries[0]
-                  )}
-                </button>
+          {switchingService &&
+            targetServiceId &&
+            !awaitingCatalog &&
+            !ambiguousIssuer &&
+            !unapprovedIssuer &&
+            !issuerMismatch && (
+              <div className="owning-service-notice">
+                <div className="owning-service-notice-actions">
+                  <button
+                    type="button"
+                    className="owning-service-action-btn"
+                    disabled={isRouting}
+                    onClick={async () => {
+                      const targetEntry =
+                        entries.find((e) => e.serviceId === targetServiceId) ?? entries[0] ?? null;
+                      setIsRouting(true);
+                      try {
+                        const routed = await routeActionToService(
+                          targetServiceId,
+                          'add-friend',
+                          codeInput.trim() || undefined,
+                          targetEntry?.isLive ?? false
+                        );
+                        if (routed) {
+                          onClose();
+                        } else {
+                          setCodeError(
+                            'Could not switch to the owning service. Open Connections to sign in first.'
+                          );
+                        }
+                      } catch {
+                        setCodeError(
+                          'Could not switch to the owning service. Open Connections to sign in first.'
+                        );
+                      } finally {
+                        setIsRouting(false);
+                      }
+                    }}
+                  >
+                    Continue on{' '}
+                    {connectionDisplayLabel(
+                      entries.find((e) => e.serviceId === targetServiceId) ?? entries[0]
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {codeError && (
             <div className="add-friend-error" role="alert">

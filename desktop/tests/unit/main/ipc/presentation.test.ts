@@ -265,6 +265,16 @@ describe('main/ipc/presentation', () => {
     ).toBe(false);
     expect(activateConnection).not.toHaveBeenCalled();
 
+    // `code` is rejected for `create-server`.
+    expect(
+      routeAction(eventFor(saasWc), {
+        serviceId: hostSvc.serviceId,
+        action: 'create-server',
+        code: 'AbCd2345',
+      })
+    ).toBe(false);
+    expect(activateConnection).not.toHaveBeenCalled();
+
     // Valid target activates and sends presentation:action with code prefill.
     expect(
       routeAction(eventFor(saasWc), {

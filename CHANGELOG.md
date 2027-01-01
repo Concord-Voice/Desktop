@@ -34,7 +34,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ### Added
 
-- **Self-hosting:** Added service-bound community invite (`cvci1.`) and friend code (`cvfc1.`) support with owning-service selectors in **Create Server**, **Join Server**, and **Add Friend**, local wrong-kind refusal, unapproved-service onboarding redirects, cross-service modal handoff, and body-carrying preview/claim requests.
+- **Self-hosting:** Added service-bound community invites (`cvci1.`) and friend codes (`cvfc1.`) with owning-service selectors in **Create Server**, **Join Server**, and **Add Friend**, local wrong-kind refusal, links to add an unapproved server in Connections, cross-service modal handoff, and keeping codes out of request URLs.
 - **Self-hosting:** Added unified cross-service navigation for communities and direct messages across Concord Voice and self-hosted connections, with owning-service badges, offline indicators, and click-to-switch notifications.
 - **Self-hosting:** Added **Sign in with Concord Voice** and **Create account with Concord Voice** on self-hosted servers that enable Concord Voice sign-in, with a consent screen explaining what is shared. First-time SSO passphrase setup also now has a **Cancel** button so you can leave without reloading the app.
 

@@ -379,6 +379,7 @@ function validateActionRecord(value: unknown): PresentationActionEvent | null {
   if (!Object.hasOwn(value, 'code') || value.code === undefined) {
     return { serviceId: value.serviceId, action: value.action };
   }
+  if (value.action === 'create-server') return null;
   const code = readSafeId(value.code);
   if (code === null) return null;
   return { serviceId: value.serviceId, action: value.action, code };

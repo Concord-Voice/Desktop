@@ -18,19 +18,46 @@ export function connectionDisplayLabel(entry: ConnectionCatalogEntry): string {
   }
 }
 
+export type StructuredIssuerMatch =
+  | { readonly status: 'unique'; readonly entry: ConnectionCatalogEntry }
+  | { readonly status: 'ambiguous' }
+  | { readonly status: 'none' };
+
+export function matchStructuredIssuer(
+  entries: readonly ConnectionCatalogEntry[],
+  serviceUuid: string
+): StructuredIssuerMatch {
+  const matches = entries.filter((e) => e.advertisedServiceId === serviceUuid);
+  if (matches.length === 1) return { status: 'unique', entry: matches[0] };
+  if (matches.length > 1) return { status: 'ambiguous' };
+  return { status: 'none' };
+}
+
 export function useOwningServicesCatalog(isOpen: boolean): {
   readonly localServiceId: ServiceId | null;
   readonly entries: readonly ConnectionCatalogEntry[];
   readonly hasSelfHosted: boolean;
+  readonly catalogLoaded: boolean;
 } {
   const boot = bootConnection();
   const localServiceId = boot.mode === 'connection' ? boot.identity.serviceId : null;
   const [entries, setEntries] = useState<readonly ConnectionCatalogEntry[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clear stale catalog entries when modal closes
+      setEntries([]);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: reset load gate until next open
+      setCatalogLoaded(false);
+      return;
+    }
     const listFn = globalThis.electron?.connection?.list;
-    if (!listFn) return;
+    if (!listFn) {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: mark loaded when catalog bridge is unavailable
+      setCatalogLoaded(true);
+      return;
+    }
     let active = true;
     void listFn()
       .then((res) => {
@@ -40,6 +67,9 @@ export function useOwningServicesCatalog(isOpen: boolean): {
       })
       .catch(() => {
         /* non-fatal catalog read; falls back to current service only */
+      })
+      .finally(() => {
+        if (active) setCatalogLoaded(true);
       });
     return () => {
       active = false;
@@ -47,31 +77,32 @@ export function useOwningServicesCatalog(isOpen: boolean): {
   }, [isOpen]);
 
   const hasSelfHosted = entries.some((entry) => entry.kind === 'selfhost');
-  return { localServiceId, entries, hasSelfHosted };
+  return { localServiceId, entries, hasSelfHosted, catalogLoaded };
 }
 
 /**
  * Hand off a modal action (`create-server`, `join-server`, or `add-friend`) with optional code
  * prefill to another approved service connection.
  *
- * Calls `presentation:routeAction` FIRST while the caller is still foreground (calling
- * `connection:open` first would switch foreground away and cause `app-global-mutate` to refuse
- * with `not-foreground`). Only falls back to `connection:open` when the target is not live yet.
+ * When `targetIsLive` is true, calls `presentation:routeAction` directly and returns its verdict
+ * without falling back to `connection:open` (so a refused handoff never silently closes the modal).
+ * When `targetIsLive` is false, opens the approved connection without modal prefill.
  */
 export async function routeActionToService(
   serviceId: ServiceId,
   action: PresentationActionKind,
-  code?: string
+  code?: string,
+  targetIsLive = true
 ): Promise<boolean> {
   const routeFn = globalThis.electron?.presentation?.routeAction;
   const openFn = globalThis.electron?.connection?.open;
-  if (routeFn) {
-    const routed = await routeFn({
+  if (targetIsLive) {
+    if (!routeFn) return false;
+    return routeFn({
       serviceId,
       action,
       ...(code !== undefined ? { code } : {}),
     });
-    if (routed) return true;
   }
   if (!openFn) return false;
   const opened = await openFn(serviceId);

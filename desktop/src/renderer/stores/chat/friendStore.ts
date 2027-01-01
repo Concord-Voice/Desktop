@@ -13,7 +13,7 @@ import { errorMessage } from '../../utils/runtime/redactError';
 import type { PresenceStatus } from './memberStore';
 import type { ServerTag } from '../../types/server';
 import { PresenceStatusSchema } from '../../types/ws-events';
-import { isStructuredServiceCode, parseServiceCode } from '../../../shared/serviceCodes';
+import { parseServiceCode } from '../../../shared/serviceCodes';
 
 // ── API response DTOs (server → client) ────────────────────────────────
 // The control-plane returns snake_case. These types describe what we
@@ -547,7 +547,7 @@ export const useFriendStore = wrapStore(
           });
           if (
             (response.status === 404 || response.status === 405) &&
-            !isStructuredServiceCode(validCode)
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
           ) {
             response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}`);
           }
@@ -579,7 +579,7 @@ export const useFriendStore = wrapStore(
           });
           if (
             (response.status === 404 || response.status === 405) &&
-            !isStructuredServiceCode(validCode)
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
           ) {
             response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}/claim`, {
               method: 'POST',

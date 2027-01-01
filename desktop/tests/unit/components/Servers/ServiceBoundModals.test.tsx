@@ -37,7 +37,7 @@ const fetchFriendCodesMock = vi.fn();
 const searchUsersMock = vi.fn();
 const sendRequestMock = vi.fn();
 vi.mock('../../../../src/renderer/stores/chat/friendStore', () => ({
-  FRIEND_CODE_RE: /^[A-HJ-NP-Za-hj-km-np-z2-9]{8}$/,
+  FRIEND_CODE_RE: /^[A-Za-z0-9_-]{1,32}$/,
   useFriendStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       friendCodes: [],
@@ -161,24 +161,136 @@ describe('Service-bound modals (Self-Hosted#114)', () => {
   });
 
   it('falls back to connection:open when CreateServerModal target is not live yet', async () => {
-    const { open, routeAction } = stubElectronCatalog([CVNET_ENTRY, SELFHOST_ENTRY]);
-    routeAction.mockResolvedValueOnce(false);
+    const offlineSelfhost: ConnectionCatalogEntry = { ...SELFHOST_ENTRY, isLive: false };
+    const { open, routeAction } = stubElectronCatalog([CVNET_ENTRY, offlineSelfhost]);
     const onClose = vi.fn();
     renderWithModal(<CreateServerModal isOpen onClose={onClose} onSuccess={vi.fn()} />);
 
     const select = await screen.findByLabelText('Create server on');
-    fireEvent.change(select, { target: { value: SELFHOST_ENTRY.serviceId } });
+    fireEvent.change(select, { target: { value: offlineSelfhost.serviceId } });
 
     fireEvent.click(screen.getByRole('button', { name: /Continue on Home Server/i }));
 
     await waitFor(() => {
-      expect(routeAction).toHaveBeenCalledWith({
-        serviceId: SELFHOST_ENTRY.serviceId,
-        action: 'create-server',
-      });
-      expect(open).toHaveBeenCalledWith(SELFHOST_ENTRY.serviceId);
+      expect(routeAction).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledWith(offlineSelfhost.serviceId);
       expect(onClose).toHaveBeenCalled();
     });
+  });
+
+  it('resets selectedServiceId when CreateServerModal closes and reopens', async () => {
+    stubElectronCatalog([CVNET_ENTRY, SELFHOST_ENTRY]);
+    const onClose = vi.fn();
+    const { rerender } = renderWithModal(
+      <CreateServerModal isOpen onClose={onClose} onSuccess={vi.fn()} />
+    );
+
+    const select = await screen.findByLabelText('Create server on');
+    fireEvent.change(select, { target: { value: SELFHOST_ENTRY.serviceId } });
+    expect(screen.getByRole('button', { name: /Continue on Home Server/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    rerender(
+      <ModalProvider>
+        <CreateServerModal isOpen={false} onClose={onClose} onSuccess={vi.fn()} />
+      </ModalProvider>
+    );
+    rerender(
+      <ModalProvider>
+        <CreateServerModal isOpen onClose={onClose} onSuccess={vi.fn()} />
+      </ModalProvider>
+    );
+
+    await screen.findByLabelText('Create server on');
+    expect(screen.getByRole('button', { name: 'Create Server' })).toBeInTheDocument();
+  });
+
+  it('refuses duplicate advertisedServiceId in JoinServerModal and AddFriendModal', async () => {
+    const duplicate: ConnectionCatalogEntry = {
+      ...SELFHOST_ENTRY,
+      serviceId: 'selfhost-fedcba9876543210' as ConnectionCatalogEntry['serviceId'],
+      origin: 'https://clone.example.com',
+      displayName: 'Clone Server',
+      label: 'Clone Server',
+    };
+    stubElectronCatalog([CVNET_ENTRY, SELFHOST_ENTRY, duplicate]);
+    const inviteCode = formatCommunityInviteCode(SELFHOST_UUID, 'my-guild')!;
+    renderWithModal(<JoinServerModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+
+    const joinInput = await screen.findByLabelText('Invite Code or Custom Link');
+    fireEvent.change(joinInput, { target: { value: inviteCode } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Multiple approved services advertise this server ID/i
+    );
+    expect(getInviteInfoMock).not.toHaveBeenCalled();
+
+    const friendCode = formatFriendCode(SELFHOST_UUID, 'AbCd2345')!;
+    renderWithModal(<AddFriendModal isOpen onClose={vi.fn()} />);
+    const friendInput = await screen.findByLabelText('Friend code');
+    fireEvent.change(friendInput, { target: { value: friendCode } });
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert');
+      expect(alerts.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(previewFriendCodeMock).not.toHaveBeenCalled();
+  });
+
+  it('handles routeAction rejection cleanly in JoinServerModal and AddFriendModal', async () => {
+    const { routeAction } = stubElectronCatalog([CVNET_ENTRY, SELFHOST_ENTRY]);
+    routeAction.mockRejectedValue(new Error('IPC failed'));
+
+    const inviteCode = formatCommunityInviteCode(SELFHOST_UUID, 'my-guild')!;
+    renderWithModal(<JoinServerModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+    const joinInput = await screen.findByLabelText('Invite Code or Custom Link');
+    fireEvent.change(joinInput, { target: { value: inviteCode } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Home Server' }));
+    const joinContinue = await screen.findByRole('button', { name: 'Continue on Home Server' });
+    fireEvent.click(joinContinue);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not switch/i);
+    expect(joinContinue).not.toBeDisabled();
+
+    const friendCode = formatFriendCode(SELFHOST_UUID, 'AbCd2345')!;
+    renderWithModal(<AddFriendModal isOpen onClose={vi.fn()} />);
+    const friendInput = await screen.findByLabelText('Friend code');
+    fireEvent.change(friendInput, { target: { value: friendCode } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Home Server' }));
+    const continueButtons = await screen.findAllByRole('button', {
+      name: 'Continue on Home Server',
+    });
+    fireEvent.click(continueButtons[continueButtons.length - 1]);
+    await waitFor(() => {
+      expect(continueButtons[continueButtons.length - 1]).not.toBeDisabled();
+    });
+  });
+
+  it('does not clobber edited AddFriendModal input when connection catalog resolves asynchronously', async () => {
+    let resolveList!: (value: { status: 'ok'; entries: ConnectionCatalogEntry[] }) => void;
+    const listPromise = new Promise<{ status: 'ok'; entries: ConnectionCatalogEntry[] }>(
+      (resolve) => {
+        resolveList = resolve;
+      }
+    );
+    globalThis.electron = {
+      ...(originalElectron ?? {}),
+      connection: {
+        list: vi.fn().mockReturnValue(listPromise),
+        open: vi.fn(),
+      },
+      presentation: {
+        routeAction: vi.fn(),
+      },
+    } as unknown as typeof globalThis.electron;
+
+    renderWithModal(<AddFriendModal isOpen initialCode="AbCd2345" onClose={vi.fn()} />);
+    const input = screen.getByLabelText('Friend code') as HTMLInputElement;
+    expect(input.value).toBe('AbCd2345');
+
+    fireEvent.change(input, { target: { value: 'WXYZ2345' } });
+    expect(input.value).toBe('WXYZ2345');
+
+    resolveList({ status: 'ok', entries: [CVNET_ENTRY, SELFHOST_ENTRY] });
+    await screen.findByLabelText('Add friend on');
+    expect(input.value).toBe('WXYZ2345');
   });
 
   it('refuses a friend code pasted into JoinServerModal locally with zero network calls', async () => {

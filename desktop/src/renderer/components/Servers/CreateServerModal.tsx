@@ -65,6 +65,7 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
 
   const resetForm = () => {
     setName('');
+    setSelectedServiceId(null);
     icon.reset();
     banner.reset();
     resetFormState();
@@ -91,7 +92,12 @@ const CreateServerModal: React.FC<CreateServerModalProps> = ({ isOpen, onClose, 
     if (switchingService && effectiveServiceId) {
       setIsSubmitting(true);
       try {
-        const routed = await routeActionToService(effectiveServiceId, 'create-server');
+        const routed = await routeActionToService(
+          effectiveServiceId,
+          'create-server',
+          undefined,
+          selectedEntry?.isLive ?? false
+        );
         if (!routed) {
           setErrors({
             general: 'Could not switch to the selected service. Open Connections to sign in first.',
