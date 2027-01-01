@@ -32,8 +32,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Fixes channel desktop notifications across single- and multi-service connections and keeps Hardened Mode off when phone verification is disabled.
+
 ### Fixed
 
+- **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.
 - **MFA:** Hardened Mode now stays off and disabled while phone verification is disabled on the server, without locking email disable or recovery-only controls on a stale pairing flag.
 
 ## [1.0.1] - 2027-01-01

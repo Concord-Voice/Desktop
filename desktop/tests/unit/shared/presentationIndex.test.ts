@@ -5,6 +5,7 @@ import {
   entityCompositeKey,
   sanitizePresentationText,
   validatePresentationActivateTarget,
+  validatePresentationNavigateEvent,
   validatePresentationNotify,
   validatePresentationPublish,
   validatePresentationSnapshot,
@@ -277,6 +278,128 @@ describe('shared/presentationIndex', () => {
         serviceId: HOST_A,
         kind: 'dm',
         entityId: 'bad\u0000id',
+      })
+    ).toBeNull();
+  });
+
+  it('validates optional channelId on notify target and navigate event for community only', () => {
+    const notifyWithChannel = validatePresentationNotify({
+      v: 1,
+      title: '#general',
+      body: 'Hi',
+      tag: 'channel:ch-1',
+      target: { kind: 'community', entityId: 'srv-1', channelId: 'ch-1' },
+    });
+    expect(notifyWithChannel).toEqual({
+      v: 1,
+      title: '#general',
+      body: 'Hi',
+      tag: 'channel:ch-1',
+      target: { kind: 'community', entityId: 'srv-1', channelId: 'ch-1' },
+    });
+
+    const notifyWithoutChannel = validatePresentationNotify({
+      v: 1,
+      title: '#general',
+      body: 'Hi',
+      tag: 'channel:srv-1',
+      target: { kind: 'community', entityId: 'srv-1' },
+    });
+    expect(notifyWithoutChannel?.target).toEqual({ kind: 'community', entityId: 'srv-1' });
+    expect('channelId' in notifyWithoutChannel!.target!).toBe(false);
+
+    const notifyUndefinedChannel = validatePresentationNotify({
+      v: 1,
+      title: '#general',
+      body: 'Hi',
+      tag: 'channel:srv-1',
+      target: { kind: 'community', entityId: 'srv-1', channelId: undefined },
+    });
+    expect(notifyUndefinedChannel?.target).toEqual({ kind: 'community', entityId: 'srv-1' });
+    expect('channelId' in notifyUndefinedChannel!.target!).toBe(false);
+
+    // Rejected on dm and invalid values/keys/accessors
+    const targetWithGetter: Record<string, unknown> = { kind: 'community', entityId: 'srv-1' };
+    Object.defineProperty(targetWithGetter, 'channelId', { get: () => 'ch-1', enumerable: true });
+    for (const badTarget of [
+      { kind: 'dm', entityId: 'dm-1', channelId: 'ch-1' },
+      { kind: 'community', entityId: 'srv-1', channelId: '' },
+      { kind: 'community', entityId: 'srv-1', channelId: 'bad\0id' },
+      { kind: 'community', entityId: 'srv-1', channelId: 'bad\u202eid' },
+      { kind: 'community', entityId: 'srv-1', channelId: 'a'.repeat(129) },
+      { kind: 'community', entityId: 'srv-1', channelId: 123 },
+      { kind: 'community', entityId: 'srv-1', channelId: 'ch-1', extra: true },
+      targetWithGetter,
+    ]) {
+      expect(
+        validatePresentationNotify({
+          v: 1,
+          title: 'T',
+          body: 'B',
+          tag: 't',
+          target: badTarget,
+        })
+      ).toBeNull();
+    }
+
+    // Navigate event accepts valid community channelId and omits absent/undefined
+    expect(
+      validatePresentationNavigateEvent({
+        serviceId: HOST_A,
+        kind: 'community',
+        entityId: 'srv-1',
+        channelId: 'ch-1',
+      })
+    ).toEqual({
+      serviceId: HOST_A,
+      kind: 'community',
+      entityId: 'srv-1',
+      channelId: 'ch-1',
+    });
+
+    const navWithout = validatePresentationNavigateEvent({
+      serviceId: HOST_A,
+      kind: 'community',
+      entityId: 'srv-1',
+    });
+    expect(navWithout).toEqual({ serviceId: HOST_A, kind: 'community', entityId: 'srv-1' });
+    expect('channelId' in navWithout!).toBe(false);
+
+    const navUndefined = validatePresentationNavigateEvent({
+      serviceId: HOST_A,
+      kind: 'community',
+      entityId: 'srv-1',
+      channelId: undefined,
+    });
+    expect(navUndefined).toEqual({ serviceId: HOST_A, kind: 'community', entityId: 'srv-1' });
+    expect('channelId' in navUndefined!).toBe(false);
+
+    const navWithGetter: Record<string, unknown> = {
+      serviceId: HOST_A,
+      kind: 'community',
+      entityId: 'srv-1',
+    };
+    Object.defineProperty(navWithGetter, 'channelId', { get: () => 'ch-1', enumerable: true });
+    for (const badNav of [
+      { serviceId: HOST_A, kind: 'dm', entityId: 'dm-1', channelId: 'ch-1' },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: '' },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: 'bad\0id' },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: 'bad\u202eid' },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: 'a'.repeat(129) },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: 123 },
+      { serviceId: HOST_A, kind: 'community', entityId: 'srv-1', channelId: 'ch-1', extra: true },
+      navWithGetter,
+    ]) {
+      expect(validatePresentationNavigateEvent(badNav)).toBeNull();
+    }
+
+    // activateTarget remains strict 3-key and rejects channelId
+    expect(
+      validatePresentationActivateTarget({
+        serviceId: HOST_A,
+        kind: 'community',
+        entityId: 'srv-1',
+        channelId: 'ch-1',
       })
     ).toBeNull();
   });

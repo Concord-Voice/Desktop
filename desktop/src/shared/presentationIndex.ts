@@ -108,6 +108,7 @@ export interface PresentationNavigateEvent {
   readonly serviceId: ServiceId;
   readonly kind: PresentationTargetKind;
   readonly entityId: string;
+  readonly channelId?: string;
 }
 
 export type PresentationActionKind = 'create-server' | 'join-server' | 'add-friend';
@@ -127,6 +128,7 @@ export interface PresentationActionEvent {
 export interface PresentationNotifyTarget {
   readonly kind: PresentationTargetKind;
   readonly entityId: string;
+  readonly channelId?: string;
 }
 
 export interface PresentationNotifyPayload {
@@ -155,7 +157,10 @@ const PUBLISH_DM_KEYS = [
   'isGroup',
 ] as const;
 const TARGET_KEYS = ['serviceId', 'kind', 'entityId'] as const;
-const NOTIFY_TARGET_KEYS = ['kind', 'entityId'] as const;
+const NAVIGATE_REQUIRED_KEYS = ['serviceId', 'kind', 'entityId'] as const;
+const NAVIGATE_ALL_KEYS = new Set<string>([...NAVIGATE_REQUIRED_KEYS, 'channelId']);
+const NOTIFY_TARGET_REQUIRED_KEYS = ['kind', 'entityId'] as const;
+const NOTIFY_TARGET_ALL_KEYS = new Set<string>([...NOTIFY_TARGET_REQUIRED_KEYS, 'channelId']);
 const NOTIFY_REQUIRED_KEYS = ['v', 'title', 'body', 'tag'] as const;
 const NOTIFY_ALL_KEYS = new Set<string>([...NOTIFY_REQUIRED_KEYS, 'target']);
 const SNAPSHOT_KEYS = ['v', 'services', 'communities', 'dms'] as const;
@@ -361,7 +366,22 @@ export function validatePresentationActivateTarget(
 export function validatePresentationNavigateEvent(
   value: unknown
 ): PresentationNavigateEvent | null {
-  return validateTargetRecord(value);
+  if (
+    !isPlainRecord(value) ||
+    !hasAllowedDataKeys(value, NAVIGATE_REQUIRED_KEYS, NAVIGATE_ALL_KEYS)
+  ) {
+    return null;
+  }
+  if (!isServiceIdLocal(value.serviceId) || !isTargetKind(value.kind)) return null;
+  const entityId = readSafeId(value.entityId);
+  if (entityId === null) return null;
+  if (!Object.hasOwn(value, 'channelId') || value.channelId === undefined) {
+    return { serviceId: value.serviceId, kind: value.kind, entityId };
+  }
+  if (value.kind !== 'community') return null;
+  const channelId = readSafeId(value.channelId);
+  if (channelId === null) return null;
+  return { serviceId: value.serviceId, kind: value.kind, entityId, channelId };
 }
 
 const ACTION_REQUIRED_KEYS = ['serviceId', 'action'] as const;
@@ -396,11 +416,22 @@ export function validatePresentationActionEvent(value: unknown): PresentationAct
 }
 
 function validateNotifyTarget(value: unknown): PresentationNotifyTarget | null {
-  if (!isPlainRecord(value) || !hasExactOwnKeys(value, NOTIFY_TARGET_KEYS)) return null;
+  if (
+    !isPlainRecord(value) ||
+    !hasAllowedDataKeys(value, NOTIFY_TARGET_REQUIRED_KEYS, NOTIFY_TARGET_ALL_KEYS)
+  ) {
+    return null;
+  }
   if (!isTargetKind(value.kind)) return null;
   const entityId = readSafeId(value.entityId);
   if (entityId === null) return null;
-  return { kind: value.kind, entityId };
+  if (!Object.hasOwn(value, 'channelId') || value.channelId === undefined) {
+    return { kind: value.kind, entityId };
+  }
+  if (value.kind !== 'community') return null;
+  const channelId = readSafeId(value.channelId);
+  if (channelId === null) return null;
+  return { kind: value.kind, entityId, channelId };
 }
 
 export function validatePresentationNotify(value: unknown): PresentationNotifyPayload | null {
