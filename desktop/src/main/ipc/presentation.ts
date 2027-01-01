@@ -163,9 +163,16 @@ function wireNotificationClick(
 }
 
 function clearActiveNotifications(): void {
-  for (const connectionId of [...activeNotificationsByConnection.keys()]) {
-    clearNotificationsFor(connectionId);
+  for (const set of activeNotificationsByConnection.values()) {
+    for (const notification of set) {
+      try {
+        notification.close?.();
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
   }
+  activeNotificationsByConnection.clear();
 }
 
 function clearSubscriptions(): void {

@@ -723,6 +723,11 @@ const ForeignConversationItem: React.FC<{
   );
 };
 
+function getLocalServiceId() {
+  const boot = bootConnection();
+  return boot.mode === 'connection' ? boot.identity.serviceId : null;
+}
+
 const ConversationList: React.FC<ConversationListProps> = ({
   compact = false,
   selectedThreadId,
@@ -1081,8 +1086,7 @@ const ConversationList: React.FC<ConversationListProps> = ({
 
   // Separate personal thread from regular conversations
   const personalThread = conversations.find((c) => c.isPersonal);
-  const boot = bootConnection();
-  const localServiceId = boot.mode === 'connection' ? boot.identity.serviceId : null;
+  const localServiceId = getLocalServiceId();
   const presentationSnapshot = usePresentationStore((s) => s.snapshot);
   const foreignDMs = useMemo(
     () => selectForeignDMs(presentationSnapshot, localServiceId),
