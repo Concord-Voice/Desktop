@@ -1,4 +1,4 @@
-// Shared presentation index contract (Desktop#89, IPC contract v55).
+// Shared presentation index contract (Desktop#89, IPC contract v55–v58).
 //
 // Carries bounded, display-only navigation metadata across service-owned views so the
 // desktop shell can render one unified ServerBar and ConversationList without sharing
@@ -10,6 +10,7 @@
 import type { ServiceId, ServiceKind } from './connectionIdentity';
 
 export const PRESENTATION_PUBLISH = 'presentation:publish';
+export const PRESENTATION_CLEAR = 'presentation:clear';
 export const PRESENTATION_GET_SNAPSHOT = 'presentation:getSnapshot';
 export const PRESENTATION_ACTIVATE_TARGET = 'presentation:activateTarget';
 export const PRESENTATION_NOTIFY = 'presentation:notify';

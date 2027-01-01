@@ -32,10 +32,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Fixes channel desktop notifications across single- and multi-service connections and keeps Hardened Mode off when phone verification is disabled.
+Fixes stale communities, direct messages, and notifications remaining in the shared presentation index after signing out of a connection. Channel notification clicks now open the notified channel, and MFA Hardened Mode stays off when phone verification is disabled.
 
 ### Fixed
 
+- **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and Remember Me refresh failures), while preserving entries across token refreshes and cancelled navigations.
 - **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.
 - **MFA:** Hardened Mode now stays off and disabled while phone verification is disabled on the server, without locking email disable or recovery-only controls on a stale pairing flag.
 

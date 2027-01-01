@@ -96,18 +96,27 @@ export function publishPresentation(
 }
 
 /**
+ * Remove a connection's presentation entry immediately.
+ * Returns true if an entry existed and was removed.
+ */
+export function clearPresentation(connectionId: ConnectionId): boolean {
+  return entries.delete(connectionId);
+}
+
+/**
  * Keep the index aligned with connection lifecycle transitions.
- * - `disposed` / `renderer-gone`: forget immediately (returns true if removed).
- * - `document` / `credential-start` / `credential-end`: keep under the new generation
- *   so cancelled navigations or token refreshes do not blank the unified chrome.
+ * - `disposed` / `renderer-gone` / `credential-end`: forget immediately (returns true if removed).
+ * - `document` / `credential-start`: keep under the new generation so cancelled navigations
+ *   or credential-start transitions do not blank the unified chrome. Token refresh rotates
+ *   in place without emitting `credential-end`.
  */
 export function handlePresentationGeneration(
   connectionId: ConnectionId,
   to: Generation,
   reason: GenerationReason
 ): boolean {
-  if (reason === 'disposed' || reason === 'renderer-gone') {
-    return entries.delete(connectionId);
+  if (reason === 'disposed' || reason === 'renderer-gone' || reason === 'credential-end') {
+    return clearPresentation(connectionId);
   }
   const existing = entries.get(connectionId);
   if (!existing) return false;

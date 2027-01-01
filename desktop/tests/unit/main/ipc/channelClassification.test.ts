@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 112 rows, each in one of the five admission classes', () => {
+  it('has exactly 113 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(112);
+    expect(rows).toHaveLength(113);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',
@@ -92,8 +92,9 @@ describe('IPC channel classification audit', () => {
     ]);
   });
 
-  it('classifies the Desktop#89 presentation index channels (contract v55–v56)', () => {
+  it('classifies the Desktop#89 presentation index channels (contract v55–v58)', () => {
     expect(CHANNEL_CLASSES['presentation:publish']).toBe('connection-bound');
+    expect(CHANNEL_CLASSES['presentation:clear']).toBe('connection-bound');
     expect(CHANNEL_CLASSES['presentation:getSnapshot']).toBe('connection-bound');
     expect(CHANNEL_CLASSES['presentation:activateTarget']).toBe('app-global-mutate');
     expect(CHANNEL_CLASSES['presentation:notify']).toBe('connection-bound');
