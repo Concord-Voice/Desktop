@@ -56,7 +56,9 @@ describe('IPC contract numbers', () => {
     // not sign in with a password without them, so the demand moved from 19 to 51.
     // v52 adds an optional invite code argument to `sso:googleSignIn` and `sso:appleSignIn`.
     // v53 adds an optional `rejected` field to the `auth:refreshToken` result.
-    expect(IPC_CONTRACT_VERSION).toBe(53);
+    // v54 (Desktop#90) adds `sso:cvnetSignIn` and `sso:cvnetCancel` for consented
+    // service-scoped CVNet SSO on self-hosted connections; `SPA_MIN_CONTRACT` stays 51.
+    expect(IPC_CONTRACT_VERSION).toBe(54);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });
