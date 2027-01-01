@@ -243,6 +243,30 @@ only be in one call.
 or self-hosted service you connect to (settled by
 [#88](https://github.com/Concord-Voice/Desktop/issues/88)).
 
+## Unified Navigation Across Connections
+
+Since IPC contract **v55** ([Desktop#89](https://github.com/Concord-Voice/Desktop/issues/89)),
+the desktop shell maintains an owner-tagged, bounded presentation index in the main
+process so the `ServerBar` and `ConversationList` display communities and DMs from
+every live connection side by side without sharing sessions, cookies, tokens, or
+cross-origin media fetches:
+
+- **Composite keys and owner authority:** Every row is keyed by `(serviceId, localId)`
+  so identical community or DM IDs and names on Concord Voice and multiple self-hosted
+  servers never collide. Main stamps each entry with the authoritative `serviceId`,
+  `kind`, and local label derived from its connection binding — never from renderer
+  input.
+- **Display-only isolation:** Foreign communities render initials only (no cross-origin
+  image fetches), foreign DM rows are never marked locally selected, and foreign rows
+  never open local mutating context menus. Clicking a foreign item calls
+  `presentation:activateTarget` (foreground-only) to switch the active view and send
+  a generation-fenced `presentation:navigate` event to that owning connection.
+- **Notifications and offline state:** Notifications sent through
+  `presentation:notify` prefix self-hosted titles with the owning service label and
+  only focus the window or activate the owning connection on a real OS click. Offline
+  connections show per-item indicators and a shared `role="status"` pill in the
+  `ServerBar`.
+
 ## Local Email, Age, and Recovery Policies
 
 Self-hosted control planes advertise their admission and account policies in

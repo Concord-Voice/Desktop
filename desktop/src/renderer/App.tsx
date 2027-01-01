@@ -70,6 +70,7 @@ import './services/messaging/gifProvider';
 import { clientConfigService } from './services/system/clientConfigService';
 import { detectCodecCapabilities, prewarmWebRTC } from './services/voice/mediaCapabilities';
 import { useNotificationNavigationStore } from './stores/ui/notificationNavigationStore';
+import { usePresentationSync } from './hooks/ui/usePresentationSync';
 import { useServerStore } from './stores/chat/serverStore';
 import { useChannelStore } from './stores/chat/channelStore';
 import { useDMStore } from './stores/chat/dmStore';
@@ -225,6 +226,7 @@ function AuthenticatedLayout() {
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
   useVoiceShortcuts();
+  usePresentationSync();
 
   // Seed post-update voice recovery once user.id is populated (covers session
   // restore, password/MFA login, and SSO where hydratePostLogin runs before fetchUser).
@@ -248,7 +250,9 @@ function AuthenticatedLayout() {
         if (serverStore.activeServerId !== nav.serverId) {
           serverStore.setActiveServer(nav.serverId);
         }
-        useChannelStore.getState().setActiveChannel(nav.targetId);
+        if (nav.targetId) {
+          useChannelStore.getState().setActiveChannel(nav.targetId);
+        }
         navigate('/app');
       } else if (nav.type === 'dm') {
         useDMStore.getState().setActiveConversation(nav.targetId);
