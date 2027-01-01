@@ -1102,7 +1102,7 @@ describe('App', () => {
 
     await waitFor(() => {
       expect(
-        (screen.getByPlaceholderText('Enter 8-character code...') as HTMLInputElement).value
+        (screen.getByPlaceholderText('Enter friend code...') as HTMLInputElement).value
       ).toBe('AbCdEfGh');
     });
     // The friend arm must never land in the server-join flow.
