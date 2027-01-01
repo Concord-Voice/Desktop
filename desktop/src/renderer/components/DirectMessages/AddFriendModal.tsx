@@ -52,6 +52,49 @@ const MAX_USES_OPTIONS = [
 
 const USER_SEARCH_MIN_CHARS = 2;
 
+type FriendCodeGate =
+  { readonly kind: 'proceed' } | { readonly kind: 'stop'; readonly error?: string };
+
+function evaluateFriendCodeGate(
+  trimmed: string,
+  parsed: ReturnType<typeof parseServiceCode>,
+  entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
+  effectiveServiceId: ServiceId | null,
+  localServiceId: ServiceId | null,
+  switchingService: boolean
+): FriendCodeGate {
+  if (parsed.status === 'kind-mismatch') {
+    return {
+      kind: 'stop',
+      error: `This is a ${serviceCodeKindLabel(parsed.actualKind)}, not a friend code.`,
+    };
+  }
+  if (parsed.status === 'structured') {
+    const matched = entries.find((e) => e.advertisedServiceId === parsed.serviceUuid) ?? null;
+    if (!matched) {
+      return {
+        kind: 'stop',
+        error:
+          'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.',
+      };
+    }
+    if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
+      return {
+        kind: 'stop',
+        error: `Selected service does not match this friend code's owner (${connectionDisplayLabel(matched)}).`,
+      };
+    }
+    if (localServiceId !== null && matched.serviceId !== localServiceId) {
+      return { kind: 'stop' };
+    }
+    return { kind: 'proceed' };
+  }
+  if (trimmed.length !== 8) return { kind: 'stop' };
+  if (!FRIEND_CODE_RE.test(trimmed)) return { kind: 'stop', error: 'Invalid code' };
+  if (switchingService) return { kind: 'stop' };
+  return { kind: 'proceed' };
+}
+
 const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initialCode }) => {
   // Friend code claim
   const [codeInput, setCodeInput] = useState('');
@@ -150,34 +193,17 @@ const AddFriendModal: React.FC<AddFriendModalProps> = ({ isOpen, onClose, initia
       if (trimmed.length === 0) return;
 
       const parsed = parseServiceCode(trimmed, 'friend_code');
-      if (parsed.status === 'kind-mismatch') {
-        setCodeError(`This is a ${serviceCodeKindLabel(parsed.actualKind)}, not a friend code.`);
+      const gate = evaluateFriendCodeGate(
+        trimmed,
+        parsed,
+        entries,
+        effectiveServiceId,
+        localServiceId,
+        switchingService
+      );
+      if (gate.kind === 'stop') {
+        if (gate.error) setCodeError(gate.error);
         return;
-      }
-      if (parsed.status === 'structured') {
-        const matched = entries.find((e) => e.advertisedServiceId === parsed.serviceUuid) ?? null;
-        if (!matched) {
-          setCodeError(
-            'This friend code belongs to a service that has not been approved on this device. Open Connections to add it first.'
-          );
-          return;
-        }
-        if (effectiveServiceId !== null && matched.serviceId !== effectiveServiceId) {
-          setCodeError(
-            `Selected service does not match this friend code's owner (${connectionDisplayLabel(matched)}).`
-          );
-          return;
-        }
-        if (localServiceId !== null && matched.serviceId !== localServiceId) {
-          return;
-        }
-      } else {
-        if (trimmed.length !== 8) return;
-        if (!FRIEND_CODE_RE.test(trimmed)) {
-          setCodeError('Invalid code');
-          return;
-        }
-        if (switchingService) return;
       }
 
       try {

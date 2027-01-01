@@ -63,21 +63,13 @@ async function describeUnknownCode(code: string): Promise<string> {
   }
 }
 
-const JoinServerModal: React.FC<JoinServerModalProps> = ({
-  isOpen,
-  onClose,
-  onSuccess,
-  initialCode,
-}) => {
-  const [code, setCode] = useState('');
-  const [preview, setPreview] = useState<InviteInfoResponse | null>(null);
-  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
-  const [isJoining, setIsJoining] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
-  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
-  const effectiveServiceId = selectedServiceId ?? localServiceId;
+function resolveInviteOwner(
+  code: string,
+  entries: Parameters<typeof OwningServiceSelector>[0]['entries'],
+  effectiveServiceId: ServiceId | null,
+  localServiceId: ServiceId | null,
+  hasSelfHosted: boolean
+) {
   const parsedCode = parseServiceCode(code, 'community_invite');
   const kindMismatchLabel =
     parsedCode.status === 'kind-mismatch' ? serviceCodeKindLabel(parsedCode.actualKind) : null;
@@ -97,6 +89,41 @@ const JoinServerModal: React.FC<JoinServerModalProps> = ({
       : effectiveServiceId;
   const switchingService =
     hasSelfHosted && targetServiceId !== null && targetServiceId !== localServiceId;
+  return {
+    parsedCode,
+    kindMismatchLabel,
+    issuerEntry,
+    issuerMismatch,
+    unapprovedIssuer,
+    targetServiceId,
+    switchingService,
+  };
+}
+
+const JoinServerModal: React.FC<JoinServerModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  initialCode,
+}) => {
+  const [code, setCode] = useState('');
+  const [preview, setPreview] = useState<InviteInfoResponse | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [isJoining, setIsJoining] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { localServiceId, entries, hasSelfHosted } = useOwningServicesCatalog(isOpen);
+  const [selectedServiceId, setSelectedServiceId] = useState<ServiceId | null>(null);
+  const effectiveServiceId = selectedServiceId ?? localServiceId;
+  const {
+    parsedCode,
+    kindMismatchLabel,
+    issuerEntry,
+    issuerMismatch,
+    unapprovedIssuer,
+    targetServiceId,
+    switchingService,
+  } = resolveInviteOwner(code, entries, effectiveServiceId, localServiceId, hasSelfHosted);
   const inputRef = useRef<HTMLInputElement>(null);
   const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Monotonic preview generation. Clearing the timer below only stops a request
