@@ -10,7 +10,7 @@ import { classifyStepUpRefusal, type StepUpRefusal } from '../../services/system
  */
 export type MfaStepUpResult =
   | { kind: 'accepted'; data: unknown }
-  | StepUpRefusal
+  | (StepUpRefusal & { rawBody?: unknown })
   /** No response arrived. The server may or may not have acted. */
   | { kind: 'networkError' }
   /** The password's proof could not be made, so nothing was sent. `message` says why. */
@@ -46,7 +46,8 @@ export async function mapMfaStepUpResponse(res: Response): Promise<MfaStepUpResu
     return { kind: 'accepted', data };
   }
   const body: unknown = await res.json().catch(() => ({}));
-  return classifyStepUpRefusal(res.status, body);
+  const refusal = classifyStepUpRefusal(res.status, body);
+  return res.status === 403 ? { ...refusal, rawBody: body } : refusal;
 }
 
 export interface SubmitMfaStepUpOptions {

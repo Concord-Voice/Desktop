@@ -45,6 +45,7 @@ import { useUserStore } from '../../stores/auth/userStore';
 import { useDraftMessageStore } from '../../stores/chat/draftMessageStore';
 import { useInviteStore } from '../../stores/chat/inviteStore';
 import { useSSOStore } from '../../stores/auth/ssoStore';
+import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
 import { useTotpAcceptedStore } from '../../stores/auth/totpAcceptedStore';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
 import { useRichPresenceStore } from '../../stores/ui/richPresenceStore';
@@ -74,6 +75,7 @@ import { e2eeService } from '../e2ee/e2eeService';
 import { clearAuthenticatedMediaCache } from '../../hooks/ui/useAuthenticatedMediaUrl';
 import { clearImageContrastBackdropCache } from '../../hooks/ui/useImageContrastBackdrop';
 import { clearAttachmentBlobCache } from '../../components/Chat/AttachmentDisplay';
+import { getWebSocketService } from '../messaging/websocketService';
 
 /**
  * Same-account recovery fence — the narrowest tier.
@@ -234,6 +236,10 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   // modal at the next login screen with stolen-token-equivalent data.
   useSSOStore.getState().reset();
 
+  // Clear ephemeral account-recovery lockdown state so a fresh login screen
+  // or session transition never inherits a stale recovery flag (#606).
+  useAccountRecoveryStore.getState().clearRecoveryState();
+
   // Clear when this client last had a TOTP code accepted. It is keyed by
   // account, but it is in-memory account posture that must not outlive the
   // session it was recorded in (MFA factor picker, S2a privacy).
@@ -387,4 +393,16 @@ export function nuclearReset(): void {
   Promise.resolve(globalThis.electron?.clearTokens?.()).catch(() => {
     console.error('nuclearReset: clearing stored tokens failed');
   });
+}
+
+/**
+ * Enter account-recovery lockdown (#606): disconnect real-time transport,
+ * wipe all session/key/store state via nuclearReset(), and only AFTER the
+ * reset completes mark the renderer as being in recovery mode for `apiBase`
+ * (since nuclearReset() clears recovery state via gracefulReset()).
+ */
+export function enterAccountRecoveryLockdown(apiBase: string): void {
+  getWebSocketService().disconnect();
+  nuclearReset();
+  useAccountRecoveryStore.getState().markInRecovery(apiBase);
 }

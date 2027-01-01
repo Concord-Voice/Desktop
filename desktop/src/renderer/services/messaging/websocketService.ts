@@ -86,6 +86,19 @@ class ClientVersionTooOldTicketError extends Error {
   }
 }
 
+class AccountInRecoveryTicketError extends Error {
+  constructor() {
+    super('WebSocket ticket denied: account in recovery');
+    this.name = 'AccountInRecoveryTicketError';
+  }
+}
+
+function isAccountInRecoveryBody(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
+  const record = body as Record<string, unknown>;
+  return record.error_code === 'account_in_recovery' || record.code === 'account_in_recovery';
+}
+
 function parseClientVersionDenial(body: unknown): ClientVersionDenial | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const record = body as Record<string, unknown>;
@@ -848,18 +861,46 @@ export class WebSocketService {
       signal,
     });
     if (!ticketRes.ok) {
-      await this.handleTicketHttpFailure(ticketRes, token);
+      await this.handleTicketHttpFailure(ticketRes, token, ticketUrl.origin, attemptIsCurrent);
     }
     return (await ticketRes.json()).ticket as string;
   }
 
-  private async handleTicketHttpFailure(ticketRes: Response, token: string): Promise<never> {
+  private async handleTicketHttpFailure(
+    ticketRes: Response,
+    token: string,
+    apiBase: string,
+    attemptIsCurrent: () => boolean
+  ): Promise<never> {
     if (ticketRes.status === 403) {
       let body: unknown = null;
       try {
-        body = await ticketRes.json();
+        const clone = ticketRes.clone();
+        const raw = await clone.text();
+        if (raw.length <= 64 * 1024) {
+          body = JSON.parse(raw) as unknown;
+        }
       } catch {
         // Non-JSON ticket failures remain ordinary reconnectable failures.
+      }
+      if (isAccountInRecoveryBody(body) && attemptIsCurrent()) {
+        const authGeneration = useAuthStore.getState().authGeneration;
+        const serverSelection = captureRuntimeServerSelection();
+        this.disconnect();
+        // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle.
+        void import('../system/resetService')
+          .then((m) => {
+            if (
+              useAuthStore.getState().authGeneration === authGeneration &&
+              runtimeServerSelectionIsCurrent(serverSelection)
+            ) {
+              m.enterAccountRecoveryLockdown(apiBase);
+            }
+          })
+          .catch(() => {
+            // Disconnect already stopped reconnects; ignore dynamic import failure.
+          });
+        throw new AccountInRecoveryTicketError();
       }
       const denial = parseClientVersionDenial(body);
       if (denial) throw new ClientVersionTooOldTicketError(denial);
@@ -910,6 +951,7 @@ export class WebSocketService {
     if (!attemptIsCurrent()) return;
     // AbortError is expected when disconnect() cancels an in-flight ticket fetch
     if (error instanceof DOMException && error.name === 'AbortError') return;
+    if (error instanceof AccountInRecoveryTicketError) return;
     if (error instanceof ClientVersionTooOldTicketError) {
       await this.handleClientVersionTicketDenial(error, attemptIsCurrent);
       return;

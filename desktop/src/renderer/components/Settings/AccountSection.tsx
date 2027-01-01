@@ -4,6 +4,8 @@ import NsfwContentGate from './NsfwContentGate';
 import ProfileInfoForm from '../Profile/ProfileInfoForm';
 import SubscriptionSection from './subscription/SubscriptionSection';
 import AccountErasureSection, { type AccountErasureConfirmation } from './AccountErasureSection';
+import { useUserStore } from '../../stores/auth/userStore';
+import { useSettingsNavStore } from '../../stores/ui/settingsNavStore';
 // Form/avatar/header/links/section styling for the relocated profile editor (#1773).
 // Recovered from the former ProfilePage.css (the page is gone; these rules are still
 // used by the forms, which import no CSS of their own).
@@ -21,9 +23,35 @@ function AccountSection({
   accountErasureConfirmation = null,
   onClearAccountErasureConfirmation,
 }: Readonly<AccountSectionProps>) {
+  const userEmail = useUserStore((s) => s.user?.email ?? '');
+
   return (
     <>
       <CollapsibleSection id="section-profile" title="Profile Information">
+        <div
+          className="account-primary-email-row"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            marginBottom: '16px',
+            paddingBottom: '12px',
+            borderBottom: '1px solid var(--border-color)',
+          }}
+        >
+          <span className="settings-section-description" style={{ margin: 0 }}>
+            Primary email: <strong>{userEmail || 'Not set'}</strong>
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={() => useSettingsNavStore.getState().requestFocus('security', 'section-mfa')}
+          >
+            Update Email
+          </button>
+        </div>
         <ProfileInfoForm />
       </CollapsibleSection>
       <SubscriptionSection />

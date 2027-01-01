@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useUserStore, type PasswordChangeResult } from '../../stores/auth/userStore';
+import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
+import {
+  sendSecondaryMfaCode,
+  type SecondaryMFARequiredBody,
+} from '../../services/auth/accountRecoveryApi';
 import { passwordProblem } from '../../services/auth/passwordProof';
 import {
   adaptDangerousActionRefusal,
@@ -22,6 +27,9 @@ import DangerousActionStepUpDialog, {
 } from '../Auth/DangerousActionStepUpDialog';
 import PasswordStrength from '../Auth/PasswordStrength';
 import LoadingSpinner from '../Auth/LoadingSpinner';
+import PostRecoveryCooldownBanner from '../Settings/PostRecoveryCooldownBanner';
+import SecondaryMfaStep from '../Settings/SecondaryMfaStep';
+import ForgotPasswordInSessionFlow from '../Settings/ForgotPasswordInSessionFlow';
 import type { PasswordFormErrors } from './profileConstants';
 
 const FAILED_TEXT = 'Failed to change password';
@@ -31,12 +39,23 @@ const describeFailure = describeFailureWith(FAILED_TEXT);
 
 const PasswordChangeForm: React.FC = () => {
   const changePassword = useUserStore((state) => state.changePassword);
+  const user = useUserStore((state) => state.user);
+  const storeCooldownUntil = useAccountRecoveryStore((state) => state.cooldownUntil);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordErrors, setPasswordErrors] = useState<PasswordFormErrors>({});
   const [isPasswordSubmitting, setIsPasswordSubmitting] = useState(false);
+  const [showForgotFlow, setShowForgotFlow] = useState(false);
+  const [localCooldownUntil, setLocalCooldownUntil] = useState<string | null>(null);
+  const [secondaryMfaRequest, setSecondaryMfaRequest] = useState<{
+    challenge: SecondaryMFARequiredBody;
+    userId: string | undefined;
+    current: string;
+    next: string;
+    mfaCode?: string;
+  } | null>(null);
   const [mfaRequest, setMfaRequest] = useState<{
     refusal: StepUpFactorRefusal;
     context: ApiRequestContext;
@@ -51,6 +70,8 @@ const PasswordChangeForm: React.FC = () => {
       ? state.passwordChangeOutcome?.result
       : undefined
   );
+  const activeCooldownUntil =
+    localCooldownUntil ?? outcome?.postRecoveryCooldownUntil ?? storeCooldownUntil;
   const failure = outcome?.success === false ? outcome.error || FAILED_TEXT : undefined;
 
   // The status region is in the page before its text, or a screen reader stays silent.
@@ -64,7 +85,14 @@ const PasswordChangeForm: React.FC = () => {
     const form = formRef.current;
     return () => {
       // StrictMode replays this on mount with the form still in the document.
-      if (!form?.isConnected) useUserStore.getState().setPasswordChangeOutcome(null);
+      if (!form?.isConnected) {
+        useUserStore.getState().setPasswordChangeOutcome(null);
+        setSecondaryMfaRequest(null);
+        setMfaRequest(null);
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      }
     };
   }, []);
 
@@ -75,10 +103,24 @@ const PasswordChangeForm: React.FC = () => {
    */
   const settle = (result: PasswordChangeResult, userId: string | undefined) => {
     setMfaRequest(null);
+    if (result.postRecoveryCooldownUntil) {
+      setLocalCooldownUntil(result.postRecoveryCooldownUntil);
+    }
+    if (result.secondaryMfaRequired) {
+      setSecondaryMfaRequest({
+        challenge: result.secondaryMfaRequired,
+        userId,
+        current: currentPassword,
+        next: newPassword,
+      });
+      return;
+    }
+    setSecondaryMfaRequest(null);
     if (result.success) {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setShowForgotFlow(false);
     }
     if (useUserStore.getState().user?.id !== userId) return;
     useUserStore.getState().setPasswordChangeOutcome({ userId, result });
@@ -93,6 +135,22 @@ const PasswordChangeForm: React.FC = () => {
   ): Promise<DangerousActionSendResult> => {
     if (mfaRequest === null || !apiRequestContextIsCurrent(context)) return { kind: 'aborted' };
     const result = await changePassword(mfaRequest.current, mfaRequest.next, mfaCode);
+    if (result.secondaryMfaRequired) {
+      setMfaRequest(null);
+      setSecondaryMfaRequest({
+        challenge: result.secondaryMfaRequired,
+        userId: mfaRequest.userId,
+        current: mfaRequest.current,
+        next: mfaRequest.next,
+        mfaCode,
+      });
+      return { kind: 'aborted' };
+    }
+    if (result.postRecoveryCooldownUntil) {
+      setLocalCooldownUntil(result.postRecoveryCooldownUntil);
+      settle(result, mfaRequest.userId);
+      return { kind: 'aborted' };
+    }
     if (result.refused) {
       return {
         kind: 'refused',
@@ -104,6 +162,55 @@ const PasswordChangeForm: React.FC = () => {
     // lifecycle, and the dialog then drops the answer as one for the old session.
     settle(result, mfaRequest.userId);
     return { kind: result.success ? 'ok' : 'aborted' };
+  };
+
+  const handleSecondaryMfaSubmit = async (payload: {
+    secondaryChallengeId: string;
+    secondaryMfa: { method: 'totp' | 'webauthn' | 'backup_email' | 'phone'; code: string };
+  }): Promise<{ ok: boolean; error?: string; code?: string }> => {
+    if (!secondaryMfaRequest) {
+      return { ok: false, error: 'Verification request expired. Please try again.' };
+    }
+    const result = await changePassword(
+      secondaryMfaRequest.current,
+      secondaryMfaRequest.next,
+      secondaryMfaRequest.mfaCode,
+      {
+        secondaryChallengeId: payload.secondaryChallengeId,
+        secondaryMfa: payload.secondaryMfa,
+      }
+    );
+    if (result.postRecoveryCooldownUntil) {
+      setLocalCooldownUntil(result.postRecoveryCooldownUntil);
+      settle(result, secondaryMfaRequest.userId);
+      return { ok: false, error: result.error, code: result.code };
+    }
+    if (result.success) {
+      settle(result, secondaryMfaRequest.userId);
+      return { ok: true };
+    }
+    if (result.secondaryMfaRequired) {
+      setSecondaryMfaRequest({
+        ...secondaryMfaRequest,
+        challenge: result.secondaryMfaRequired,
+      });
+    }
+    return { ok: false, error: result.error, code: result.code };
+  };
+
+  const handleSendSecondaryCode = async (req: {
+    challenge_id: string;
+    method: 'backup_email' | 'phone';
+    backup_email_id?: string;
+    route?: 'text' | 'whatsapp';
+  }) => {
+    const res = await sendSecondaryMfaCode(req, { context: captureApiRequestContext() });
+    return {
+      sent: res.sent,
+      method: res.method,
+      expires_at: res.expires_at,
+      retry_after: String(res.retry_after),
+    };
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -141,7 +248,14 @@ const PasswordChangeForm: React.FC = () => {
         result.refused.status,
         withPasswordChangeMfaFlag(result.refused.body)
       );
-    if (refusal?.kind === 'mfaRequired' && !apiRequestContextIsCurrent(context)) {
+    if (result.secondaryMfaRequired) {
+      setSecondaryMfaRequest({
+        challenge: result.secondaryMfaRequired,
+        userId,
+        current: currentPassword,
+        next: newPassword,
+      });
+    } else if (refusal?.kind === 'mfaRequired' && !apiRequestContextIsCurrent(context)) {
       settle({ success: false, error: FIRST_SEND_SESSION_CHANGED }, userId);
     } else if (refusal?.kind === 'mfaRequired' && !formRef.current) {
       settle({ success: false, error: LEFT_TEXT }, userId);
@@ -154,9 +268,53 @@ const PasswordChangeForm: React.FC = () => {
     setIsPasswordSubmitting(false);
   };
 
+  if (user?.password_login_disabled === true) {
+    return (
+      <div className="profile-section" role="status">
+        <p className="settings-section-description">
+          Password sign-in is disabled for this account. You sign in using your connected Google or
+          Apple SSO provider, so there is no password to change here.
+        </p>
+      </div>
+    );
+  }
+
+  if (showForgotFlow) {
+    return (
+      <ForgotPasswordInSessionFlow
+        onCancel={() => setShowForgotFlow(false)}
+        onSuccess={(result) => {
+          setShowForgotFlow(false);
+          settle(result, useUserStore.getState().user?.id);
+        }}
+      />
+    );
+  }
+
+  if (secondaryMfaRequest) {
+    return (
+      <div className="profile-section">
+        <SecondaryMfaStep
+          challenge={secondaryMfaRequest.challenge}
+          onSubmit={handleSecondaryMfaSubmit}
+          onCancel={() => setSecondaryMfaRequest(null)}
+          sendCode={handleSendSecondaryCode}
+        />
+      </div>
+    );
+  }
+
+  const formDisabled = isPasswordSubmitting || Boolean(activeCooldownUntil);
+
   return (
     <>
       <form ref={formRef} className="profile-section" onSubmit={handlePasswordSubmit}>
+        {activeCooldownUntil && (
+          <div className="form-group">
+            <PostRecoveryCooldownBanner cooldownUntil={activeCooldownUntil} />
+          </div>
+        )}
+
         {/* Current Password */}
         <div className="form-group">
           <label htmlFor="current-password" className="form-label">
@@ -174,11 +332,36 @@ const PasswordChangeForm: React.FC = () => {
               if (passwordErrors.currentPassword)
                 setPasswordErrors((prev) => ({ ...prev, currentPassword: undefined }));
             }}
-            disabled={isPasswordSubmitting}
+            disabled={formDisabled}
           />
           {passwordErrors.currentPassword && (
             <span className="form-error">{passwordErrors.currentPassword}</span>
           )}
+          <button
+            type="button"
+            className="btn-link"
+            style={{
+              marginTop: '6px',
+              padding: 0,
+              background: 'none',
+              border: 'none',
+              color: 'var(--accent-primary)',
+              fontSize: 'calc(12px * var(--font-scale, 1))',
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+            disabled={formDisabled}
+            onClick={() => {
+              setCurrentPassword('');
+              setNewPassword('');
+              setConfirmPassword('');
+              setPasswordErrors({});
+              useUserStore.getState().setPasswordChangeOutcome(null);
+              setShowForgotFlow(true);
+            }}
+          >
+            Forgot your current password?
+          </button>
         </div>
 
         {/* New Password */}
@@ -197,7 +380,7 @@ const PasswordChangeForm: React.FC = () => {
               if (passwordErrors.newPassword)
                 setPasswordErrors((prev) => ({ ...prev, newPassword: undefined }));
             }}
-            disabled={isPasswordSubmitting}
+            disabled={formDisabled}
           />
           {passwordErrors.newPassword && (
             <span className="form-error">{passwordErrors.newPassword}</span>
@@ -221,7 +404,7 @@ const PasswordChangeForm: React.FC = () => {
               if (passwordErrors.confirmPassword)
                 setPasswordErrors((prev) => ({ ...prev, confirmPassword: undefined }));
             }}
-            disabled={isPasswordSubmitting}
+            disabled={formDisabled}
           />
           {passwordErrors.confirmPassword && (
             <span className="form-error">{passwordErrors.confirmPassword}</span>
@@ -246,7 +429,7 @@ const PasswordChangeForm: React.FC = () => {
 
         {/* Password Action */}
         <div className="profile-actions">
-          <button type="submit" className="profile-password-btn" disabled={isPasswordSubmitting}>
+          <button type="submit" className="profile-password-btn" disabled={formDisabled}>
             {isPasswordSubmitting ? (
               <>
                 Changing...
