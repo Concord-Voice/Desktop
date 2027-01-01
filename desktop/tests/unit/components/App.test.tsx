@@ -1101,9 +1101,9 @@ describe('App', () => {
     });
 
     await waitFor(() => {
-      expect(
-        (screen.getByPlaceholderText('Enter friend code...') as HTMLInputElement).value
-      ).toBe('AbCdEfGh');
+      expect((screen.getByPlaceholderText('Enter friend code...') as HTMLInputElement).value).toBe(
+        'AbCdEfGh'
+      );
     });
     // The friend arm must never land in the server-join flow.
     expect(screen.queryByText('Join a Server')).not.toBeInTheDocument();
