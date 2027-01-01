@@ -43,6 +43,7 @@ import {
 import {
   getPresentationSnapshot,
   handlePresentationGeneration,
+  presentationEntryCount,
   publishPresentation,
   resetPresentationIndexForTesting,
 } from '../presentationIndex';
@@ -152,7 +153,12 @@ export function registerPresentationIpc(deps: PresentationIpcDeps): void {
     if (removed) emitUpdated();
   };
 
-  unsubscribers = [onForegroundChanged(emitUpdated), onGenerationAdvanced(onGeneration)];
+  unsubscribers = [
+    onForegroundChanged(() => {
+      if (presentationEntryCount() > 0) emitUpdated();
+    }),
+    onGenerationAdvanced(onGeneration),
+  ];
 
   registerIpc(
     PRESENTATION_PUBLISH,

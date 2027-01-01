@@ -27,6 +27,7 @@ import { useRichPresenceStore } from '../../src/renderer/stores/ui/richPresenceS
 import { useChangelogStore } from '../../src/renderer/stores/ui/changelogStore';
 import { useFriendOrgStore } from '../../src/renderer/stores/chat/friendOrgStore';
 import { usePresenceOverrideStore } from '../../src/renderer/stores/ui/presenceOverrideStore';
+import { usePresentationStore } from '../../src/renderer/stores/ui/presentationStore';
 import { useSettingsStore } from '../../src/renderer/stores/ui/settingsStore';
 import { useAudioSettingsStore } from '../../src/renderer/stores/audio/audioSettingsStore';
 import { useClientConfigStore } from '../../src/renderer/stores/ui/clientConfigStore';
@@ -90,6 +91,7 @@ export function resetAllStores(): void {
   useDMStore.getState().clearDMs();
   useFriendStore.getState().clearFriends();
   useConnectionStore.getState().reset();
+  usePresentationStore.getState().reset();
   usePrivacyStore.getState().clearPrivacy();
   useLinkPreviewStore.getState().reset();
   useSubscriptionStore.getState().reset();
