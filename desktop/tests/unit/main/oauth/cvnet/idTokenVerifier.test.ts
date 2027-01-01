@@ -115,6 +115,18 @@ describe('verifyCVNetIDToken', () => {
       { sub: 'u1', jti: 'j1', nonce: NONCE },
       { expiresIn: Math.floor(Date.now() / 1000) - 60 }
     );
+    const missingExp = await new jose.SignJWT({ sub: 'u1', jti: 'j1', nonce: NONCE })
+      .setProtectedHeader({ alg: 'ES384', kid: 'es-key-1' })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .sign(esPrivateKey);
+    const missingIat = await new jose.SignJWT({ sub: 'u1', jti: 'j1', nonce: NONCE })
+      .setProtectedHeader({ alg: 'ES384', kid: 'es-key-1' })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setExpirationTime('5m')
+      .sign(esPrivateKey);
 
     for (const token of [
       wrongIss,
@@ -124,6 +136,8 @@ describe('verifyCVNetIDToken', () => {
       missingSub,
       missingJti,
       expired,
+      missingExp,
+      missingIat,
     ]) {
       await expect(
         verifyCVNetIDToken({

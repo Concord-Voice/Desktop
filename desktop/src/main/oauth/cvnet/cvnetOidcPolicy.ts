@@ -26,8 +26,10 @@ export const CVNET_OIDC_ISSUER_PATH = '/api/v1/oidc';
 export const CVNET_OIDC_AUTHORIZE_PATH = '/oidc/authorize';
 
 const MAX_CLIENT_ID_LENGTH = 256;
+const MAX_STATE_NONCE_LENGTH = 512;
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 const ALLOWED_SCOPES = new Set(['openid', 'email']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export interface CVNetOAuthRuntimePolicy extends OAuthRuntimePolicy {
   /** Dev-only OP authorize origin (ignored when `isPackaged !== false`). */
@@ -60,10 +62,14 @@ export interface CVNetInitiateResponse {
   scope: string;
 }
 
-function canonicalOrigin(raw: string, allowInsecureHttp: boolean): string | null {
+function canonicalOrigin(raw: string, allowInsecureLoopback: boolean): string | null {
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && !(allowInsecureHttp && parsed.protocol === 'http:')) {
+    const isLoopbackHttp =
+      allowInsecureLoopback &&
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
       return null;
     }
     if (parsed.origin === 'null' || parsed.username || parsed.password) return null;
@@ -74,13 +80,17 @@ function canonicalOrigin(raw: string, allowInsecureHttp: boolean): string | null
   }
 }
 
-function isValidClientId(value: string): boolean {
+function isValidOpaqueToken(value: string, maxLength: number): boolean {
   return (
     value.length > 0 &&
-    value.length <= MAX_CLIENT_ID_LENGTH &&
+    value.length <= maxLength &&
     value === value.trim() &&
     !CONTROL_CHAR_PATTERN.test(value)
   );
+}
+
+function isValidClientId(value: string): boolean {
+  return isValidOpaqueToken(value, MAX_CLIENT_ID_LENGTH);
 }
 
 function isAllowedScopeString(scope: string): boolean {
@@ -139,7 +149,12 @@ export function validateCVNetInitiateResponse(
   if (init.issuer !== policy.opIssuer) return null;
   if (init.token_endpoint !== policy.tokenEndpoint) return null;
   if (!isValidClientId(init.client_id)) return null;
-  if (!init.state || !init.nonce) return null;
+  if (
+    !isValidOpaqueToken(init.state, MAX_STATE_NONCE_LENGTH) ||
+    !isValidOpaqueToken(init.nonce, MAX_STATE_NONCE_LENGTH)
+  ) {
+    return null;
+  }
   if (!isAllowedScopeString(init.scope)) return null;
 
   const parsed = parseProviderAuthUrl(init.auth_url, policy.authorizeEndpoint);

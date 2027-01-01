@@ -1853,10 +1853,10 @@ const Login: React.FC<LoginProps> = ({
           </div>
 
           <div className="login-form login-form--sso-only">
-            {!isEmpty && ssoOnlyProviders.includes('google') && (
+            {!isEmpty && hosted && ssoOnlyProviders.includes('google') && (
               <SSOButton provider="google" onClick={() => beginSSO('google')} disabled={authBusy} />
             )}
-            {!isEmpty && ssoOnlyProviders.includes('apple') && (
+            {!isEmpty && hosted && ssoOnlyProviders.includes('apple') && (
               <SSOButton provider="apple" onClick={() => beginSSO('apple')} disabled={authBusy} />
             )}
             {!isEmpty && showCVNetSSO && ssoOnlyProviders.includes('cvnet') && (

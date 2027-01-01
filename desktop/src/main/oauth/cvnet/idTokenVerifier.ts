@@ -46,6 +46,7 @@ export async function verifyCVNetIDToken(opts: {
       algorithms: ['ES384'],
       issuer: opts.expectedIssuer,
       audience: opts.clientId,
+      requiredClaims: ['exp', 'iat'],
     }));
   } catch (err) {
     if (opts.signal?.aborted) throw new CVNetFlowError('sso_cancelled', 'verify');

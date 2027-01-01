@@ -96,7 +96,10 @@ import { cancelActiveGoogleFlow, runGoogleSignIn } from '../oauth/google/googleF
 import { googleTokenCall } from '../oauth/google/googleTokenCall';
 import { verifyGoogleIDToken } from '../oauth/google/idTokenVerifier';
 import { cancelActiveCVNetFlow, runCVNetSignIn } from '../oauth/cvnet/cvnetFlow';
-import { type CVNetOAuthRuntimePolicy } from '../oauth/cvnet/cvnetOidcPolicy';
+import {
+  resolveCVNetOAuthPolicy,
+  type CVNetOAuthRuntimePolicy,
+} from '../oauth/cvnet/cvnetOidcPolicy';
 import { cvnetTokenCall } from '../oauth/cvnet/cvnetTokenCall';
 import { verifyCVNetIDToken } from '../oauth/cvnet/idTokenVerifier';
 import {
@@ -1551,16 +1554,12 @@ export function registerSSOIPC(): void {
       }
       const options = parseCVNetSignInOptions(requestedOptions);
       const oauthPolicy = resolveMainCVNetOAuthPolicy();
-      let allowedDevOrigin: string | null = null;
-      if (oauthPolicy.isPackaged === false && oauthPolicy.devCvnetAuthorizeOrigin) {
-        try {
-          allowedDevOrigin = new URL(oauthPolicy.devCvnetAuthorizeOrigin).origin;
-        } catch {
-          allowedDevOrigin = null;
-        }
-      }
-      return signIn(sender, requestedApiBase, 'cvnet', (apiBase, fetchFn, onSession) =>
-        runCVNetSignIn({
+      return signIn(sender, requestedApiBase, 'cvnet', (apiBase, fetchFn, onSession) => {
+        const pinnedPolicy = resolveCVNetOAuthPolicy(apiBase, oauthPolicy);
+        const pinnedAuthorizeOrigin = pinnedPolicy
+          ? new URL(pinnedPolicy.authorizeEndpoint).origin
+          : null;
+        return runCVNetSignIn({
           apiBase,
           intent: options.intent,
           serviceInviteCode: options.serviceInviteCode,
@@ -1580,8 +1579,12 @@ export function registerSSOIPC(): void {
             } catch {
               throw new Error('sso_initiate_failed');
             }
-            const isDevAllowed = allowedDevOrigin !== null && parsed.origin === allowedDevOrigin;
-            if (parsed.protocol !== 'https:' && !isDevAllowed) {
+            if (pinnedAuthorizeOrigin === null || parsed.origin !== pinnedAuthorizeOrigin) {
+              throw new Error('sso_initiate_failed');
+            }
+            const isLoopbackDev =
+              pinnedPolicy?.allowInsecureDevAuthorize === true && parsed.protocol === 'http:';
+            if (parsed.protocol !== 'https:' && !isLoopbackDev) {
               throw new Error('sso_initiate_failed');
             }
             await shell.openExternal(parsed.toString());
@@ -1589,8 +1592,8 @@ export function registerSSOIPC(): void {
           startLoopback,
           cvnetTokenCall,
           verifyIdToken: verifyCVNetIDToken,
-        })
-      );
+        });
+      });
     },
     { refusal: rejectUntrusted('sso:cvnetSignIn') }
   );

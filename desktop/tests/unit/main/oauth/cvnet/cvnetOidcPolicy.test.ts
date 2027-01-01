@@ -105,6 +105,12 @@ describe('resolveCVNetOAuthPolicy', () => {
         devCvnetAuthorizeOrigin: 'http://127.0.0.1:5173/extra',
       })
     ).toBeNull();
+    expect(
+      resolveCVNetOAuthPolicy(SELF_HOSTED, {
+        isPackaged: false,
+        devCvnetAuthorizeOrigin: 'http://evil.example:5173',
+      })
+    ).toBeNull();
   });
 });
 
@@ -149,9 +155,15 @@ describe('validateCVNetInitiateResponse', () => {
     expect(
       validateCVNetInitiateResponse(buildValidInit({ client_id: 'bad\nclient' }), policy, expected)
     ).toBeNull();
-    expect(validateCVNetInitiateResponse(buildValidInit({ client_id: '' }), policy, expected)).toBe(
-      null
-    );
+    expect(
+      validateCVNetInitiateResponse(buildValidInit({ client_id: '' }), policy, expected)
+    ).toBeNull();
+    expect(
+      validateCVNetInitiateResponse(buildValidInit({ state: 'bad\nstate' }), policy, expected)
+    ).toBeNull();
+    expect(
+      validateCVNetInitiateResponse(buildValidInit({ nonce: 'x'.repeat(513) }), policy, expected)
+    ).toBeNull();
   });
 
   it('rejects disallowed scopes and missing openid', () => {

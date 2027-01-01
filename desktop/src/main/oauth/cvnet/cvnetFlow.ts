@@ -97,7 +97,7 @@ async function postInitiate(
   ceremony: Ceremony,
   redirectUri: string,
   codeChallenge: string,
-  signal: AbortSignal
+  cancelSignal: AbortSignal
 ): Promise<CVNetInitiateResponse> {
   const payload: Record<string, string> = {
     intent: deps.intent,
@@ -107,7 +107,10 @@ async function postInitiate(
   if (deps.intent === 'create' && deps.serviceInviteCode) {
     payload.service_invite_code = deps.serviceInviteCode;
   }
-  const reqSignal = authRequestSignal(signal);
+  // Use a non-cancel-aborted signal so a cancellation/deadline arriving while
+  // /initiate is in flight still yields `init.state` for best-effort /cancel
+  // release of any reserved invite code (matching ssoFlowShared.trackInvite).
+  const reqSignal = authRequestSignal(new AbortController().signal);
   let res: Response;
   try {
     res = await ceremony.fetchFn(`${ceremony.apiOrigin}/api/v1/auth/sso/cvnet/initiate`, {
@@ -120,7 +123,7 @@ async function postInitiate(
       signal: reqSignal,
     });
   } catch {
-    if (signal.aborted) throw new CVNetFlowError('sso_cancelled', 'initiate');
+    if (cancelSignal.aborted) throw new CVNetFlowError('sso_cancelled', 'initiate');
     throw new CVNetFlowError('cvnet_unavailable', 'initiate');
   }
   if (res.status === 429) throw new CVNetFlowError('sso_rate_limited', 'initiate');
@@ -128,8 +131,10 @@ async function postInitiate(
   if (!res.ok) {
     throw new CVNetFlowError(await refusalCode(res, reqSignal, 'sso_initiate_failed'), 'initiate');
   }
-  const body = (await readAuthJson(res, reqSignal)) as Partial<CVNetInitiateResponse>;
+  const body = (await readAuthJson(res, reqSignal)) as Partial<CVNetInitiateResponse> | null;
   if (
+    !body ||
+    typeof body !== 'object' ||
     typeof body.auth_url !== 'string' ||
     typeof body.state !== 'string' ||
     typeof body.nonce !== 'string' ||

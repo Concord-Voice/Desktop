@@ -252,4 +252,64 @@ describe('runCVNetSignIn', () => {
       code: 'sso_session_rejected',
     });
   });
+
+  it('returns sso_initiate_failed on HTTP 200 null body from /initiate', async () => {
+    const { deps, cancelCalls } = makeDeps();
+    deps.controlPlaneFetch = vi
+      .fn()
+      .mockResolvedValue(
+        new Response('null', { status: 200, headers: { 'content-type': 'application/json' } })
+      ) as unknown as typeof fetch;
+    expect(await runCVNetSignIn(deps)).toEqual({
+      kind: 'error',
+      code: 'sso_initiate_failed',
+    });
+    expect(cancelCalls).toHaveLength(0);
+  });
+
+  it('still calls /cancel when cancelled while /initiate is in flight', async () => {
+    const { cancelActiveCVNetFlow } = await import('@/main/oauth/cvnet/cvnetFlow');
+    const cancelCalls: Array<{ binding: string | null; body: unknown }> = [];
+    const deps = makeDeps().deps;
+    deps.controlPlaneFetch = vi.fn(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = String(input);
+        const reqBody = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {};
+        const headers = new Headers(init?.headers);
+        if (url.endsWith('/initiate')) {
+          cancelActiveCVNetFlow();
+          return new Response(
+            JSON.stringify({
+              intent: reqBody.intent,
+              issuer: `${HOSTED_CVNET_OP_API_ORIGIN}${CVNET_OIDC_ISSUER_PATH}`,
+              token_endpoint: `${HOSTED_CVNET_OP_API_ORIGIN}${CVNET_OIDC_ISSUER_PATH}/token`,
+              client_id: CLIENT_ID,
+              state: STATE,
+              nonce: NONCE,
+              scope: 'openid email',
+              auth_url: makeAuthUrl(String(reqBody.code_challenge)),
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/cancel')) {
+          cancelCalls.push({
+            binding: headers.get('X-Concord-SSO-Client-Binding'),
+            body: reqBody,
+          });
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      }
+    ) as unknown as typeof fetch;
+
+    expect(await runCVNetSignIn(deps)).toEqual({
+      kind: 'error',
+      code: 'sso_cancelled',
+    });
+    expect(cancelCalls).toHaveLength(1);
+    expect(cancelCalls[0].body).toEqual({ state: STATE });
+  });
 });

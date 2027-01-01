@@ -311,13 +311,15 @@ suppressed on self-hosted connections.
   when creating an account on an invite-gated server.
 - **Main-process OIDC PKCE (`desktop/src/main/oauth/cvnet/`):** `sso:cvnetSignIn`
   (`app-global-mutate`) is restricted to `selfhost` connections and rejects
-  `serviceInviteCode` on `sign_in`. OpenID Provider endpoints (`issuer`, `token_endpoint`,
-  `jwks_uri`, `authorization_endpoint`) are pinned to Concord Voice's origin; the
+  `serviceInviteCode` on `sign_in`; `sso:cvnetCancel` is `connection-bound`
+  (owner-only). `sso:completeRegistration` and `sso:completeMFA` accept `cvnet`.
+  OpenID Provider endpoints (`issuer`, `token_endpoint`, `jwks_uri`,
+  `authorization_endpoint`) are pinned to Concord Voice's origin; the
   authorization-code exchange is cookie-less with no `client_secret`, and ID tokens are
-  verified locally with `ES384`, exact `iss`/`aud`/`azp`, constant-time `nonce`, `sub`,
-  and `jti`. Any failure or cancellation after `/initiate` sends a best-effort
-  `POST /api/v1/auth/sso/cvnet/cancel` to release server-side invite reservations.
-  Account linking (`sso:completeLink`) is never permitted for `cvnet`.
+  verified locally with `ES384`, required `exp`/`iat`, exact `iss`/`aud`/`azp`,
+  constant-time `nonce`, `sub`, and `jti`. Any failure or cancellation after `/initiate`
+  sends a best-effort `POST /api/v1/auth/sso/cvnet/cancel` to release server-side invite
+  reservations. Account linking (`sso:completeLink`) is never permitted for `cvnet`.
 - **Existing-account fallback:** When a `create` attempt matches an existing linked
   account on the self-hosted server, the server sets `existing_account_fallback: true`
   and Desktop surfaces a non-blocking status notice on both the MFA challenge and
@@ -327,7 +329,9 @@ suppressed on self-hosted connections.
   that releases the main-process credential reservation and returns to sign-in without
   reloading the app. For CVNet registrations, `ageAcknowledged: true` is forwarded when
   `AGE_POLICY=enabled`, empty email addresses are supported when `EMAIL_POLICY=disabled`,
-  and expired tokens or rejected invite codes route back to `CVNetSSOConsent`.
+  rejected invite codes (`service_invite_invalid`) route back to `CVNetSSOConsent`
+  immediately, and expired tokens (`sso_token_invalid`) route back there when the user
+  clicks **Sign in with Concord Voice again**.
 
 ## TLS Modes
 
