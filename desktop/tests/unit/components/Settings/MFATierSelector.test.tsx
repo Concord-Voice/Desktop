@@ -729,7 +729,7 @@ describe('MFATierSelector', () => {
 
   it('shows hardened mode toggle for active last-resort tier', () => {
     render(<MFATierSelector {...defaultProps} activeMethods={['totp', 'email']} />);
-    expect(screen.getByText(/Hardened Mode/)).toBeInTheDocument();
+    expect(screen.getByText('Hardened Mode')).toBeInTheDocument();
   });
 
   // SMS is not offered yet: the server refuses SMS enrolment outside dev/test.
@@ -788,6 +788,43 @@ describe('MFATierSelector', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent(
       'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.'
     );
+  });
+
+  it('keeps Hardened Mode off and disabled when phone verification is disabled on the server', () => {
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email', 'sms']}
+        emailPhoneHardened
+      />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.getByText(
+        'Hardened Mode stays off while phone verification is disabled on this server.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disable email verification' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Email recovery only' })).toBeEnabled();
+  });
+
+  it('defaults Hardened Mode to off and opens confirmation dialog when toggled on with phone and email enabled', () => {
+    render(
+      <MFATierSelector
+        {...defaultProps}
+        activeMethods={['totp', 'email', 'sms']}
+        phoneMfaSetup={<div>Phone verification</div>}
+        phoneEnrolled
+        emailPhoneHardened={false}
+      />
+    );
+    const toggle = screen.getByRole('checkbox', { name: 'Hardened Mode' });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeEnabled();
+    fireEvent.click(toggle);
+    expect(screen.getByRole('dialog', { name: 'Enable Hardened Mode' })).toBeInTheDocument();
   });
 
   it('shows recovery-only preview text for eligible but inactive tiers', () => {

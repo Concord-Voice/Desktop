@@ -40,6 +40,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ### Fixed
 
+- **MFA:** Hardened Mode now stays off and disabled while phone verification is disabled on the server, without locking email disable or recovery-only controls on a stale pairing flag.
 - **Airspace:** Preserved `capabilities.airspaceSupported` when syncing `/api/v1/service/descriptor` into renderer capabilities so Explore Airspace and server directory settings stay visible after reload.
 
 ## [1.0.0] - 2027-01-01

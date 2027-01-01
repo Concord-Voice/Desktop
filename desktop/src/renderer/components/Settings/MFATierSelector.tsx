@@ -675,21 +675,24 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     (hasTotp ? 1 : 0) + (hasWebauthn ? Math.max(1, webauthnCredentials.length) : 0);
   const isSoleRealFactor = realFactorCount === 1;
   const independent = emailPhoneHardened !== undefined;
+  const phoneAvailableOnServer = Boolean(phoneMfaSetup);
+  const effectiveHardened = phoneAvailableOnServer && emailPhoneHardened === true;
   const pairReady =
     independent &&
     hasRealMFA &&
     hasEmail &&
     phoneEnrolled === true &&
-    !!phoneMfaSetup &&
+    phoneAvailableOnServer &&
     !recoveryOnlyMethods.includes('email') &&
     !recoveryOnlyMethods.includes('sms');
   function hardenedHint() {
-    if (emailPhoneHardened)
+    if (!phoneAvailableOnServer)
+      return 'Hardened Mode stays off while phone verification is disabled on this server.';
+    if (effectiveHardened)
       return 'Enter your email code, then your phone code. Other sign-in options stay available. Turn off Hardened Mode before removing either method or using it for recovery only.';
     if (pairReady)
       return 'Combine email and phone into one sign-in option. Enter the email code first, then the phone code. Other methods stay available. Recovery requires both codes.';
     if (!independent) return 'This server does not support paired sign-in.';
-    if (!phoneMfaSetup) return 'Enable both email and phone verification to use Hardened Mode.';
     if (!hasRealMFA) return 'Enable a Standard or higher MFA method first.';
     if (!hasEmail) return 'Set up email verification first.';
     if (phoneEnrolled !== true) return 'Set up phone verification first.';
@@ -926,8 +929,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <button
             type="button"
             className="btn btn-xs btn-danger"
-            disabled={emailPhoneHardened}
-            aria-describedby={emailPhoneHardened ? 'mfa-hardened-hint' : undefined}
+            disabled={effectiveHardened}
+            aria-describedby={effectiveHardened ? 'mfa-hardened-hint' : undefined}
             onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget: 'email' })}
           >
             Disable email verification
@@ -999,7 +1002,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 hasWebauthn={hasWebauthn}
                 emailEnabled={hasEmail}
                 phoneEnabled={phoneEnrolled === true}
-                emailPhoneHardened={emailPhoneHardened === true}
+                emailPhoneHardened={effectiveHardened}
                 onRename={onRenameTOTP}
                 onRevoke={onResetTOTP && (() => setActionModal({ type: 'reset-totp' }))}
                 onRefreshMFAStatus={onRefreshMFAStatus}
@@ -1077,7 +1080,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
             {/* On newer servers only a confirmed legacy SMS-only entry needs this action.
                 Email and enrolled phones have their own removal controls. */}
             {tier.level === 'last-resort' &&
-              (!independent || (disableTarget === 'sms' && !emailPhoneHardened)) &&
+              (!independent || (disableTarget === 'sms' && !effectiveHardened)) &&
               isActive &&
               onDisableEmailSms &&
               canDisableEmailSms && (
@@ -1106,7 +1109,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               ))}
 
             {onToggleRecoveryOnly &&
-              !emailPhoneHardened &&
+              !effectiveHardened &&
               recoveryMethods.map((method) => {
                 const label = recoveryLabel(isPhoneTier, method);
                 const hintId = `mfa-recovery-hint-${method}`;
@@ -1141,14 +1144,14 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                   <span id="mfa-hardened-hint" className="mfa-recovery-only-hint">
                     {hardenedHint()}
                     {recoveryHardened &&
-                      !emailPhoneHardened &&
+                      !effectiveHardened &&
                       phoneEnrolled === true &&
                       ' Your existing recovery policy still requires both codes.'}
                   </span>
                 </div>
                 <ToggleSwitch
-                  checked={emailPhoneHardened === true}
-                  disabled={!emailPhoneHardened && !pairReady}
+                  checked={effectiveHardened}
+                  disabled={!phoneAvailableOnServer || (!effectiveHardened && !pairReady)}
                   onChange={(checked) =>
                     setActionModal({ type: 'toggle-hardened', toggleValue: checked })
                   }
