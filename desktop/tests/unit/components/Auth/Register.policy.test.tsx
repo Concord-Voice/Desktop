@@ -192,6 +192,50 @@ describe('Register self-hosted policies', () => {
     expect(useUserStore.getState().user?.username).toBe('alice_local');
   });
 
+  it('saves the encryption keys under the credential it just stored', async () => {
+    vi.mocked(globalThis.electron!.storeRefreshToken!).mockResolvedValueOnce(7);
+    setSelfHostedDescriptor({
+      emailPolicy: 'disabled',
+      agePolicy: 'disabled',
+      serviceInviteRequired: false,
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        pending_verification: false,
+        access_token: 'access-tok-1',
+        refresh_token: 'refresh-tok-1',
+        session_id: 'sess-1',
+        mfa_setup_required: false,
+        user: {
+          id: '00000000-0000-0000-0000-000000000099',
+          username: 'alice_local',
+          has_email: false,
+          email_verified: false,
+          mfa_setup_required: false,
+        },
+      }),
+    });
+    const onDirectSuccess = vi.fn();
+    render(
+      <Register
+        onBack={vi.fn()}
+        onSuccess={vi.fn()}
+        onDirectSuccess={onDirectSuccess}
+        onSwitchToLogin={vi.fn()}
+      />
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/username/i), 'alice_local');
+    await user.type(screen.getByLabelText(/^password$/i), 'Str0ng!Passphrase#2026');
+    await user.type(screen.getByLabelText(/confirm password/i), 'Str0ng!Passphrase#2026');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    await waitFor(() => expect(onDirectSuccess).toHaveBeenCalled());
+    // The main process refuses keys that name no owner, so the restart would ask for a new sign-in.
+    expect(globalThis.electron!.storeE2EEKeysIfOwner).toHaveBeenCalledWith(expect.anything(), 7);
+  });
+
   it('requires service invite code when serviceInviteRequired is true', async () => {
     setSelfHostedDescriptor({
       emailPolicy: 'optional',

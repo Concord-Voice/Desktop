@@ -46,7 +46,9 @@ Concord Voice 1.0 is here: private text, voice, video and screen sharing for Win
 
 ### Fixed
 
+- **Self-hosting:** Passkey setup and passkey sign-in now stay available on servers that support them.
 - **Self-hosting:** An account without an email address no longer lands on "Verify your email" after the app restarts. The app now waits for the server's email rule before it decides.
+- **Self-hosting:** After you create an account on a server that does not verify email addresses, the first restart no longer asks you to sign in again to unlock your messages.
 - **Voice:** Calls on self-hosted servers now connect on networks that block UDP. The app reaches the server's own relay over TCP and TLS, on the two fixed relay ports only.
 - **Sign up:** "Create Account" now reacts to the first click. The "Passwords match" line appears while you type, so it no longer moves the button as you press it.
 - **Self-hosting:** Signing up with Google or Apple now works on servers that need an invite code. The app sends the code you enter, and tells you when it is missing, wrong or already used.
