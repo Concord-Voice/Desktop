@@ -34,6 +34,7 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ### Added
 
+- **Self-hosting:** Added unified cross-service navigation for communities and direct messages across Concord Voice and self-hosted connections, with owning-service badges, offline indicators, and click-to-switch notifications.
 - **Self-hosting:** Added **Sign in with Concord Voice** and **Create account with Concord Voice** on self-hosted servers that enable Concord Voice sign-in, with a consent screen explaining what is shared. First-time SSO passphrase setup also now has a **Cancel** button so you can leave without reloading the app.
 
 ## [1.0.0] - 2027-01-01

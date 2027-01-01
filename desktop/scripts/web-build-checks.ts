@@ -15,8 +15,10 @@ import { renderHostedHeaders } from './web-headers';
  * 2026-12-28: self-hosted service identity and compatibility negotiation (Self-Hosted#112) crossed 940,000 bytes (measured 944,987 bytes).
  * 2026-12-30: split sign-in credential crossed 950,000 bytes on Linux CI (measured 950,089 bytes).
  *   Loading the provider sign-up and link screens on demand made the download larger, not smaller.
+ * 2027-01-01: unified service-owned DMs and communities (Desktop#89) crossed 960,000 bytes on
+ *   Linux CI (measured 960,401 bytes).
  */
-export const INITIAL_GZIP_BUDGET_BYTES = 960_000;
+export const INITIAL_GZIP_BUDGET_BYTES = 970_000;
 
 const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
 

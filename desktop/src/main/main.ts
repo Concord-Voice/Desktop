@@ -37,6 +37,7 @@ import {
   setTrayOwner,
   trayActionTarget,
 } from './ipc/trayStatus';
+import { registerPresentationIpc } from './ipc/presentation';
 import { TRAY_ACTION } from '../shared/trayStatus';
 import {
   audiocapMachineCapability,
@@ -2459,6 +2460,31 @@ app.whenReady().then(async () => {
   // 20/s bucket per connection + exact shape; each connection's snapshot is kept, and the
   // tray shows trayOwner()'s or, with none, the foreground connection's (#86 B1).
   registerTrayStatusIpc();
+  // Unified owner-tagged presentation index (Desktop#89, contract v55): bounded
+  // display metadata stamped in main + OS-click-only background notification routing.
+  registerPresentationIpc({
+    activateConnection,
+    focusShellWindow: () => {
+      const win = shellWindow();
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    },
+    readServiceLabel: (service) => {
+      if (service.kind === 'saas') return 'Concord Voice';
+      const customLabel = readProfileLabel(service.origin);
+      if (customLabel) return customLabel;
+      if (service.descriptor?.service.displayName) return service.descriptor.service.displayName;
+      try {
+        return new URL(service.origin).host;
+      } catch {
+        return 'Self-hosted';
+      }
+    },
+    sendToConnection,
+    broadcast: broadcastToPrimaries,
+  });
   // NO TLS certificate pinning on api.concordvoice.chat — deliberate, do not
   // re-add (#658 reverted). Cloudflare serves that host from a MANAGED edge
   // certificate that it rotates on its own schedule with a NEW keypair. The pin

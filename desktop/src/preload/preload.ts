@@ -44,8 +44,24 @@ import {
   type LinkPreviewFetchRequest,
   type LinkPreviewFetchResult,
 } from '../shared/linkPreview';
+import {
+  PRESENTATION_ACTIVATE_TARGET,
+  PRESENTATION_GET_SNAPSHOT,
+  PRESENTATION_NAVIGATE,
+  PRESENTATION_NOTIFY,
+  PRESENTATION_PUBLISH,
+  PRESENTATION_UPDATED,
+  validatePresentationNavigateEvent,
+  validatePresentationSnapshot,
+  type PresentationActivateTarget,
+  type PresentationNavigateEvent,
+  type PresentationNotifyPayload,
+  type PresentationPublishPayload,
+  type PresentationSnapshot,
+} from '../shared/presentationIndex';
 
-// The ONLY runtime local imports in this file (the four below and `connectionIdentity`). `scripts/build-preload.mjs`
+// The ONLY runtime local imports in this file (the four below, `connectionIdentity`,
+// and `presentationIndex`). `scripts/build-preload.mjs`
 // runs esbuild with `bundle: true, external: ['electron']`, so all four are
 // inlined into `dist/preload/preload.js` rather than becoming a `require` — which
 // is what keeps `tests/integration/preload-sandbox-contract.test.ts` green.
@@ -268,6 +284,44 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('connection:clearSignIn', serviceId) as Promise<ConnectionMutationResult>,
     forget: (serviceId: string) =>
       ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
+  },
+
+  // Desktop #89 (contract v55). Display-only cross-service presentation index.
+  presentation: {
+    publish: (payload: PresentationPublishPayload) =>
+      ipcRenderer.invoke(PRESENTATION_PUBLISH, payload) as Promise<boolean>,
+    getSnapshot: () =>
+      ipcRenderer.invoke(PRESENTATION_GET_SNAPSHOT) as Promise<PresentationSnapshot>,
+    activateTarget: (target: PresentationActivateTarget) =>
+      ipcRenderer.invoke(PRESENTATION_ACTIVATE_TARGET, target) as Promise<boolean>,
+    notify: (payload: PresentationNotifyPayload) =>
+      ipcRenderer.invoke(PRESENTATION_NOTIFY, payload) as Promise<boolean>,
+    onUpdated: (callback: (snapshot: PresentationSnapshot) => void) => {
+      let subscribed = true;
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        if (!subscribed) return;
+        const snapshot = validatePresentationSnapshot(data);
+        if (snapshot !== null) callback(snapshot);
+      };
+      ipcRenderer.on(PRESENTATION_UPDATED, handler);
+      return () => {
+        subscribed = false;
+        ipcRenderer.removeListener(PRESENTATION_UPDATED, handler);
+      };
+    },
+    onNavigate: (callback: (event: PresentationNavigateEvent) => void) => {
+      let subscribed = true;
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        if (!subscribed) return;
+        const nav = validatePresentationNavigateEvent(data);
+        if (nav !== null) callback(nav);
+      };
+      ipcRenderer.on(PRESENTATION_NAVIGATE, handler);
+      return () => {
+        subscribed = false;
+        ipcRenderer.removeListener(PRESENTATION_NAVIGATE, handler);
+      };
+    },
   },
 
   // Split login credential (contract v51). A missing namespace means a shell that cannot
@@ -1121,6 +1175,16 @@ export interface ElectronAPI {
     setLabel?: (serviceId: string, label: string | null) => Promise<ConnectionMutationResult>;
     clearSignIn?: (serviceId: string) => Promise<ConnectionMutationResult>;
     forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
+  };
+
+  /** Desktop #89 (contract v55): optional cross-service presentation index bridge. */
+  presentation?: {
+    publish: (payload: PresentationPublishPayload) => Promise<boolean>;
+    getSnapshot: () => Promise<PresentationSnapshot>;
+    activateTarget: (target: PresentationActivateTarget) => Promise<boolean>;
+    notify: (payload: PresentationNotifyPayload) => Promise<boolean>;
+    onUpdated: (callback: (snapshot: PresentationSnapshot) => void) => () => void;
+    onNavigate: (callback: (event: PresentationNavigateEvent) => void) => () => void;
   };
 
   /** Split login credential (contract v51): absent on an older shell. */

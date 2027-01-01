@@ -164,6 +164,14 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'app:setBadgeCount': 'connection-bound',
   'app:flashFrame': 'connection-bound',
   'app:focusWindow': 'app-global-mutate',
+  // Desktop #89 (contract v55): unified owner-tagged presentation index. Background
+  // views publish their own bounded display metadata, read the display-only snapshot,
+  // and request OS notifications (main stamps the owner and activates only on click).
+  // Activating/switching to another service's target is foreground-only.
+  'presentation:publish': 'connection-bound',
+  'presentation:getSnapshot': 'connection-bound',
+  'presentation:activateTarget': 'app-global-mutate',
+  'presentation:notify': 'connection-bound',
   'spa:requestSelfHeal': 'connection-bound',
   // Contract v43: the security-key window is a modal child of the shared shell, so a
   // hidden connection must not raise it over the visible one. Cancel is owner-only, so a

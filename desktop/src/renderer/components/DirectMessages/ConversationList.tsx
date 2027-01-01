@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useId } from 'react';
+import { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react';
 import {
   MessageSquare,
   Users,
@@ -9,6 +9,10 @@ import {
   Volume2,
   WifiOff,
 } from 'lucide-react';
+import { bootConnection } from '../../services/system/bootConnection';
+import { selectForeignDMs, usePresentationStore } from '../../stores/ui/presentationStore';
+import { mergeAndSortConversations } from './unifiedConversations';
+import type { PresentationDmEntry } from '../../../shared/presentationIndex';
 import {
   useDMStore,
   type DMConversation,
@@ -667,6 +671,63 @@ const ConversationItem: React.FC<ConversationItemProps> = ({
   );
 };
 
+const ForeignConversationItem: React.FC<{
+  entry: PresentationDmEntry;
+  compact: boolean;
+  onActivate: (entry: PresentationDmEntry) => void;
+}> = ({ entry, compact, onActivate }) => {
+  const showUnread = entry.unreadCount > 0 && !entry.muted;
+  const boundedUnread = entry.unreadCount > 99 ? '99+' : entry.unreadCount;
+  const initial = entry.name.charAt(0).toUpperCase() || '?';
+  const offlineSuffix = entry.state === 'offline' ? ' (offline)' : '';
+  const ariaLabel = `${entry.name} on ${entry.serviceLabel}${offlineSuffix}`;
+
+  return (
+    <button
+      type="button"
+      className={`conversation-item conversation-item--foreign${compact ? ' conversation-item--compact' : ''}${entry.state === 'offline' ? ' offline' : ''}`}
+      data-service-id={entry.serviceId}
+      data-offline={entry.state === 'offline' ? 'true' : undefined}
+      aria-label={ariaLabel}
+      onClick={() => onActivate(entry)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <div className={`conversation-avatar${entry.isGroup ? ' group' : ''}`}>
+        {entry.isGroup ? (
+          <Users size={18} aria-hidden="true" />
+        ) : (
+          <span className="conversation-avatar-initial">{initial}</span>
+        )}
+      </div>
+      {!compact && (
+        <div className="conversation-info">
+          <div className="conversation-header">
+            <span className="conversation-name">{entry.name}</span>
+            <span className="conversation-service-badge">{entry.serviceLabel}</span>
+          </div>
+          <div className="conversation-preview-row">
+            {entry.state === 'offline' && (
+              <span className="conversation-offline-indicator">
+                <WifiOff size={12} aria-hidden="true" />
+                Offline
+              </span>
+            )}
+            {showUnread && <span className="conversation-unread-badge">{boundedUnread}</span>}
+          </div>
+        </div>
+      )}
+    </button>
+  );
+};
+
+function getLocalServiceId() {
+  const boot = bootConnection();
+  return boot.mode === 'connection' ? boot.identity.serviceId : null;
+}
+
 const ConversationList: React.FC<ConversationListProps> = ({
   compact = false,
   selectedThreadId,
@@ -1025,13 +1086,33 @@ const ConversationList: React.FC<ConversationListProps> = ({
 
   // Separate personal thread from regular conversations
   const personalThread = conversations.find((c) => c.isPersonal);
+  const localServiceId = getLocalServiceId();
+  const presentationSnapshot = usePresentationStore((s) => s.snapshot);
+  const foreignDMs = useMemo(
+    () => selectForeignDMs(presentationSnapshot, localServiceId),
+    [presentationSnapshot, localServiceId]
+  );
 
-  const filtered = conversations
-    .filter((c) => !c.isPersonal)
-    .filter((c) =>
-      getConversationName(c, currentUserId).toLowerCase().includes(search.toLowerCase())
-    );
+  const unifiedRows = useMemo(
+    () =>
+      mergeAndSortConversations({
+        localConversations: conversations,
+        foreignDms: foreignDMs,
+        localServiceId,
+        currentUserId,
+        searchQuery: search,
+      }),
+    [conversations, foreignDMs, localServiceId, currentUserId, search]
+  );
   const activeSearchAnchor = compact && searchAnchor?.isConnected ? searchAnchor : null;
+
+  const handleForeignDmClick = useCallback((entry: PresentationDmEntry) => {
+    void globalThis.electron?.presentation?.activateTarget({
+      serviceId: entry.serviceId,
+      kind: 'dm',
+      entityId: entry.id,
+    });
+  }, []);
 
   const handleOpenPersonalThread = async () => {
     try {
@@ -1179,29 +1260,43 @@ const ConversationList: React.FC<ConversationListProps> = ({
       </button>
       <div className="personal-thread-divider" />
 
-      {filtered.length === 0
+      {unifiedRows.length === 0
         ? !compact && (
             <div className="conversation-list-empty">
               <MessageSquare size={32} />
               <p>No conversations yet</p>
             </div>
           )
-        : filtered.map((conv) => (
-            <ConversationItem
-              key={conv.id}
-              conv={conv}
-              compact={compact}
-              currentUserId={currentUserId}
-              friends={friends}
-              muted={isEntryCurrentlyMuted(mutedDMs.get(conv.id))}
-              hasDraft={Boolean(drafts[conv.id])}
-              decryptedPreview={decryptedPreviews[conv.id]}
-              selected={selectedThreadId === conv.id}
-              onSelectThread={onSelectThread}
-              onOpenContextMenu={setContextMenu}
-              onParticipantClick={handleCallParticipantClick}
-            />
-          ))}
+        : unifiedRows.map((row) => {
+            if (row.kind === 'local') {
+              const conv = row.conversation;
+              return (
+                <ConversationItem
+                  key={row.key}
+                  conv={conv}
+                  compact={compact}
+                  currentUserId={currentUserId}
+                  friends={friends}
+                  muted={isEntryCurrentlyMuted(mutedDMs.get(conv.id))}
+                  hasDraft={Boolean(drafts[conv.id])}
+                  decryptedPreview={decryptedPreviews[conv.id]}
+                  selected={selectedThreadId === conv.id}
+                  onSelectThread={onSelectThread}
+                  onOpenContextMenu={setContextMenu}
+                  onParticipantClick={handleCallParticipantClick}
+                />
+              );
+            }
+
+            return (
+              <ForeignConversationItem
+                key={row.key}
+                entry={row.entry}
+                compact={compact}
+                onActivate={handleForeignDmClick}
+              />
+            );
+          })}
       <CreateGroupModal isOpen={isCreateGroupOpen} onClose={() => setIsCreateGroupOpen(false)} />
       {contextMenuElement}
 

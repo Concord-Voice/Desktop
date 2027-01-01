@@ -58,7 +58,11 @@ describe('IPC contract numbers', () => {
     // v53 adds an optional `rejected` field to the `auth:refreshToken` result.
     // v54 (Desktop#90) adds `sso:cvnetSignIn` and `sso:cvnetCancel` for consented
     // service-scoped CVNet SSO on self-hosted connections; `SPA_MIN_CONTRACT` stays 51.
-    expect(IPC_CONTRACT_VERSION).toBe(54);
+    // v55 (Desktop#89) adds `presentation:publish`, `presentation:getSnapshot`,
+    // `presentation:activateTarget`, `presentation:notify`, and the
+    // `presentation:updated` / `presentation:navigate` pushes for unified
+    // owner-tagged cross-service navigation; `SPA_MIN_CONTRACT` stays 51.
+    expect(IPC_CONTRACT_VERSION).toBe(55);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

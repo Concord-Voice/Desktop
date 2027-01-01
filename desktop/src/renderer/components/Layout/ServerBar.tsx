@@ -4,7 +4,18 @@ import { AuthenticatedMediaImage } from '../common/AuthenticatedMediaImage';
 import { createPortal } from 'react-dom';
 import ServerHoverTooltip from './ServerHoverTooltip';
 import { useNavigate, useLocation } from 'react-router';
-import { MessageSquare, Plus, ChevronLeft, ChevronRight, Compass } from 'lucide-react';
+import { MessageSquare, Plus, ChevronLeft, ChevronRight, Compass, WifiOff } from 'lucide-react';
+import {
+  entityCompositeKey,
+  type PresentationCommunityEntry,
+} from '../../../shared/presentationIndex';
+import { bootConnection } from '../../services/system/bootConnection';
+import {
+  selectAnyForeignUnreadDMs,
+  selectForeignCommunities,
+  selectOfflineServices,
+  usePresentationStore,
+} from '../../stores/ui/presentationStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import {
@@ -61,9 +72,22 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
   // epic #1029 close audit). The closure re-runs on re-render and its boolean
   // output keeps re-renders cheap.
   const mutedDMs = useNotificationPrefsStore((s) => s.mutedDMs);
-  const hasUnreadDMs = useDMStore((s) =>
+  const boot = bootConnection();
+  const localServiceId = boot.mode === 'connection' ? boot.identity.serviceId : null;
+  const presentationSnapshot = usePresentationStore((s) => s.snapshot);
+  const foreignCommunities = useMemo(
+    () => selectForeignCommunities(presentationSnapshot, localServiceId),
+    [presentationSnapshot, localServiceId]
+  );
+  const offlineServices = useMemo(
+    () => selectOfflineServices(presentationSnapshot),
+    [presentationSnapshot]
+  );
+  const hasLocalUnreadDMs = useDMStore((s) =>
     s.conversations.some((c) => c.unreadCount > 0 && !isEntryCurrentlyMuted(mutedDMs.get(c.id)))
   );
+  const hasUnreadDMs =
+    hasLocalUnreadDMs || selectAnyForeignUnreadDMs(presentationSnapshot, localServiceId);
   const serverVoiceCounts = useVoiceStore((s) => s.serverVoiceCounts);
   // Subscribe to the muted-servers map so this row re-renders when a mute
   // is toggled. We read entries inside the render closure (per-server) to
@@ -201,6 +225,16 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
     setHoveredServer(null); // Clear tooltip before the icon unmounts
     setActiveServer(server.id);
     if (location.pathname !== '/app') navigate('/app');
+  };
+
+  // Click foreign community owned by another live service
+  const handleForeignCommunityClick = (entry: PresentationCommunityEntry) => {
+    setStickyTooltip(null);
+    void globalThis.electron?.presentation?.activateTarget({
+      serviceId: entry.serviceId,
+      kind: 'community',
+      entityId: entry.id,
+    });
   };
 
   // Context menu
@@ -560,8 +594,11 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
               />
             );
 
+            const serverKey = localServiceId
+              ? entityCompositeKey(localServiceId, server.id)
+              : server.id;
             return (
-              <React.Fragment key={server.id}>
+              <React.Fragment key={serverKey}>
                 {ghostBefore && ghost}
                 <div
                   className={`server-bar-icon-wrapper ${draggingId === server.id ? 'dragging' : ''}`}
@@ -648,6 +685,66 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
               </React.Fragment>
             );
           })}
+
+          {/* Foreign service-owned communities (initials only; never fetch cross-origin media) */}
+          {foreignCommunities.map((entry) => {
+            const compositeKey = entityCompositeKey(entry.serviceId, entry.id);
+            const showUnreadDot = entry.unreadCount > 0 && !entry.muted;
+            const initial = entry.name.charAt(0).toUpperCase() || '?';
+            const badgeText = entry.serviceLabel.charAt(0).toUpperCase() || 'S';
+            const statusSuffix = entry.state === 'offline' ? ' (offline)' : '';
+            const mutedSuffix = entry.muted ? ' (muted)' : '';
+            const ariaLabel = `${entry.name} community on ${entry.serviceLabel}${mutedSuffix}${statusSuffix}`;
+
+            return (
+              <div
+                key={compositeKey}
+                className="server-bar-icon-wrapper server-bar-icon-wrapper--foreign"
+                style={{ width: baseIconSize, height: baseIconSize }}
+              >
+                <button
+                  type="button"
+                  className={`server-bar-icon server-bar-icon--foreign${entry.state === 'offline' ? ' offline' : ''}`}
+                  data-service-id={entry.serviceId}
+                  data-muted={entry.muted ? 'true' : undefined}
+                  data-offline={entry.state === 'offline' ? 'true' : undefined}
+                  style={{ width: baseIconSize, height: baseIconSize }}
+                  onClick={() => handleForeignCommunityClick(entry)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onMouseEnter={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setStickyTooltip({
+                      text: `${entry.name} · ${entry.serviceLabel}${statusSuffix}`,
+                      top: rect.bottom + 8,
+                      left: rect.left + rect.width / 2,
+                    });
+                  }}
+                  onMouseLeave={hideStickyTooltip}
+                  aria-label={ariaLabel}
+                >
+                  <span className="server-bar-icon-initial">{initial}</span>
+                </button>
+                {entry.kind === 'selfhost' && (
+                  <span
+                    className="server-bar-service-badge"
+                    aria-hidden="true"
+                    title={entry.serviceLabel}
+                  >
+                    {badgeText}
+                  </span>
+                )}
+                {showUnreadDot && <span className="server-bar-badge" />}
+                {entry.state === 'offline' && (
+                  <span className="server-bar-offline-dot" aria-hidden="true">
+                    <WifiOff size={9} />
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         {showRightArrow && (
@@ -674,6 +771,20 @@ const ServerBar: React.FC<ServerBarProps> = ({ onOpenActionModal, onContextMenu 
       />
 
       <div className="server-bar-sticky">
+        {offlineServices.length > 0 && (
+          <output
+            className="server-bar-offline-pill"
+            aria-label={`Offline services: ${offlineServices.map((s) => s.label).join(', ')}`}
+            title={`Offline: ${offlineServices.map((s) => s.label).join(', ')}`}
+          >
+            <WifiOff size={12} aria-hidden="true" />
+            <span className="server-bar-offline-pill-label">
+              {offlineServices.length === 1
+                ? `${offlineServices[0].label} offline`
+                : `${offlineServices.length} offline`}
+            </span>
+          </output>
+        )}
         {!airspaceUnsupported && (
           <button
             ref={airspaceBtnRef}

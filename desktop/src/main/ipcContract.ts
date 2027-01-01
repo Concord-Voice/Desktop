@@ -498,8 +498,34 @@ import type {
  *        `existingAccountFallback` on sign-in/MFA completion results.
  *        `sso:completeLink` continues to reject `'cvnet'`. Additive and
  *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
+ * - v55: Unified owner-tagged presentation index (Desktop#89). Adds
+ *        `presentation:publish` (`connection-bound`),
+ *        `presentation:getSnapshot` (`connection-bound`),
+ *        `presentation:activateTarget` (`app-global-mutate`),
+ *        `presentation:notify` (`connection-bound`), and the
+ *        `presentation:updated` / `presentation:navigate` main-to-renderer
+ *        pushes. Main stamps owning service identity and label onto bounded
+ *        display metadata and handles OS-click-only background notification
+ *        activation. Additive and feature-detected in the renderer, so
+ *        `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 54;
+export const IPC_CONTRACT_VERSION = 55;
+
+export type {
+  PresentationActivateTarget,
+  PresentationCommunityEntry,
+  PresentationDmEntry,
+  PresentationNavigateEvent,
+  PresentationNotifyPayload,
+  PresentationNotifyTarget,
+  PresentationPublishCommunity,
+  PresentationPublishDm,
+  PresentationPublishPayload,
+  PresentationServiceState,
+  PresentationServiceSummary,
+  PresentationSnapshot,
+  PresentationTargetKind,
+} from '../shared/presentationIndex';
 
 export type StageRegistrationE2EEKeysResult =
   { ok: true; registrationNonce: string } | { ok: false };
