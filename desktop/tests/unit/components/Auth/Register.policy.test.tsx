@@ -29,7 +29,14 @@ vi.stubGlobal('fetch', mockFetch);
 
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initializeFromDerivedKeys: vi.fn().mockResolvedValue(undefined),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue({
+      sessionKeys: {
+        wrappingKeyBase64: 'own-wk',
+        preferencesKeyBase64: 'own-pk',
+        wrappedPrivateKeyBase64: 'own-wpk', // pragma: allowlist secret
+      },
+    }),
+    // Another flow can replace the service's current keys, so a signup must save its own.
     getSessionKeys: vi.fn(() => ({
       wrappingKeyBase64: 'wk',
       preferencesKeyBase64: 'pk',
@@ -242,11 +249,12 @@ describe('Register self-hosted policies', () => {
 
     await waitFor(() => expect(onDirectSuccess).toHaveBeenCalled());
     // The main process refuses keys that name no owner, so the restart would ask for a new sign-in.
+    const ownKeys = expect.objectContaining({ wrappingKeyBase64: 'own-wk' });
     if (owner) {
-      expect(electron.storeE2EEKeysIfOwner).toHaveBeenCalledWith(expect.anything(), owner);
+      expect(electron.storeE2EEKeysIfOwner).toHaveBeenCalledWith(ownKeys, owner);
     } else {
       expect(electron.storeE2EEKeysIfOwner).not.toHaveBeenCalled();
-      expect(electron.storeE2EEKeys).toHaveBeenCalledWith(expect.anything());
+      expect(electron.storeE2EEKeys).toHaveBeenCalledWith(ownKeys);
     }
   });
 
