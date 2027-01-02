@@ -39,6 +39,26 @@ const LEFT_TEXT = 'Your password was not changed. Enter it again to verify it is
 
 const describeFailure = describeFailureWith(FAILED_TEXT);
 
+function validatePasswordForm(
+  currentPassword: string,
+  newPassword: string,
+  confirmPassword: string
+): PasswordFormErrors {
+  const errors: PasswordFormErrors = {};
+  if (!currentPassword) errors.currentPassword = 'Current password is required';
+  if (!newPassword) {
+    errors.newPassword = 'New password is required';
+  } else {
+    errors.newPassword = passwordProblem(newPassword) ?? undefined;
+  }
+  if (!confirmPassword) {
+    errors.confirmPassword = 'Please confirm your new password';
+  } else if (newPassword !== confirmPassword) {
+    errors.confirmPassword = 'Passwords do not match';
+  }
+  return errors;
+}
+
 const PasswordChangeForm: React.FC = () => {
   const changePassword = useUserStore((state) => state.changePassword);
   const user = useUserStore((state) => state.user);
@@ -226,19 +246,7 @@ const PasswordChangeForm: React.FC = () => {
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const errors: PasswordFormErrors = {};
-
-    if (!currentPassword) errors.currentPassword = 'Current password is required';
-    if (!newPassword) {
-      errors.newPassword = 'New password is required';
-    } else {
-      errors.newPassword = passwordProblem(newPassword) ?? undefined;
-    }
-    if (!confirmPassword) {
-      errors.confirmPassword = 'Please confirm your new password';
-    } else if (newPassword !== confirmPassword) {
-      errors.confirmPassword = 'Passwords do not match';
-    }
+    const errors = validatePasswordForm(currentPassword, newPassword, confirmPassword);
 
     if (Object.values(errors).some(Boolean)) {
       setPasswordErrors(errors);
