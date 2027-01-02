@@ -3,7 +3,7 @@ import {
   DEFAULT_SERVICE_PREFERENCES_V1,
   type ServicePreferencesDocumentV1,
   type ServicePreferencesValuesV1,
-} from '../../../shared/settingsOwnershipRegistry';
+} from '../../../shared/servicePreferencesTypes';
 
 export interface ServicePreferencesState {
   ownerKey: string | null;
