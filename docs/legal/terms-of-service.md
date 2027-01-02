@@ -1,12 +1,23 @@
 # Terms of Service
 
-**Effective Date:** November 30, 2026
+**Effective Date:** February 2, 2027 (Version 1.1; prior Version 1.0.1 effective November 30, 2026)
 
-**Last Updated:** December 4, 2026
+**Last Updated:** January 2, 2027
 
-**Version:** 1.0.1
+**Version:** 1.1
 
-**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026
+**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026 (Version 1.1 update pending founder approval)
+
+> **Notice of change:** Version 1.1 takes effect on **February 2, 2027**
+> (prior Version 1.0.1 remains in effect until that date), providing at
+> least thirty (30) days' advance notice of these material changes. It
+> incorporates our
+> [Community Policy](https://concordvoice.com/community-policy) by reference as
+> a condition of accessing and remaining permitted on the Concord Voice Network
+> (Hosted Service), documents the sole voluntary user-initiated E2EE reporting
+> exception (Section 3.6), reaffirms that standalone self-hosted deployments
+> are excluded (Section 9.3), and aligns law-enforcement referral and
+> termination terms (Sections 18, 22.4, and 24).
 
 ---
 
@@ -165,6 +176,22 @@ other people must be able to see them without holding your keys. These
 include your username, profile picture and banner, server names and
 icons, and the metadata described in Section 3.3.
 
+**3.6 Voluntary user-initiated content reporting.** Concord Voice receives
+readable message content only when a user voluntarily shares it — either
+by submitting an in-app content report under our
+[Community Policy](https://concordvoice.com/community-policy) or by
+emailing a description or screenshot through
+[Report Abuse](https://concordvoice.com/report-abuse). For in-app
+reports, opening the report dialog fetches and decrypts a bounded
+snapshot of recent messages **locally on your device** so you can review
+them; **only the messages you select** are transmitted over an encrypted
+connection to Trust & Safety for review (along with any optional
+screenshots you attach, with camera, device, and location metadata
+stripped). Concord Voice cannot request, compel, or remotely trigger
+client-side decryption. In-app reporting applies only to the Concord
+Voice Network (Hosted Service) and is not active on standalone
+self-hosted deployments (see Section 9.3).
+
 ---
 
 ## 4. Permitted Clients
@@ -255,7 +282,18 @@ refuse any and all current or future use of the Services.
 ## 6. Acceptable Use and Prohibited Activities
 
 You may not access or use the Services for any purpose other than that for
-which we make the Services available. As a user of the Services, you agree
+which we make the Services available. For the Concord Voice Network
+(the Hosted Service operated by Concord Voice LLC at concordvoice.chat and
+synced network services), our
+[Community Policy](https://concordvoice.com/community-policy) is
+incorporated into these Legal Terms by reference and sets out the behavioral
+rules, NSFW labeling standards, zero-tolerance prohibited content, voluntary
+reporting process, and report-abuse escalation ladders. Compliance with the
+Community Policy is a condition of accessing and remaining permitted on the
+Concord Voice Network. As stated in Section 9.3, the Community Policy does
+not apply to standalone self-hosted deployments.
+
+As a user of the Services, you agree
 not to:
 
 - systematically retrieve data or other content from the Services to
@@ -622,6 +660,13 @@ if and to the extent that:
   network, Airspace public directory, or authentication services); or
 - you separately interact with the Hosted Service (for example, by
   creating an account at concordvoice.chat).
+
+Our [Community Policy](https://concordvoice.com/community-policy) and
+network content-reporting pipeline apply **only** to the Concord Voice
+Network (Hosted Service) and do **not** apply to standalone self-hosted
+deployments that are not connected to Concord Voice hosted infrastructure.
+Concord Voice LLC has no visibility into, no remote kill switch for, and
+no enforcement jurisdiction over standalone self-hosted servers.
 
 ### 9.4 Commercial License for For-Profit and Government Self-Hosting
 
@@ -1004,13 +1049,32 @@ so, or where notification would jeopardize an active investigation as
 determined by the requesting authority.
 
 **18.5** Concord Voice does not voluntarily provide user data to law
-enforcement or government agencies absent valid legal process, except in
-cases involving an imminent threat to life or the physical safety of an
-individual, in which case Concord Voice may disclose information
-necessary to prevent harm at its discretion.
+enforcement or government agencies absent valid legal process, except:
+(a) in cases involving an imminent threat to life or the physical safety
+of an individual, in which case Concord Voice may disclose information
+necessary to prevent harm at its discretion; or (b) where a mandatory
+legal reporting duty applies (such as reporting apparent CSAM to NCMEC
+under 18 U.S.C. § 2258A).
 
-**18.6** If we publish a transparency report about legal process
-requests, our Privacy Policy says where to find it.
+**18.6** We publish annual transparency reports covering legal-process
+requests and aggregate, zero-PII Community Policy safety reporting metrics
+at
+[https://concordvoice.com/transparency](https://concordvoice.com/transparency).
+
+**18.7 Voluntary content reports and mandatory referrals.** Where a user
+voluntarily submits decrypted evidence through our in-app reporting tools
+under the [Community Policy](https://concordvoice.com/community-policy), we
+may preserve that submitted evidence and related metadata under a legal
+preservation hold and disclose it to authorities only in response to
+valid legal process, under a mandatory legal reporting duty (including
+reporting apparent CSAM to the National Center for Missing & Exploited
+Children [NCMEC] under 18 U.S.C. § 2258A), or in an imminent threat to
+life or physical safety — consistent with Section 18.5, the Community
+Policy, and our
+[Privacy Policy](https://concordvoice.com/privacy-policy). Where law
+enforcement advises that visible action would jeopardize an active
+investigation, we may delay visible platform enforcement until
+preservation is complete.
 
 ---
 
@@ -1123,8 +1187,9 @@ services accessed through links shared on the platform.
 **22.4** If you believe a user is sharing links to malicious, harmful,
 or illegal content, you may report it using Concord Voice's reporting
 tools. Concord Voice reserves the right to take action on reported
-content in accordance with our Acceptable Use Policy, subject to the
-limitations described in Section 3 regarding encrypted content.
+content in accordance with our
+[Community Policy](https://concordvoice.com/community-policy), subject to
+the limitations described in Section 3 regarding encrypted content.
 
 **22.5** The Services may also contain (or you may be sent via the Site
 or any Concord Voice client) links to other websites and to articles,
@@ -1216,6 +1281,15 @@ If we end a paid subscription and you have not breached these Legal
 Terms, we refund the part of your payment that covers the unused rest of
 the current billing period. If we end it because you breached these Legal
 Terms, we give no refund, except where the law requires one.
+
+Violations of our
+[Community Policy](https://concordvoice.com/community-policy) — including
+zero-tolerance prohibited content (Section 5 of the Community Policy) or
+severe or repeated malicious report abuse (Section 7.3 of the Community
+Policy) — may result in immediate, permanent, irreversible termination of
+your access to the Concord Voice Network. Termination from the Hosted
+Service does not affect any separate rights you may have to run a
+standalone self-hosted deployment under the CVSL (Section 9).
 
 ---
 
