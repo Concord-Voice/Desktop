@@ -56,6 +56,20 @@ function isValidWsTicket(t: unknown): t is string {
   return typeof t === 'string' && t.length > 0 && t.length <= MAX_TICKET_LEN && TICKET_RE.test(t);
 }
 
+async function readTicketErrorBody(ticketRes: Response): Promise<unknown> {
+  try {
+    const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
+    if (typeof clone.text === 'function') {
+      const raw = await clone.text();
+      return raw.length <= 64 * 1024 ? (JSON.parse(raw) as unknown) : null;
+    }
+    return await clone.json();
+  } catch {
+    // Non-JSON ticket failures remain ordinary reconnectable failures.
+    return null;
+  }
+}
+
 /**
  * Validate the configured WebSocket base URL before connection.
  * Returns the parsed URL on success, or null on rejection.
@@ -873,37 +887,9 @@ export class WebSocketService {
     attemptIsCurrent: () => boolean
   ): Promise<never> {
     if (ticketRes.status === 403) {
-      let body: unknown = null;
-      try {
-        const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
-        if (typeof clone.text === 'function') {
-          const raw = await clone.text();
-          if (raw.length <= 64 * 1024) {
-            body = JSON.parse(raw) as unknown;
-          }
-        } else {
-          body = await clone.json();
-        }
-      } catch {
-        // Non-JSON ticket failures remain ordinary reconnectable failures.
-      }
+      const body = await readTicketErrorBody(ticketRes);
       if (isAccountInRecoveryBody(body) && attemptIsCurrent()) {
-        const authGeneration = useAuthStore.getState().authGeneration;
-        const serverSelection = captureRuntimeServerSelection();
-        this.disconnect();
-        // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle.
-        void import('../system/resetService')
-          .then((m) => {
-            if (
-              useAuthStore.getState().authGeneration === authGeneration &&
-              runtimeServerSelectionIsCurrent(serverSelection)
-            ) {
-              m.enterAccountRecoveryLockdown(apiBase);
-            }
-          })
-          .catch(() => {
-            // Disconnect already stopped reconnects; ignore dynamic import failure.
-          });
+        this.triggerAccountRecoveryLockdown(apiBase);
         throw new AccountInRecoveryTicketError();
       }
       const denial = parseClientVersionDenial(body);
@@ -915,6 +901,25 @@ export class WebSocketService {
       await recoverFromSocketTicket401(token);
     }
     throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
+  }
+
+  private triggerAccountRecoveryLockdown(apiBase: string): void {
+    const authGeneration = useAuthStore.getState().authGeneration;
+    const serverSelection = captureRuntimeServerSelection();
+    this.disconnect();
+    // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle.
+    void import('../system/resetService')
+      .then((m) => {
+        if (
+          useAuthStore.getState().authGeneration === authGeneration &&
+          runtimeServerSelectionIsCurrent(serverSelection)
+        ) {
+          m.enterAccountRecoveryLockdown(apiBase);
+        }
+      })
+      .catch(() => {
+        // Disconnect already stopped reconnects; ignore dynamic import failure.
+      });
   }
 
   private async handleClientVersionTicketDenial(

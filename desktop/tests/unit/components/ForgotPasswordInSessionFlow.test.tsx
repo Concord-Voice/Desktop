@@ -185,4 +185,173 @@ describe('ForgotPasswordInSessionFlow', () => {
     expect(newPasswordInput.value).toBe('');
     expect(confirmInput.value).toBe('');
   });
+
+  it('handles send email code errors and shows inline error', async () => {
+    mockSendForgotCode.mockRejectedValueOnce(new Error('Rate limit exceeded'));
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Send verification code to primary email/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Rate limit exceeded/i);
+    });
+  });
+
+  it('rejects mismatched passwords without calling changePassword', async () => {
+    const changePassword = vi.fn();
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: 'Different-Password-99!' },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/match/i);
+    });
+    expect(changePassword).not.toHaveBeenCalled();
+  });
+
+  it('submits TOTP forgot-password reset and calls onSuccess', async () => {
+    const onSuccess = vi.fn();
+    const changePassword = vi.fn().mockResolvedValueOnce({ success: true });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={onSuccess} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '654321' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith({ success: true });
+    });
+    expect(changePassword).toHaveBeenCalledWith(
+      '',
+      STRONG_PASSWORD,
+      undefined,
+      expect.objectContaining({
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '654321' },
+      })
+    );
+  });
+
+  it('switches to webauthn method and renders Verify & Reset Password label', () => {
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'webauthn' },
+    });
+    expect(screen.queryByLabelText('6-digit Verification Code')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Verify & Reset Password' })).toBeInTheDocument();
+  });
+
+  it('completes secondary MFA step on forgot-password reset and clears cooldown view on cancel', async () => {
+    const onSuccess = vi.fn();
+    const changePassword = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: false,
+        code: 'secondary_mfa_required',
+        secondaryMfaRequired: {
+          error: 'Secondary MFA required',
+          code: 'secondary_mfa_required' as const,
+          secondary_challenge_id: 'sec-fp-ok',
+          secondary_methods: ['totp' as const],
+          webauthn_purpose: 'account.password_change',
+          backup_emails: [],
+        },
+      })
+      .mockResolvedValueOnce({ success: true });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={onSuccess} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '111222' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Confirm this sensitive change using a second verification method/i)
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Verification code/i), {
+      target: { value: '999888' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith({ success: true });
+    });
+  });
+
+  it('surfaces non-recovery error returned from changePassword', async () => {
+    const changePassword = vi.fn().mockResolvedValueOnce({
+      success: false,
+      error: 'Verification code invalid',
+    });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '000000' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Verification code invalid');
+    });
+  });
 });

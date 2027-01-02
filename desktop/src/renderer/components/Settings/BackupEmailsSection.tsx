@@ -577,55 +577,55 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
 
       {changingPrimary && !cooldownActive && (
         <div className="mfa-setup-step">
-          {primaryChangeId === null ? (
-            secondaryChallenge ? (
-              <SecondaryMfaStep
-                challenge={secondaryChallenge}
-                onSubmit={handleSecondaryMfaSubmit}
-                onCancel={resetPrimaryChange}
-                sendCode={handleSendSecondaryCode}
+          {primaryChangeId === null && secondaryChallenge && (
+            <SecondaryMfaStep
+              challenge={secondaryChallenge}
+              onSubmit={handleSecondaryMfaSubmit}
+              onCancel={resetPrimaryChange}
+              sendCode={handleSendSecondaryCode}
+            />
+          )}
+          {primaryChangeId === null && !secondaryChallenge && (
+            <>
+              <label htmlFor="primary-email-new">New primary email</label>
+              <input
+                id="primary-email-new"
+                type="email"
+                className="form-input"
+                value={newPrimaryEmail}
+                onChange={(e) => setNewPrimaryEmail(e.target.value)}
+                placeholder="new@example.com"
               />
-            ) : (
-              <>
-                <label htmlFor="primary-email-new">New primary email</label>
-                <input
-                  id="primary-email-new"
-                  type="email"
-                  className="form-input"
-                  value={newPrimaryEmail}
-                  onChange={(e) => setNewPrimaryEmail(e.target.value)}
-                  placeholder="new@example.com"
-                />
-                <StepUpCredentials
-                  factor={primaryFactor}
-                  password={primaryPassword}
-                  onPasswordChange={setPrimaryPassword}
-                  primaryRef={primaryBtnRef}
-                />
-                <div className="mfa-setup-actions">
-                  <button
-                    ref={primaryBtnRef}
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    aria-disabled={primaryDisabled || !newPrimaryEmail.trim() || undefined}
-                    onClick={() => {
-                      if (!newPrimaryEmail.trim()) return;
-                      activatePrimary();
-                    }}
-                  >
-                    Send Verification Code
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={resetPrimaryChange}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </>
-            )
-          ) : (
+              <StepUpCredentials
+                factor={primaryFactor}
+                password={primaryPassword}
+                onPasswordChange={setPrimaryPassword}
+                primaryRef={primaryBtnRef}
+              />
+              <div className="mfa-setup-actions">
+                <button
+                  ref={primaryBtnRef}
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  aria-disabled={primaryDisabled || !newPrimaryEmail.trim() || undefined}
+                  onClick={() => {
+                    if (!newPrimaryEmail.trim()) return;
+                    activatePrimary();
+                  }}
+                >
+                  Send Verification Code
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={resetPrimaryChange}
+                >
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {primaryChangeId !== null && (
             <>
               <p className="settings-section-description">
                 Your existing primary email (<strong>{userEmail || 'current address'}</strong>)

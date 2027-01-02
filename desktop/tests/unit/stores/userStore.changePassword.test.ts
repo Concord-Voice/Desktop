@@ -111,8 +111,22 @@ vi.mock('@/renderer/services/auth/confirmPassword', () => ({
 }));
 vi.mock('@/renderer/services/auth/credentialSession', () => ({ rememberAccount: vi.fn() }));
 vi.mock('@/renderer/services/auth/passwordProof', () => ({
-  passwordProblem: () => null,
+  passwordProblem: vi.fn((pw: string) => (pw === 'weak' ? 'Password is too short' : null)),
   nextCredential: vi.fn(() => ({ realm: 'realm', generation: 2, accountKeyGeneration: 1 })),
+  newAccountKey: vi.fn(async (password: string) => ({
+    descriptorText: 'fresh-descriptor',
+    credential: { auth: `auth(${password})`, prefs: 'fresh-preferences-key' },
+    privateKey: new ArrayBuffer(0),
+    publicKey: 'fresh-public-key',
+    wrapped: 'fresh-wrapped-key',
+    fields: {
+      public_key: 'fresh-public-key',
+      wrapped_private_key: 'fresh-wrapped-key', // pragma: allowlist secret
+      key_derivation_salt: 'fresh-salt',
+      key_derivation_alg: 'split-auth-wrap-v1',
+      credential_descriptor: 'fresh-descriptor',
+    },
+  })),
   rewrapAccountKey: vi.fn(async (_pkcs8: ArrayBuffer, _publicKey: string, password: string) => ({
     descriptorText: 'next-descriptor',
     credential: { auth: `auth(${password})`, prefs: 'new-preferences-key' },
@@ -1897,6 +1911,153 @@ describe('userStore - changePassword', () => {
         ]);
         expect(mockFetchBlobRowForRotation).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe('forgotPassword recovery reset (#606)', () => {
+    const forgotKeysOk = {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        public_key: 'pub',
+        encrypted_private_key: 'priv',
+        key_derivation_salt: 'salt',
+        account_key_generation: 2,
+      }),
+    } as Response;
+
+    it('rejects forgotPassword without supplementalMfa', async () => {
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/verification/i);
+    });
+
+    it('rejects forgotPassword without e2eeReset or acknowledgeDataLoss', async () => {
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: false,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/acknowledge/i);
+    });
+
+    it('rejects forgotPassword with a weak password', async () => {
+      const result = await useUserStore.getState().changePassword('', 'weak', undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(result.error).toBeTruthy();
+    });
+
+    it('maps 403 post_recovery_cooldown from /api/v1/users/me/keys', async () => {
+      mockApiFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          error: 'Cooldown active',
+          code: 'post_recovery_cooldown',
+          cooldown_until: '2027-01-16T00:00:00Z',
+        }),
+      } as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('post_recovery_cooldown');
+      expect(result.postRecoveryCooldownUntil).toBe('2027-01-16T00:00:00Z');
+    });
+
+    it('maps 401 from password POST to Session expired and clears access token', async () => {
+      mockApiFetch.mockResolvedValueOnce(forgotKeysOk).mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Unauthorized' }),
+      } as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result).toEqual({ success: false, error: 'Session expired' });
+      expect(useAuthStore.getState().accessToken).toBeNull();
+    });
+
+    it('maps 403 secondary_mfa_required from password POST', async () => {
+      mockApiFetch.mockResolvedValueOnce(forgotKeysOk).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          error: 'Secondary MFA required',
+          code: 'secondary_mfa_required',
+          secondary_challenge_id: 'sec-fp-1',
+          secondary_methods: ['totp'],
+          webauthn_purpose: 'account.password_change',
+          backup_emails: [],
+        }),
+      } as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(result.code).toBe('secondary_mfa_required');
+      expect(result.secondaryMfaRequired?.secondary_challenge_id).toBe('sec-fp-1');
+    });
+
+    it('fails closed via nuclearReset when 200 response JSON is unreadable', async () => {
+      mockApiFetch.mockResolvedValueOnce(forgotKeysOk).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected end of JSON input');
+        },
+      } as unknown as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses link-preview sync, submits forgot_password reset with fresh key, and succeeds on 200', async () => {
+      mockApiFetch.mockResolvedValueOnce(forgotKeysOk).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...CONTINUATION_FIELDS }),
+      } as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+        secondaryChallengeId: 'sec-fp-2',
+        secondaryMfa: { method: 'totp', code: '654321' },
+      });
+      expect(result).toEqual({ success: true });
+      expect(mockPauseLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
     });
   });
 });

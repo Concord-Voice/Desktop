@@ -81,7 +81,7 @@ export const SecondaryMfaStep: React.FC<SecondaryMfaStepProps> = ({
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
 
   const mountedRef = useRef(true);
-  const cooldownTimerRef = useRef<number | null>(null);
+  const cooldownTimerRef = useRef<ReturnType<typeof globalThis.setInterval> | null>(null);
   const webauthnAbortRef = useRef<AbortController | null>(null);
   const codeRef = useRef<HTMLInputElement | null>(null);
 
@@ -98,7 +98,7 @@ export const SecondaryMfaStep: React.FC<SecondaryMfaStepProps> = ({
 
   const clearCooldownTimer = useCallback(() => {
     if (cooldownTimerRef.current !== null) {
-      window.clearInterval(cooldownTimerRef.current);
+      globalThis.clearInterval(cooldownTimerRef.current);
       cooldownTimerRef.current = null;
     }
   }, []);
@@ -106,7 +106,7 @@ export const SecondaryMfaStep: React.FC<SecondaryMfaStepProps> = ({
   const startCooldown = useCallback(() => {
     clearCooldownTimer();
     setCooldownSeconds(SEND_COOLDOWN_SECONDS);
-    cooldownTimerRef.current = window.setInterval(() => {
+    cooldownTimerRef.current = globalThis.setInterval(() => {
       setCooldownSeconds((prev) => {
         if (prev <= 1) {
           clearCooldownTimer();

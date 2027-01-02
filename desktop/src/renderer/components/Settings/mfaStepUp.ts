@@ -51,12 +51,12 @@ const RECOVERY_REFUSAL_CODES = new Set([
 function isRecoveryRefusalBody(body: unknown): boolean {
   if (body === null || typeof body !== 'object') return false;
   const record = body as Record<string, unknown>;
-  const code =
-    typeof record.code === 'string'
-      ? record.code
-      : typeof record.error_code === 'string'
-        ? record.error_code
-        : null;
+  let code: string | null = null;
+  if (typeof record.code === 'string') {
+    code = record.code;
+  } else if (typeof record.error_code === 'string') {
+    code = record.error_code;
+  }
   return code !== null && RECOVERY_REFUSAL_CODES.has(code);
 }
 

@@ -483,5 +483,180 @@ describe('Account Recovery Integration (#606)', () => {
       );
       expect(screen.queryByLabelText('Current Password')).not.toBeInTheDocument();
     });
+
+    it('shows PostRecoveryCooldownBanner when changePassword returns postRecoveryCooldownUntil', async () => {
+      const changePassword = vi.fn().mockResolvedValueOnce({
+        success: false,
+        code: 'post_recovery_cooldown',
+        postRecoveryCooldownUntil: '2027-01-14T12:00:00Z',
+        error: 'Locked during post-recovery cooldown',
+      });
+      useUserStore.setState({ changePassword });
+
+      const { container } = render(<PasswordChangeForm />);
+
+      fireEvent.change(screen.getByLabelText('Current Password'), {
+        target: { value: 'Old-Password-123!' },
+      });
+      fireEvent.change(screen.getByLabelText('New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+
+      await waitFor(() => {
+        const banner = container.querySelector('.post-recovery-cooldown-banner');
+        expect(banner).toHaveAttribute('role', 'status');
+        expect(banner).toHaveTextContent(/temporarily locked until/i);
+      });
+    });
+
+    it('cancels SecondaryMfaStep back to password form', async () => {
+      const changePassword = vi.fn().mockResolvedValueOnce({
+        success: false,
+        code: 'secondary_mfa_required',
+        secondaryMfaRequired: {
+          error: 'Secondary MFA required',
+          code: 'secondary_mfa_required' as const,
+          secondary_challenge_id: 'sec-pw-cancel',
+          secondary_methods: ['totp' as const],
+          webauthn_purpose: 'account.password_change',
+          backup_emails: [],
+        },
+      });
+      useUserStore.setState({ changePassword });
+
+      render(<PasswordChangeForm />);
+
+      fireEvent.change(screen.getByLabelText('Current Password'), {
+        target: { value: 'Old-Password-123!' },
+      });
+      fireEvent.change(screen.getByLabelText('New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Confirm this sensitive change using a second verification method/i)
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByLabelText('Current Password')).toBeInTheDocument();
+    });
+  });
+
+  describe('BackupEmailsSection primary email refusal flows', () => {
+    it('shows PostRecoveryCooldownBanner when primary email change returns post_recovery_cooldown', async () => {
+      mockSubmitMfaStepUp.mockResolvedValueOnce({
+        kind: 'refused',
+        status: 403,
+        message: 'Cooldown active',
+        rawBody: {
+          error: 'Cooldown active',
+          code: 'post_recovery_cooldown',
+          cooldown_until: '2027-01-15T00:00:00Z',
+        },
+      });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'next@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('status')).toHaveTextContent(/temporarily locked until/i);
+      });
+      expect(useAccountRecoveryStore.getState().cooldownUntil).toBe('2027-01-15T00:00:00Z');
+    });
+
+    it('renders actionable sso_reauth_required copy on primary email change refusal', async () => {
+      mockSubmitMfaStepUp.mockResolvedValueOnce({
+        kind: 'refused',
+        status: 403,
+        message: 'SSO re-auth required',
+        rawBody: {
+          code: 'sso_reauth_required',
+        },
+      });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'sso-next@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          /require fresh provider re-authentication/i
+        );
+      });
+    });
+
+    it('renders SecondaryMfaStep on secondary_mfa_required and advances on verify', async () => {
+      mockSubmitMfaStepUp
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          message: 'Secondary MFA required',
+          rawBody: {
+            error: 'Secondary MFA required',
+            code: 'secondary_mfa_required',
+            secondary_challenge_id: 'sec-email-1',
+            secondary_methods: ['totp'],
+            webauthn_purpose: 'account.email_change',
+            backup_emails: [],
+          },
+        })
+        .mockResolvedValueOnce({
+          kind: 'accepted',
+          data: { change_id: 'chg-sec-1' },
+        });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'verified@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Confirm this sensitive change using a second verification method/i)
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByLabelText(/Verification code/i), {
+        target: { value: '123456' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/remains active until the verification code is confirmed/i)
+        ).toBeInTheDocument();
+      });
+    });
   });
 });

@@ -760,7 +760,7 @@ interface PasswordSubmitContext {
   accountKeyGeneration: number;
   mfaCode?: string;
   secondaryChallengeId?: string;
-  secondaryMfa?: ChangePasswordHardeningOptions['secondaryMfa'];
+  secondaryMfa?: NonNullable<ChangePasswordHardeningOptions['secondaryMfa']>;
   presenceOverrideEncryptedData: string;
   presenceOverrideExpectedVersion: number;
   signal: AbortSignal;
@@ -958,6 +958,33 @@ async function classifyRejectedPasswordChange(
  * domain-version conflict (with fresh fetches); a transport failure on the
  * POST reconciles against persisted key material before reporting.
  */
+function buildPasswordChangeBody(ctx: PasswordSubmitContext, syncDomains: unknown): string {
+  return JSON.stringify({
+    ...ctx.next.fields,
+    current_password: ctx.currentAuth,
+    new_password: ctx.next.credential.auth,
+    account_key_generation: ctx.accountKeyGeneration,
+    mfa_code: ctx.mfaCode,
+    ...(ctx.secondaryChallengeId ? { secondary_challenge_id: ctx.secondaryChallengeId } : {}),
+    ...(ctx.secondaryMfa ? { secondary_mfa: ctx.secondaryMfa } : {}),
+    presence_override: {
+      encrypted_data: ctx.presenceOverrideEncryptedData,
+      expected_version: ctx.presenceOverrideExpectedVersion,
+    },
+    sync_domains: syncDomains,
+  });
+}
+
+function isPasswordChangeSessionCurrent(
+  adoptionGeneration: number,
+  serverSelection: ReturnType<typeof captureApiRequestContext>['serverSelection']
+): boolean {
+  return (
+    useAuthStore.getState().authGeneration === adoptionGeneration &&
+    runtimeServerSelectionIsCurrent(serverSelection)
+  );
+}
+
 async function submitAtomicPasswordChange(
   ctx: PasswordSubmitContext
 ): Promise<PasswordSubmitOutcome> {
@@ -984,20 +1011,7 @@ async function submitAtomicPasswordChange(
       response = await apiFetch('/api/v1/users/me/password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...ctx.next.fields,
-          current_password: ctx.currentAuth,
-          new_password: ctx.next.credential.auth,
-          account_key_generation: ctx.accountKeyGeneration,
-          mfa_code: ctx.mfaCode,
-          ...(ctx.secondaryChallengeId ? { secondary_challenge_id: ctx.secondaryChallengeId } : {}),
-          ...(ctx.secondaryMfa ? { secondary_mfa: ctx.secondaryMfa } : {}),
-          presence_override: {
-            encrypted_data: ctx.presenceOverrideEncryptedData,
-            expected_version: ctx.presenceOverrideExpectedVersion,
-          },
-          sync_domains: assembled.payload,
-        }),
+        body: buildPasswordChangeBody(ctx, assembled.payload),
         signal: ctx.signal,
       });
     } catch {
@@ -1446,10 +1460,7 @@ export const useUserStore = wrapStore(
           await warmMachineId(serverSelection.apiBase);
 
           // The wait above is long enough for another sign-in to finish.
-          if (
-            useAuthStore.getState().authGeneration !== adoptionGeneration ||
-            !runtimeServerSelectionIsCurrent(serverSelection)
-          ) {
+          if (!isPasswordChangeSessionCurrent(adoptionGeneration, serverSelection)) {
             return { success: false, error: PASSWORD_CHANGE_CANCELLED };
           }
 

@@ -22,8 +22,8 @@ describe('accountRecoveryStore', () => {
     const state = useAccountRecoveryStore.getState();
     expect(state.inRecovery).toBe(true);
     expect(state.detectedOrigin).toBe('https://voice.example.com');
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
+    expect(sessionStorage).toHaveLength(0);
   });
 
   it('sets detectedOrigin to null when markInRecovery receives an invalid or non-HTTP(S) URL', () => {
@@ -49,7 +49,7 @@ describe('accountRecoveryStore', () => {
     expect(useAccountRecoveryStore.getState().inRecovery).toBe(false);
     expect(useAccountRecoveryStore.getState().cooldownUntil).toBeNull();
     expect(useAccountRecoveryStore.getState().detectedOrigin).toBeNull();
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
+    expect(sessionStorage).toHaveLength(0);
   });
 });

@@ -25,7 +25,7 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
   const portalUrl = apiBase ? buildRecoveryPortalUrl(apiBase) : null;
   const [openFailed, setOpenFailed] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -33,7 +33,7 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
     return () => {
       mountedRef.current = false;
       if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+        globalThis.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
     };
@@ -77,9 +77,9 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
       if (!mountedRef.current) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+        globalThis.clearTimeout(copyTimerRef.current);
       }
-      copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = globalThis.setTimeout(() => {
         copyTimerRef.current = null;
         if (mountedRef.current) setCopied(false);
       }, 2000);
@@ -145,20 +145,20 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
                 </button>
               </div>
               {openFailed && (
-                <p className="recovery-mode-fallback-note" role="status">
+                <output className="recovery-mode-fallback-note">
                   Could not open your browser automatically. Copy the URL above and open it on a
                   trusted device.
-                </p>
+                </output>
               )}
             </div>
           </section>
         ) : (
-          <section className="recovery-mode-fallback" role="status">
+          <output className="recovery-mode-fallback">
             <p>
               The recovery portal address is unavailable for this server configuration. Contact your
               server operator for recovery instructions.
             </p>
-          </section>
+          </output>
         )}
 
         <footer className="recovery-mode-footer">

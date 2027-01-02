@@ -270,12 +270,12 @@ const PasswordChangeForm: React.FC = () => {
 
   if (user?.password_login_disabled === true) {
     return (
-      <div className="profile-section" role="status">
+      <output className="profile-section">
         <p className="settings-section-description">
           Password sign-in is disabled for this account. You sign in using your connected Google or
           Apple SSO provider, so there is no password to change here.
         </p>
-      </div>
+      </output>
     );
   }
 

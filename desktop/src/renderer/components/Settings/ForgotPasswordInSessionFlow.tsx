@@ -371,6 +371,24 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
     (method === 'email_code' && (!challengeId || code.replaceAll(/\D/g, '').length !== 6)) ||
     (method === 'totp' && code.replaceAll(/\D/g, '').length !== 6);
 
+  let sendCodeButtonLabel = 'Send verification code to primary email';
+  if (sendingEmail) {
+    sendCodeButtonLabel = 'Sending code…';
+  } else if (challengeId) {
+    sendCodeButtonLabel = 'Resend verification code';
+  }
+
+  let submitButtonContent: React.ReactNode =
+    method === 'webauthn' ? 'Verify & Reset Password' : 'Reset Password';
+  if (submitting) {
+    submitButtonContent = (
+      <>
+        Resetting...
+        <LoadingSpinner size="small" inline />
+      </>
+    );
+  }
+
   return (
     <form className="profile-section" onSubmit={(e) => void handleSubmit(e)}>
       <p className="settings-section-description">
@@ -403,11 +421,7 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
             onClick={() => void handleSendEmailCode()}
             disabled={sendingEmail || submitting}
           >
-            {sendingEmail
-              ? 'Sending code…'
-              : challengeId
-                ? 'Resend verification code'
-                : 'Send verification code to primary email'}
+            {sendCodeButtonLabel}
           </button>
           {maskedEmail && expiresAt && (
             <span
@@ -519,16 +533,7 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
 
       <div className="profile-actions" style={{ display: 'flex', gap: '8px' }}>
         <button type="submit" className="profile-password-btn" disabled={submitDisabled}>
-          {submitting ? (
-            <>
-              Resetting...
-              <LoadingSpinner size="small" inline />
-            </>
-          ) : method === 'webauthn' ? (
-            'Verify & Reset Password'
-          ) : (
-            'Reset Password'
-          )}
+          {submitButtonContent}
         </button>
         <button
           type="button"

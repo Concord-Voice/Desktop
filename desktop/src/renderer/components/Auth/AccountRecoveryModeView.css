@@ -124,6 +124,16 @@
   transform: translateY(-1px);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .recovery-mode-primary-btn {
+    transition: none;
+  }
+
+  .recovery-mode-primary-btn:hover {
+    transform: none;
+  }
+}
+
 .recovery-mode-primary-btn:focus-visible {
   outline: 2px solid var(--state-focused);
   outline-offset: 3px;
