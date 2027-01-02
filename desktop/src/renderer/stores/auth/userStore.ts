@@ -1196,68 +1196,86 @@ async function submitForgotPasswordReset(params: {
   savedGifsSyncService.stopWatching();
   friendOrgSyncService.stopWatching();
   linkPreviewPolicySyncService.pauseForRotation();
+  let committed = false;
 
-  const body: Record<string, unknown> = {
-    ...fresh.fields,
-    new_password: fresh.credential.auth,
-    account_key_generation: place.accountKeyGeneration,
-    forgot_password: true,
-    e2ee_reset: true,
-    acknowledge_data_loss: true,
-    supplemental_mfa: options.supplementalMfa,
-  };
-  if (mfaCode) body.mfa_code = mfaCode;
-  if (options.secondaryChallengeId) body.secondary_challenge_id = options.secondaryChallengeId;
-  if (options.secondaryMfa) body.secondary_mfa = options.secondaryMfa;
-
-  const response = await apiFetch('/api/v1/users/me/password', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  });
-  assertPasswordChangeCurrent(isCurrent);
-
-  if (response.status === 401) {
-    onSessionExpired();
-    return { success: false, error: 'Session expired' };
-  }
-  if (!response.ok) {
-    const raw: unknown = await response.json().catch(() => null);
-    assertPasswordChangeCurrent(isCurrent);
-    return buildRefusalResult(response.status, raw);
-  }
-
-  let continuation: ContinuationPair | null = null;
   try {
-    const raw: unknown = await response.json();
+    const body: Record<string, unknown> = {
+      ...fresh.fields,
+      new_password: fresh.credential.auth,
+      account_key_generation: place.accountKeyGeneration,
+      forgot_password: true,
+      e2ee_reset: true,
+      acknowledge_data_loss: true,
+      supplemental_mfa: options.supplementalMfa,
+    };
+    if (mfaCode) body.mfa_code = mfaCode;
+    if (options.secondaryChallengeId) body.secondary_challenge_id = options.secondaryChallengeId;
+    if (options.secondaryMfa) body.secondary_mfa = options.secondaryMfa;
+
+    let response: Response;
+    try {
+      response = await apiFetch('/api/v1/users/me/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      assertPasswordChangeCurrent(isCurrent);
+      committed = true;
+      return failClosedToReauth(isCurrent, nuclearReset);
+    }
     assertPasswordChangeCurrent(isCurrent);
-    continuation = parseContinuationPair(asRecord(raw));
-  } catch {
+
+    if (response.status === 401) {
+      onSessionExpired();
+      return { success: false, error: 'Session expired' };
+    }
+    if (!response.ok) {
+      const raw: unknown = await response.json().catch(() => null);
+      assertPasswordChangeCurrent(isCurrent);
+      return buildRefusalResult(response.status, raw);
+    }
+
+    committed = true;
+    let continuation: ContinuationPair | null = null;
+    try {
+      const raw: unknown = await response.json();
+      assertPasswordChangeCurrent(isCurrent);
+      continuation = parseContinuationPair(asRecord(raw));
+    } catch {
+      assertPasswordChangeCurrent(isCurrent);
+      return failClosedToReauth(isCurrent, nuclearReset);
+    }
+
+    const adoption = await adoptContinuationOrFailClosed(
+      continuation,
+      lifecycle,
+      adoptionGeneration,
+      serverSelection,
+      isCurrent,
+      nuclearReset
+    );
+    if (adoption.failClosed) return adoption.failClosed;
+
+    const failClosed = await reinitE2EEOrFailClosed(fresh, lifecycleGuard, isCurrent, nuclearReset);
+    if (failClosed) return failClosed;
     assertPasswordChangeCurrent(isCurrent);
-    return failClosedToReauth(isCurrent, nuclearReset);
+
+    await persistAdoptedSessionKeys(adoption.owner);
+    assertPasswordChangeCurrent(isCurrent);
+    await rememberChangedAccount(user, serverSelection);
+    assertPasswordChangeCurrent(isCurrent);
+
+    return { success: true };
+  } finally {
+    if (!committed && isCurrent()) {
+      preferencesSyncService.startWatching('refresh-before-save');
+      savedGifsSyncService.startWatching();
+      friendOrgSyncService.startWatching();
+      void linkPreviewPolicySyncService.resumeAfterRotation();
+    }
   }
-
-  const adoption = await adoptContinuationOrFailClosed(
-    continuation,
-    lifecycle,
-    adoptionGeneration,
-    serverSelection,
-    isCurrent,
-    nuclearReset
-  );
-  if (adoption.failClosed) return adoption.failClosed;
-
-  const failClosed = await reinitE2EEOrFailClosed(fresh, lifecycleGuard, isCurrent, nuclearReset);
-  if (failClosed) return failClosed;
-  assertPasswordChangeCurrent(isCurrent);
-
-  await persistAdoptedSessionKeys(adoption.owner);
-  assertPasswordChangeCurrent(isCurrent);
-  await rememberChangedAccount(user, serverSelection);
-  assertPasswordChangeCurrent(isCurrent);
-
-  return { success: true };
 }
 
 function syncEmailVerified(user: UserProfile): void {

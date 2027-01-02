@@ -24,6 +24,7 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
 }) => {
   const portalUrl = apiBase ? buildRecoveryPortalUrl(apiBase) : null;
   const [openFailed, setOpenFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -72,6 +73,7 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
 
   const handleCopyUrl = useCallback(async () => {
     if (!portalUrl) return;
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(portalUrl);
       if (!mountedRef.current) return;
@@ -84,7 +86,7 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
         if (mountedRef.current) setCopied(false);
       }, 2000);
     } catch {
-      if (mountedRef.current) setOpenFailed(true);
+      if (mountedRef.current) setCopyFailed(true);
     }
   }, [portalUrl]);
 
@@ -148,6 +150,11 @@ export const AccountRecoveryModeView: React.FC<AccountRecoveryModeViewProps> = (
                 <output className="recovery-mode-fallback-note">
                   Could not open your browser automatically. Copy the URL above and open it on a
                   trusted device.
+                </output>
+              )}
+              {copyFailed && (
+                <output className="recovery-mode-fallback-note">
+                  Could not copy the URL automatically. Please select and copy it manually.
                 </output>
               )}
             </div>

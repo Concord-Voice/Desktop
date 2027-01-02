@@ -51,6 +51,7 @@ const PasswordChangeForm: React.FC = () => {
   const [localCooldownUntil, setLocalCooldownUntil] = useState<string | null>(null);
   const [secondaryMfaRequest, setSecondaryMfaRequest] = useState<{
     challenge: SecondaryMFARequiredBody;
+    context: ApiRequestContext;
     userId: string | undefined;
     current: string;
     next: string;
@@ -70,8 +71,14 @@ const PasswordChangeForm: React.FC = () => {
       ? state.passwordChangeOutcome?.result
       : undefined
   );
-  const activeCooldownUntil =
+  const [nowMs] = useState(() => Date.now());
+  const rawCooldownUntil =
     localCooldownUntil ?? outcome?.postRecoveryCooldownUntil ?? storeCooldownUntil;
+  const parsedCooldownMs = rawCooldownUntil ? Date.parse(rawCooldownUntil) : Number.NaN;
+  let activeCooldownUntil: string | null = null;
+  if (rawCooldownUntil && (!Number.isFinite(parsedCooldownMs) || parsedCooldownMs > nowMs)) {
+    activeCooldownUntil = rawCooldownUntil;
+  }
   const failure = outcome?.success === false ? outcome.error || FAILED_TEXT : undefined;
 
   // The status region is in the page before its text, or a screen reader stays silent.
@@ -109,6 +116,7 @@ const PasswordChangeForm: React.FC = () => {
     if (result.secondaryMfaRequired) {
       setSecondaryMfaRequest({
         challenge: result.secondaryMfaRequired,
+        context: captureApiRequestContext(),
         userId,
         current: currentPassword,
         next: newPassword,
@@ -139,6 +147,7 @@ const PasswordChangeForm: React.FC = () => {
       setMfaRequest(null);
       setSecondaryMfaRequest({
         challenge: result.secondaryMfaRequired,
+        context,
         userId: mfaRequest.userId,
         current: mfaRequest.current,
         next: mfaRequest.next,
@@ -168,7 +177,12 @@ const PasswordChangeForm: React.FC = () => {
     secondaryChallengeId: string;
     secondaryMfa: { method: 'totp' | 'webauthn' | 'backup_email' | 'phone'; code: string };
   }): Promise<{ ok: boolean; error?: string; code?: string }> => {
-    if (!secondaryMfaRequest) {
+    if (
+      !secondaryMfaRequest ||
+      !apiRequestContextIsCurrent(secondaryMfaRequest.context) ||
+      useUserStore.getState().user?.id !== secondaryMfaRequest.userId
+    ) {
+      setSecondaryMfaRequest(null);
       return { ok: false, error: 'Verification request expired. Please try again.' };
     }
     const result = await changePassword(
@@ -248,9 +262,12 @@ const PasswordChangeForm: React.FC = () => {
         result.refused.status,
         withPasswordChangeMfaFlag(result.refused.body)
       );
-    if (result.secondaryMfaRequired) {
+    if (result.secondaryMfaRequired && !apiRequestContextIsCurrent(context)) {
+      settle({ success: false, error: FIRST_SEND_SESSION_CHANGED }, userId);
+    } else if (result.secondaryMfaRequired) {
       setSecondaryMfaRequest({
         challenge: result.secondaryMfaRequired,
+        context,
         userId,
         current: currentPassword,
         next: newPassword,

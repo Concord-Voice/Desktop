@@ -2059,5 +2059,20 @@ describe('userStore - changePassword', () => {
       expect(result).toEqual({ success: true });
       expect(mockPauseLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
     });
+
+    it('fails closed via nuclearReset on transport failure during forgot_password POST', async () => {
+      mockApiFetch
+        .mockResolvedValueOnce(forgotKeysOk)
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+    });
   });
 });

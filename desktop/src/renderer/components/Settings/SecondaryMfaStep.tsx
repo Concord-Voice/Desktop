@@ -16,7 +16,7 @@ export interface SecondaryMfaChallenge {
   secondary_methods: Array<'totp' | 'webauthn' | 'backup_email' | 'phone'>;
   webauthn_purpose: string;
   backup_emails: Array<{ id: string; masked_email: string }>;
-  phone_mfa?: unknown;
+  phone_mfa?: { masked_destination?: string; routes?: Array<'text' | 'whatsapp'> } | null;
 }
 
 export interface SecondaryMfaStepProps {
@@ -72,7 +72,13 @@ export const SecondaryMfaStep: React.FC<SecondaryMfaStepProps> = ({
   const [selectedBackupEmailId, setSelectedBackupEmailId] = useState<string>(
     () => challenge.backup_emails[0]?.id ?? ''
   );
-  const [phoneRoute, setPhoneRoute] = useState<'text' | 'whatsapp'>('text');
+  const availablePhoneRoutes: Array<'text' | 'whatsapp'> =
+    challenge.phone_mfa?.routes && challenge.phone_mfa.routes.length > 0
+      ? challenge.phone_mfa.routes
+      : ['text', 'whatsapp'];
+  const [phoneRoute, setPhoneRoute] = useState<'text' | 'whatsapp'>(
+    () => availablePhoneRoutes[0] ?? 'text'
+  );
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -342,8 +348,11 @@ export const SecondaryMfaStep: React.FC<SecondaryMfaStepProps> = ({
             onChange={(e) => setPhoneRoute(e.target.value as 'text' | 'whatsapp')}
             disabled={sending || submitting}
           >
-            <option value="text">Text message (SMS)</option>
-            <option value="whatsapp">WhatsApp</option>
+            {availablePhoneRoutes.map((route) => (
+              <option key={route} value={route}>
+                {route === 'whatsapp' ? 'WhatsApp' : 'Text message (SMS)'}
+              </option>
+            ))}
           </select>
           {sendCode && (
             <button

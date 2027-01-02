@@ -551,4 +551,30 @@ describe('ForgotPasswordInSessionFlow', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/failed or was cancelled/i);
     });
   });
+
+  it('catches rejected changePassword inside submitReset and shows reset error', async () => {
+    const changePassword = vi.fn().mockRejectedValueOnce(new Error('Network down'));
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Failed to reset password/i);
+    });
+  });
 });

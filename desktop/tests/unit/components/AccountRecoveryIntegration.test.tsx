@@ -653,6 +653,7 @@ describe('Account Recovery Integration (#606)', () => {
 
   describe('BackupEmailsSection primary email refusal flows', () => {
     it('shows PostRecoveryCooldownBanner when primary email change returns post_recovery_cooldown', async () => {
+      const futureCooldown = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
       mockSubmitMfaStepUp.mockResolvedValueOnce({
         kind: 'refused',
         status: 403,
@@ -660,7 +661,7 @@ describe('Account Recovery Integration (#606)', () => {
         rawBody: {
           error: 'Cooldown active',
           code: 'post_recovery_cooldown',
-          cooldown_until: '2027-01-15T00:00:00Z',
+          cooldown_until: futureCooldown,
         },
       });
 
@@ -678,7 +679,7 @@ describe('Account Recovery Integration (#606)', () => {
       await waitFor(() => {
         expect(screen.getByRole('status')).toHaveTextContent(/temporarily locked until/i);
       });
-      expect(useAccountRecoveryStore.getState().cooldownUntil).toBe('2027-01-15T00:00:00Z');
+      expect(useAccountRecoveryStore.getState().cooldownUntil).toBe(futureCooldown);
     });
 
     it('renders actionable sso_reauth_required copy on primary email change refusal', async () => {

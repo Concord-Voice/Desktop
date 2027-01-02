@@ -198,6 +198,8 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
       });
       if (!mountedRef.current) return;
       applyPasswordResetResult(result);
+    } catch {
+      if (mountedRef.current) setError('Failed to reset password. Please try again.');
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
