@@ -36,6 +36,7 @@ Fixes stale communities, direct messages, and notifications remaining in the sha
 
 ### Added
 
+- **Connections:** Added an explicit per-device/account connection-backup mode (`awaiting_choice`, `restore_sync`, `start_fresh`) gated through a single vault-access check, non-destructive conflict-aware restore transitions, empty-library overwrite guards, SSO existing-account restore hints, and distinct accessible confirmations for clearing sign-in, forgetting a connection, and removing cloud backups ([#92](https://github.com/Concord-Voice/Desktop/issues/92)).
 - **Connections:** Added an optional, CVNet-only end-to-end encrypted connection descriptor vault in **Settings › Connections** using ADR-0051 `b1:` AES-256-GCM envelopes with fixed-bucket padding (`4 / 16 / 64 / 128 KiB`), optimistic CAS conflict resolution, explicit restore approval, honest privacy copy, and atomic password-change rotation ([#91](https://github.com/Concord-Voice/Desktop/issues/91)).
 - **Account:** Added Settings primary email update and hardened password update flows with risky-device secondary MFA, inline forgot-password fallback, `In Recovery` client lockdown with browser recovery portal handoff, and 72-hour `Post-Recovery` cooldown notices (`#606`).
 - **Billing:** Subscription settings now display the specific plan name (such as Hypersonic (Mach 1)) and included server-boost slot controls for bundled code-sourced subscriptions.

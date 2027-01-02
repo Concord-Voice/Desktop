@@ -10,9 +10,10 @@ import { e2eeService } from '../e2ee/e2eeService';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import {
-  readVaultOptInPreference,
+  readDeviceVaultMode,
   useConnectionVaultStore,
-  writeVaultOptInPreference,
+  writeDeviceVaultMode,
+  type DeviceVaultMode,
 } from '../../stores/ui/connectionVaultStore';
 import { apiFetch } from './apiClient';
 import { bootConnection } from './bootConnection';
@@ -37,6 +38,8 @@ export interface VaultRow {
   readonly version: number;
   readonly updated_at: string;
 }
+
+export type VaultAccessKind = 'read' | 'write' | 'delete';
 
 type RemoteReadResult =
   | { readonly kind: 'absent' }
@@ -81,6 +84,10 @@ function isBootContextSaas(): boolean {
   return boot.identity.kind === 'saas' && boot.identity.serviceId === SAAS_SERVICE_ID;
 }
 
+function hasLiveEntries(entries: readonly ConnectionVaultDescriptor[]): boolean {
+  return entries.some((entry) => !entry.deletedAt);
+}
+
 /**
  * Resolves the trusted CVNet vault owner context. Returns null for self-hosted
  * connections, missing capabilities, missing service UUID, or uninitialized E2EE.
@@ -96,6 +103,38 @@ export function resolveVaultContext(): VaultOwnerContext | null {
   if (!isValidUuid(serviceUuid) || !isValidUuid(userId)) return null;
   if (!e2eeService.isInitialized) return null;
   return { userId, serviceUuid };
+}
+
+/**
+ * Single vault-access gate for all read/write/delete operations (Desktop#92).
+ * Returns null unless the owner context is eligible AND the persisted
+ * device-local mode permits the requested operation.
+ */
+export function resolveAuthorizedVaultContext(
+  kind: VaultAccessKind,
+  options?: { readonly allowExplicitTransitionRead?: boolean }
+): VaultOwnerContext | null {
+  const ctx = resolveVaultContext();
+  if (!ctx) return null;
+  const persistedMode = readDeviceVaultMode(ctx.serviceUuid, ctx.userId);
+  if (persistedMode === 'restore_sync') return ctx;
+  if (kind === 'read' && options?.allowExplicitTransitionRead === true) return ctx;
+  return null;
+}
+
+function restoreModeStatus(mode: DeviceVaultMode, errorMessage: string): void {
+  const store = useConnectionVaultStore.getState();
+  if (mode === 'start_fresh') {
+    store.enterStartFresh();
+    store.setStatus('error', errorMessage);
+    return;
+  }
+  if (mode === 'awaiting_choice') {
+    store.enterAwaitingChoice();
+    store.setStatus('error', errorMessage);
+    return;
+  }
+  store.setStatus('error', errorMessage);
 }
 
 class ConnectionVaultSyncService {
@@ -190,28 +229,12 @@ class ConnectionVaultSyncService {
     return generation !== this.generation || this.paused || !isHydrationLifecycleCurrent(guard);
   }
 
-  async hydrateIfOptedIn(guard?: HydrationLifecycleGuard): Promise<void> {
+  private applyHydratedRead(
+    ctx: VaultOwnerContext,
+    result: RemoteReadResult,
+    doc: ConnectionVaultDocumentV1 | null
+  ): void {
     const store = useConnectionVaultStore.getState();
-    const ctx = resolveVaultContext();
-    if (!ctx) {
-      store.setStatus('unavailable');
-      return;
-    }
-    const optedIn = readVaultOptInPreference(ctx.userId);
-    store.setOptedIn(optedIn);
-    if (!optedIn || this.paused) {
-      store.setStatus('disabled');
-      return;
-    }
-
-    const generation = this.generation;
-    const readSeq = ++this.readSequence;
-    const isReadStale = (): boolean =>
-      this.isStale(generation, guard) || readSeq !== this.readSequence;
-    store.setStatus('syncing');
-    const result = await this.readRemote(guard?.signal);
-    if (isReadStale()) return;
-
     if (result.kind === 'unavailable') {
       store.setStatus('unavailable');
       return;
@@ -224,9 +247,6 @@ class ConnectionVaultSyncService {
       store.applySynced([], 0, null);
       return;
     }
-
-    const doc = await this.openAndVerify(result.row, ctx);
-    if (isReadStale()) return;
     if (!doc) {
       store.setStatus(
         'error',
@@ -234,7 +254,59 @@ class ConnectionVaultSyncService {
       );
       return;
     }
+    if (ctx.userId !== doc.ownerUserId || ctx.serviceUuid !== doc.ownerServiceUuid) {
+      store.setStatus('error', 'Cloud connection backup owner mismatch. It was not applied.');
+      return;
+    }
     store.applySynced(doc.entries, result.row.version, result.row.updated_at);
+  }
+
+  async hydrateIfOptedIn(guard?: HydrationLifecycleGuard): Promise<void> {
+    const store = useConnectionVaultStore.getState();
+    const ctx = resolveVaultContext();
+    if (!ctx) {
+      store.setStatus('unavailable');
+      return;
+    }
+    const mode = readDeviceVaultMode(ctx.serviceUuid, ctx.userId);
+    if (mode === 'awaiting_choice') {
+      store.enterAwaitingChoice();
+      return;
+    }
+    if (mode === 'start_fresh') {
+      store.enterStartFresh();
+      return;
+    }
+    store.setDeviceMode('restore_sync');
+    if (this.paused || !resolveAuthorizedVaultContext('read')) {
+      return;
+    }
+
+    const generation = this.generation;
+    const readSeq = ++this.readSequence;
+    const isReadStale = (): boolean =>
+      this.isStale(generation, guard) || readSeq !== this.readSequence;
+    store.setStatus('syncing');
+    const result = await this.readRemote(guard?.signal);
+    if (isReadStale()) return;
+
+    const doc = result.kind === 'present' ? await this.openAndVerify(result.row, ctx) : null;
+    if (isReadStale()) return;
+    this.applyHydratedRead(ctx, result, doc);
+  }
+
+  chooseStartFresh(): boolean {
+    this.generation++;
+    this.readSequence++;
+    const store = useConnectionVaultStore.getState();
+    const ctx = resolveVaultContext();
+    if (!ctx) {
+      store.setStatus('unavailable');
+      return false;
+    }
+    writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+    store.enterStartFresh();
+    return true;
   }
 
   private async putSnapshot(
@@ -242,7 +314,7 @@ class ConnectionVaultSyncService {
     expectedVersion: number,
     ctx: VaultOwnerContext,
     generation: number,
-    persistOptIn = false
+    persistRestoreMode = false
   ): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
     const nowIso = new Date().toISOString();
@@ -284,9 +356,8 @@ class ConnectionVaultSyncService {
         return false;
       }
       this.readSequence++;
-      if (persistOptIn) {
-        writeVaultOptInPreference(ctx.userId, true);
-        store.setOptedIn(true);
+      if (persistRestoreMode) {
+        writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'restore_sync');
       }
       store.applySynced(entries, nextVersion, nowIso);
       return true;
@@ -309,8 +380,10 @@ class ConnectionVaultSyncService {
     if (this.isStale(generation)) return false;
     if (latest.kind === 'absent') {
       if (clearIfAbsent) {
-        writeVaultOptInPreference(ctx.userId, false);
-        store.clearRemote('disabled');
+        writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+        store.enterStartFresh(
+          'Cloud connection backup removed. Local connections and server accounts were not deleted.'
+        );
         return true;
       }
       store.applyConflict([], 0, 'Your cloud connection backup was removed on another device.');
@@ -329,55 +402,121 @@ class ConnectionVaultSyncService {
       );
       return false;
     }
-    store.applyConflict(doc.entries, latest.row.version);
+    store.applyConflict(doc.entries, latest.row.version, undefined, store.pendingTransitionFrom);
     return false;
   }
 
-  async enableBackup(localEntries: readonly ConnectionVaultDescriptor[]): Promise<boolean> {
+  /**
+   * Explicit user action to restore/sync existing connections (initial choice
+   * from `awaiting_choice` or later switch from `start_fresh`). Read-first and
+   * non-destructive: never uploads an empty vault and never overwrites a remote
+   * backup without explicit conflict/merge resolution.
+   */
+  async chooseRestoreExistingConnections(
+    localEntries: readonly ConnectionVaultDescriptor[]
+  ): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
-    const ctx = resolveVaultContext();
+    const ctx = resolveAuthorizedVaultContext('read', { allowExplicitTransitionRead: true });
     if (!ctx) {
       store.setStatus('unavailable');
       return false;
     }
+    const previousMode = readDeviceVaultMode(ctx.serviceUuid, ctx.userId);
     const generation = this.generation;
+    const readSeq = ++this.readSequence;
+    const isReadStale = (): boolean => this.isStale(generation) || readSeq !== this.readSequence;
     store.setStatus('syncing');
 
     const remote = await this.readRemote();
-    if (this.isStale(generation)) return false;
+    if (isReadStale()) return false;
     if (remote.kind === 'unavailable') {
       store.setStatus('unavailable');
       return false;
     }
     if (remote.kind === 'error') {
-      store.setStatus('error', 'Could not reach the connection backup service.');
+      restoreModeStatus(previousMode, 'Could not reach the connection backup service.');
       return false;
     }
     if (remote.kind === 'absent') {
-      return this.putSnapshot(localEntries, 0, ctx, generation, true);
+      writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'restore_sync');
+      store.applySynced(
+        [],
+        0,
+        null,
+        'No cloud connection backup exists yet. Use Back up now when you are ready to upload saved servers from this device.'
+      );
+      return true;
     }
 
     const remoteDoc = await this.openAndVerify(remote.row, ctx);
-    if (this.isStale(generation)) return false;
+    if (isReadStale()) return false;
     if (!remoteDoc) {
-      store.setStatus(
-        'error',
+      restoreModeStatus(
+        previousMode,
         'Could not verify the existing cloud connection backup. Nothing was overwritten.'
       );
       return false;
     }
-    const merged = mergeVaultSnapshots(localEntries, remoteDoc.entries);
-    return this.putSnapshot(merged, remote.row.version, ctx, generation, true);
+
+    if (!hasLiveEntries(localEntries)) {
+      writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'restore_sync');
+      store.applySynced(remoteDoc.entries, remote.row.version, remote.row.updated_at);
+      return true;
+    }
+
+    store.applyConflict(
+      remoteDoc.entries,
+      remote.row.version,
+      'This device already has saved self-hosted connections and a cloud backup exists. Choose how to combine them before syncing.',
+      previousMode === 'restore_sync' ? null : previousMode
+    );
+    return false;
+  }
+
+  cancelPendingModeTransition(): void {
+    this.generation++;
+    this.readSequence++;
+    const store = useConnectionVaultStore.getState();
+    const pendingFrom = store.pendingTransitionFrom;
+    if (pendingFrom === 'start_fresh') {
+      store.enterStartFresh();
+    } else if (pendingFrom === 'awaiting_choice') {
+      store.enterAwaitingChoice();
+    }
+  }
+
+  async refreshFromCloud(): Promise<boolean> {
+    if (this.paused || !resolveAuthorizedVaultContext('read')) return false;
+    await this.hydrateIfOptedIn();
+    return useConnectionVaultStore.getState().status === 'synced';
   }
 
   async syncNow(localEntries: readonly ConnectionVaultDescriptor[]): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
-    const ctx = resolveVaultContext();
-    if (!ctx || !store.optedIn || this.paused) return false;
+    const ctx = resolveAuthorizedVaultContext('write');
+    if (!ctx || this.paused) return false;
+    if (localEntries.length === 0 && store.entries.length === 0 && store.remoteVersion === 0) {
+      store.setStatus(
+        'synced',
+        null,
+        'Add a self-hosted server before creating your first cloud backup.'
+      );
+      return false;
+    }
     const generation = this.generation;
     const merged = mergeVaultSnapshots(localEntries, store.entries);
     store.setStatus('syncing');
     return this.putSnapshot(merged, store.remoteVersion, ctx, generation);
+  }
+
+  private resolveConflictContext(): VaultOwnerContext | null {
+    const store = useConnectionVaultStore.getState();
+    const authorized = resolveAuthorizedVaultContext('write');
+    if (authorized) return authorized;
+    if (store.pendingTransitionFrom !== null) {
+      return resolveVaultContext();
+    }
+    return null;
   }
 
   async resolveConflict(
@@ -385,13 +524,15 @@ class ConnectionVaultSyncService {
     localEntries: readonly ConnectionVaultDescriptor[]
   ): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
-    const ctx = resolveVaultContext();
-    if (!ctx || store.status !== 'conflict' || store.conflictRemoteVersion === null) return false;
+    if (store.status !== 'conflict' || store.conflictRemoteVersion === null) return false;
+    const ctx = this.resolveConflictContext();
+    if (!ctx) return false;
+    if (strategy === 'overwrite-remote' && !hasLiveEntries(localEntries)) return false;
+
     const remoteVersion = store.conflictRemoteVersion;
     const remoteEntries = store.conflictRemoteEntries ?? [];
     if (strategy === 'keep-remote') {
-      writeVaultOptInPreference(ctx.userId, true);
-      store.setOptedIn(true);
+      writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'restore_sync');
       store.applySynced(remoteEntries, remoteVersion, new Date().toISOString());
       return true;
     }
@@ -400,16 +541,6 @@ class ConnectionVaultSyncService {
     const generation = this.generation;
     store.setStatus('syncing');
     return this.putSnapshot(nextEntries, remoteVersion, ctx, generation, true);
-  }
-
-  disableLocalSyncOnly(): void {
-    this.generation++;
-    this.readSequence++;
-    const userId = useUserStore.getState().user?.id;
-    if (isValidUuid(userId)) {
-      writeVaultOptInPreference(userId, false);
-    }
-    useConnectionVaultStore.getState().clearRemote('disabled');
   }
 
   private async resolveRemoveVersion(
@@ -421,8 +552,10 @@ class ConnectionVaultSyncService {
     const remote = await this.readRemote();
     if (this.isStale(generation)) return 'failed';
     if (remote.kind === 'absent') {
-      writeVaultOptInPreference(ctx.userId, false);
-      store.clearRemote('disabled');
+      writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+      store.enterStartFresh(
+        'Cloud connection backup removed. Local connections and server accounts were not deleted.'
+      );
       return 'done';
     }
     if (remote.kind === 'unavailable') {
@@ -438,11 +571,8 @@ class ConnectionVaultSyncService {
 
   async removeCloudBackup(): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
-    const ctx = resolveVaultContext();
-    if (!ctx) {
-      store.setStatus('unavailable');
-      return false;
-    }
+    const ctx = resolveAuthorizedVaultContext('delete');
+    if (!ctx) return false;
     const generation = this.generation;
     const expectedVersion = await this.resolveRemoveVersion(ctx, generation);
     if (expectedVersion === 'done') return true;
@@ -462,8 +592,10 @@ class ConnectionVaultSyncService {
         store.setStatus('error', 'Could not remove your cloud connection backup.');
         return false;
       }
-      writeVaultOptInPreference(ctx.userId, false);
-      store.clearRemote('disabled');
+      writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+      store.enterStartFresh(
+        'Cloud connection backup removed. Local connections and server accounts were not deleted.'
+      );
       return true;
     } catch {
       if (!this.isStale(generation)) {
@@ -474,14 +606,13 @@ class ConnectionVaultSyncService {
   }
 
   async handleRemoteUpdate(version: number): Promise<void> {
-    const store = useConnectionVaultStore.getState();
-    if (!store.optedIn || this.paused) return;
-    const ctx = resolveVaultContext();
+    if (this.paused) return;
+    const ctx = resolveAuthorizedVaultContext('read');
     if (!ctx) return;
+    const store = useConnectionVaultStore.getState();
     if (version === 0) {
       this.generation++;
-      store.clearRemote('disabled');
-      writeVaultOptInPreference(ctx.userId, false);
+      store.clearRemoteKeepMode('Your cloud connection backup was removed on another device.');
       return;
     }
     if (version <= store.remoteVersion) return;
@@ -496,6 +627,11 @@ class ConnectionVaultSyncService {
    * Fetch, verify, and re-seal the CVNet connection vault under a new
    * preferences key during atomic password change. Returns null on network or
    * server errors so the password change aborts instead of orphaning the vault.
+   *
+   * Note: on `awaiting_choice` or `start_fresh` devices, this preserves the
+   * account's existing opaque ciphertext under the new key (required by server
+   * `rotateConnectionVault`) without altering `deviceMode`, `store.entries`, or
+   * local connections. `resumeAfterRotation` still enforces the mode gate.
    */
   async prepareForPasswordRotation(
     newPreferencesKey: CryptoKey,

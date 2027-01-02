@@ -68,6 +68,33 @@ third-party servers or stale destructive overwrites.
      security clears delete `connection_vaults` server-side in the same
      transaction (matching `presence_override_preferences`).
 
+## Updates
+
+### 2027-01-01 (`Concord-Voice/Desktop#92`): Explicit Per-Device Restore vs. Start Fresh
+
+- Replaced the binary `cv_connection_vault_opt_in:<userId>` boolean with a
+  persisted 3-state device/account mode stored locally under
+  `cv_connection_vault_device_mode:<serviceUuid>:<userId>`:
+  - `awaiting_choice` (default, also fail-closed fallback for corrupt values)
+  - `restore_sync` (explicitly opted in for restore/sync)
+  - `start_fresh` (explicitly local-only unique device)
+- One-way read migration honors legacy `cv_connection_vault_opt_in:<userId> === '1'`
+  as `restore_sync` when no mode key exists, and clears the legacy key on every
+  mode write so a later `start_fresh` decision cannot be overridden.
+- Added a single `resolveAuthorizedVaultContext(kind, options?)` gate in
+  `connectionVaultSync.ts` enforcing both CVNet eligibility and persisted mode
+  on every read, write, delete, WS update, and post-rotation resume path.
+- `chooseRestoreExistingConnections` is read-first and non-destructive: absent
+  remote or empty local libraries perform zero `PUT`s; non-empty local + remote
+  libraries enter conflict review (`pendingTransitionFrom`) before writing or
+  persisting `restore_sync`, with explicit *Cancel* / *Stay on Start Fresh*.
+- Empty local libraries cannot overwrite cloud backups via `syncNow` or
+  `resolveConflict('overwrite-remote', [])`.
+- Confirming `removeCloudBackup` transitions the device to `start_fresh`.
+- Distinct accessible confirmations now separate local Forget (`main.ts`),
+  local Clear sign-in (`ConnectionCard.tsx`), and cloud backup removal
+  (`ConnectionVaultSection.tsx`).
+
 ## Privacy Notes
 
 - The CVNet server can observe account ownership, update timing, and padded

@@ -150,6 +150,15 @@ describe('ConnectionsManager (Desktop#88)', () => {
     fireEvent.click(
       screen.getByRole('button', { name: /Clear remembered sign-in for Home Server/i })
     );
+    expect(clearSignIn).not.toHaveBeenCalled();
+    const confirmGroup = screen.getByTestId(`connection-confirm-clear-sign-in-${SELF_HOST_ID}`);
+    fireEvent.keyDown(confirmGroup, { key: 'Escape' });
+    expect(clearSignIn).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Clear remembered sign-in for Home Server/i })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Confirm clear sign-in/i }));
     await waitFor(() => expect(clearSignIn).toHaveBeenCalledWith(SELF_HOST_ID));
 
     fireEvent.click(screen.getByRole('button', { name: /Forget Home Server/i }));

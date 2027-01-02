@@ -147,12 +147,14 @@ interface SelfHostedCardActionsProps {
   readonly isChecking: boolean;
   readonly isBusy: boolean;
   readonly editing: boolean;
+  readonly confirmingClearSignIn: boolean;
   readonly mode: 'settings' | 'pre-login';
   readonly renameButtonRef: React.RefObject<HTMLButtonElement | null>;
+  readonly clearSignInButtonRef: React.RefObject<HTMLButtonElement | null>;
   readonly onOpen: (serviceId: string) => void;
   readonly onCheck: (serviceId: string) => void;
   readonly onStartRename: () => void;
-  readonly onClearSignIn: (serviceId: string) => void;
+  readonly onRequestClearSignIn: () => void;
   readonly onForget: (serviceId: string) => void;
 }
 
@@ -163,12 +165,14 @@ const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
   isChecking,
   isBusy,
   editing,
+  confirmingClearSignIn,
   mode,
   renameButtonRef,
+  clearSignInButtonRef,
   onOpen,
   onCheck,
   onStartRename,
-  onClearSignIn,
+  onRequestClearSignIn,
   onForget,
 }) => (
   <>
@@ -214,13 +218,14 @@ const SelfHostedCardActions: React.FC<SelfHostedCardActionsProps> = ({
         Rename
       </button>
     )}
-    {entry.persistence !== 'signed-out' && (
+    {entry.persistence !== 'signed-out' && !confirmingClearSignIn && (
       <button
+        ref={clearSignInButtonRef}
         type="button"
         className="connection-btn"
         disabled={isBusy}
         aria-label={`Clear remembered sign-in for ${targetDesc}`}
-        onClick={() => onClearSignIn(entry.serviceId)}
+        onClick={onRequestClearSignIn}
       >
         Clear sign-in
       </button>
@@ -250,8 +255,10 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
   onJoinConcordVoice,
 }) => {
   const [editing, setEditing] = useState(false);
+  const [confirmingClearSignIn, setConfirmingClearSignIn] = useState(false);
   const [draftLabel, setDraftLabel] = useState(entry.label ?? '');
   const renameButtonRef = useRef<HTMLButtonElement | null>(null);
+  const clearSignInButtonRef = useRef<HTMLButtonElement | null>(null);
   const currentUser = useUserStore((s) => s.user);
   const status = deriveConnectionStatus(entry, isChecking);
   const statusInfo = CONNECTION_STATUS_COPY[status];
@@ -262,6 +269,20 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
 
   const restoreRenameFocus = () => {
     setTimeout(() => renameButtonRef.current?.focus(), 0);
+  };
+
+  const cancelClearSignIn = () => {
+    setConfirmingClearSignIn(false);
+    setTimeout(() => clearSignInButtonRef.current?.focus(), 0);
+  };
+
+  const handleClearConfirmKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      // Keep Escape inside the inline confirmation without closing the Settings <dialog>.
+      event.stopPropagation();
+      event.preventDefault();
+      cancelClearSignIn();
+    }
   };
 
   const commitLabel = async () => {
@@ -331,6 +352,35 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
         />
       )}
 
+      {confirmingClearSignIn && (
+        <div
+          className="connection-vault-confirm"
+          role="group"
+          aria-label={`Confirm clear remembered sign-in for ${targetDesc}`}
+          data-testid={`connection-confirm-clear-sign-in-${entry.serviceId}`}
+          onKeyDown={handleClearConfirmKeyDown}
+        >
+          <span>
+            Clear remembered sign-in and revoke this device&apos;s session for {title}? The server
+            stays approved on this device; your cloud backup and server account are unchanged.
+          </span>
+          <button
+            type="button"
+            className="connection-btn connection-btn--danger"
+            disabled={isBusy}
+            onClick={() => {
+              setConfirmingClearSignIn(false);
+              onClearSignIn(entry.serviceId);
+            }}
+          >
+            Confirm clear sign-in
+          </button>
+          <button type="button" className="connection-btn" onClick={cancelClearSignIn}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       <div className="connection-card-actions">
         {entry.kind === 'saas' ? (
           <SaasCardActions
@@ -350,15 +400,17 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
             isChecking={isChecking}
             isBusy={isBusy}
             editing={editing}
+            confirmingClearSignIn={confirmingClearSignIn}
             mode={mode}
             renameButtonRef={renameButtonRef}
+            clearSignInButtonRef={clearSignInButtonRef}
             onOpen={onOpen}
             onCheck={onCheck}
             onStartRename={() => {
               setDraftLabel(entry.label ?? '');
               setEditing(true);
             }}
-            onClearSignIn={onClearSignIn}
+            onRequestClearSignIn={() => setConfirmingClearSignIn(true)}
             onForget={onForget}
           />
         )}

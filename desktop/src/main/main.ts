@@ -2341,7 +2341,7 @@ app.whenReady().then(async () => {
           title: 'Forget Connection',
           message: `Forget ${heading}?`,
           detail:
-            'This closes the connection, clears its saved sign-in and encryption keys on this device, and removes its approval. You can add it again later.',
+            'This closes the connection, clears its saved sign-in and encryption keys on this device, and removes its approval. Your encrypted Concord Voice cloud backup (if enabled) and your account on that server are not deleted. You can add it again later.',
         };
         const answer = win
           ? await dialog.showMessageBox(win, opts)
