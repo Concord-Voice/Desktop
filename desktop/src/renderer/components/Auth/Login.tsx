@@ -45,7 +45,7 @@ import {
   runtimeServerSelectionIsCurrent,
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
-import { enterAccountRecoveryLockdown } from '../../services/system/resetService';
+import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
 import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import type { CredentialOwner } from '../../../main/ipcContract';
@@ -783,7 +783,12 @@ const Login: React.FC<LoginProps> = ({
     setFormData((prev) => ({ ...prev, password: '' }));
     setPasskeyToken(null);
     setIsSubmitting(false);
-    enterAccountRecoveryLockdown(getApiBase());
+    const apiBase = getApiBase();
+    void import('../../services/system/resetService')
+      .then((m) => m.enterAccountRecoveryLockdown(apiBase))
+      .catch(() => {
+        useAccountRecoveryStore.getState().markInRecovery(apiBase);
+      });
     return true;
   };
 

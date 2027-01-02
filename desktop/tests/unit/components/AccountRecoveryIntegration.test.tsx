@@ -234,7 +234,7 @@ describe('Account Recovery Integration (#606)', () => {
   });
 
   describe('App.tsx recovery mode gate', () => {
-    it('renders AccountRecoveryModeView with zero chat/guild/DM UI mounted when inRecovery is true', () => {
+    it('renders AccountRecoveryModeView with zero chat/guild/DM UI mounted when inRecovery is true', async () => {
       const apiBase = getApiBase();
       useAuthStore.getState().beginAuthLifecycle('tok-1', 'sess-1', apiBase);
       useAccountRecoveryStore.getState().markInRecovery('https://voice.example.com');
@@ -242,7 +242,7 @@ describe('Account Recovery Integration (#606)', () => {
       render(<App />);
 
       expect(
-        screen.getByRole('heading', { name: /Account in Recovery Mode/i })
+        await screen.findByRole('heading', { name: /Account in Recovery Mode/i })
       ).toBeInTheDocument();
       expect(screen.queryByTestId('main-view')).not.toBeInTheDocument();
       expect(screen.queryByTestId('dm-view')).not.toBeInTheDocument();

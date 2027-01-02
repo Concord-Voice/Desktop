@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, Outlet, useNavigate } from 'react-router';
 import { Titlebar } from './components/Titlebar/Titlebar';
 import AuthFlow from './components/Auth/AuthFlow';
@@ -42,7 +42,7 @@ import { usePresentationStore } from './stores/ui/presentationStore';
 import SSOEagerUnlock from './components/Auth/SSOEagerUnlock';
 import { useAuthStore } from './stores/auth/authStore';
 import { useAccountRecoveryStore } from './stores/auth/accountRecoveryStore';
-import AccountRecoveryModeView from './components/Auth/AccountRecoveryModeView';
+const AccountRecoveryModeView = lazy(() => import('./components/Auth/AccountRecoveryModeView'));
 import { useSettingsNavStore } from './stores/ui/settingsNavStore';
 import { useSettingsOverlayStore } from './stores/ui/settingsOverlayStore';
 import { apiFetch } from './services/system/apiClient';
@@ -763,13 +763,15 @@ function App() {
         <ContextMenuProvider>
           <div className="app">
             <Titlebar />
-            <AccountRecoveryModeView
-              apiBase={recoveryApiBase}
-              onReturnToLogin={() => {
-                useAccountRecoveryStore.getState().clearRecoveryState();
-                navigate('/', { replace: true });
-              }}
-            />
+            <Suspense fallback={null}>
+              <AccountRecoveryModeView
+                apiBase={recoveryApiBase}
+                onReturnToLogin={() => {
+                  useAccountRecoveryStore.getState().clearRecoveryState();
+                  navigate('/', { replace: true });
+                }}
+              />
+            </Suspense>
           </div>
         </ContextMenuProvider>
       </ErrorBoundary>

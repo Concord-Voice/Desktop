@@ -48,7 +48,10 @@ const (
 
 	// internal/users. The password change and the E2EE key reset verify through
 	// one helper (verifyStepUpWithLockedUser) and still take one purpose each.
-	PurposePasswordChange    Purpose = "account.password_change"
+	PurposePasswordChange             Purpose = "account.password_change"
+	PurposePasswordChangeSecondary    Purpose = "account.password_change_secondary"
+	PurposePasswordForgotSupplemental Purpose = "account.password_forgot_supplemental"
+	PurposeEmailChangeSecondary       Purpose = "account.email_change_secondary"
 	PurposeCredentialUpgrade Purpose = "account.credential_upgrade"
 	PurposeE2EEKeyReset      Purpose = "account.e2ee_key_reset"
 	PurposePurgeFenceDisable Purpose = "privacy.purge_fence_disable"
@@ -137,6 +140,9 @@ var allPurposes = [...]Purpose{
 	PurposeRecoveryCircleUpsert,
 	PurposeRecoveryCircleDelete,
 	PurposePasswordChange,
+	PurposePasswordChangeSecondary,
+	PurposePasswordForgotSupplemental,
+	PurposeEmailChangeSecondary,
 	PurposeCredentialUpgrade,
 	PurposeE2EEKeyReset,
 	PurposePurgeFenceDisable,
