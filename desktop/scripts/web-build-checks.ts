@@ -17,8 +17,11 @@ import { renderHostedHeaders } from './web-headers';
  *   Loading the provider sign-up and link screens on demand made the download larger, not smaller.
  * 2027-01-01: unified service-owned DMs and communities (Desktop#89) crossed 960,000 bytes on
  *   Linux CI (measured 960,401 bytes).
+ * 2027-01-02: client-side content reporting UX and context-menu capability gating (Desktop#605)
+ *   crossed 970,000 bytes on Linux CI (measured 970,868 bytes, with ContentReportModal,
+ *   reportSnapshot, and canonicalReport lazy-loaded).
  */
-export const INITIAL_GZIP_BUDGET_BYTES = 970_000;
+export const INITIAL_GZIP_BUDGET_BYTES = 980_000;
 
 const SOURCE_MAP_COMMENT = /\/[/*][#@]\s*sourceMappingURL=/;
 
