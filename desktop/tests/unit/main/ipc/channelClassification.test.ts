@@ -80,9 +80,9 @@ describe('IPC channel classification audit', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('has exactly 113 rows, each in one of the five admission classes', () => {
+  it('has exactly 121 rows, each in one of the five admission classes', () => {
     const rows = Object.values(CHANNEL_CLASSES);
-    expect(rows).toHaveLength(113);
+    expect(rows).toHaveLength(121);
     expect([...new Set(rows)].sort()).toEqual([
       'app-global-mutate',
       'app-global-read',

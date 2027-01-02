@@ -38,6 +38,7 @@ import {
   trayActionTarget,
 } from './ipc/trayStatus';
 import { clearPresentationForConnection, registerPresentationIpc } from './ipc/presentation';
+import { registerPreferencesHandlers } from './ipc/preferencesHandlers';
 import { TRAY_ACTION } from '../shared/trayStatus';
 import {
   audiocapMachineCapability,
@@ -2484,6 +2485,29 @@ app.whenReady().then(async () => {
     },
     sendToConnection,
     broadcast: broadcastToPrimaries,
+  });
+  registerPreferencesHandlers({
+    userDataRoot: () => app.getPath('userData'),
+    dirKeyForService: (service) => service.dirKey,
+    labelForService: (service) => {
+      if (service.kind === 'saas') return 'Concord Voice';
+      const customLabel = readProfileLabel(service.origin);
+      if (customLabel) return customLabel;
+      if (service.descriptor?.service.displayName) return service.descriptor.service.displayName;
+      try {
+        return new URL(service.origin).host;
+      } catch {
+        return 'Self-hosted';
+      }
+    },
+    activateConnection,
+    openApproved: async (_opener, serviceId) => {
+      if (activateConnection(serviceId)) return { status: 'opened', serviceId };
+      return { status: 'rejected' };
+    },
+    sendToConnection,
+    broadcast: broadcastToPrimaries,
+    getService,
   });
   // NO TLS certificate pinning on api.concordvoice.chat — deliberate, do not
   // re-add (#658 reverted). Cloudflare serves that host from a MANAGED edge

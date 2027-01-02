@@ -5,7 +5,9 @@ import ProfileInfoForm from '../Profile/ProfileInfoForm';
 import SubscriptionSection from './subscription/SubscriptionSection';
 import AccountErasureSection, { type AccountErasureConfirmation } from './AccountErasureSection';
 import { useUserStore } from '../../stores/auth/userStore';
+import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import { useSettingsNavStore } from '../../stores/ui/settingsNavStore';
+import { isSelfHostedConnection } from '../../services/system/connectionScope';
 // Form/avatar/header/links/section styling for the relocated profile editor (#1773).
 // Recovered from the former ProfilePage.css (the page is gone; these rules are still
 // used by the forms, which import no CSS of their own).
@@ -24,6 +26,9 @@ function AccountSection({
   onClearAccountErasureConfirmation,
 }: Readonly<AccountSectionProps>) {
   const userEmail = useUserStore((s) => s.user?.email ?? '');
+  // Subscribe reactively so descriptor updates show/hide CVNet-only subscription controls.
+  useClientConfigStore((s) => s.serviceDescriptor);
+  const showSubscription = !isSelfHostedConnection();
 
   return (
     <>
@@ -54,7 +59,7 @@ function AccountSection({
         </div>
         <ProfileInfoForm />
       </CollapsibleSection>
-      <SubscriptionSection />
+      {showSubscription && <SubscriptionSection />}
       <CollapsibleSection id="section-nsfw-content" title="NSFW Content Access">
         <AgeVerificationStatusCard />
         <NsfwContentGate />

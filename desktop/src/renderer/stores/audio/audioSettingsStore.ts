@@ -1,6 +1,52 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { SAAS_SERVICE_ID, compositeKey, type ServiceId } from '../../../shared/connectionIdentity';
 import { wrapStore } from '../../utils/runtime/createStore';
+
+/**
+ * Namespaces a participant or screen-share volume key by `(serviceId, userId)`
+ * so colliding user IDs across CVNet, Service A, and Service B never share state.
+ */
+export function volumeOwnerKey(serviceId: ServiceId, userId: string): string {
+  return compositeKey(serviceId, userId);
+}
+
+/**
+ * Reads a volume override for `(serviceId, userId)`, falling back to legacy bare
+ * `userId` keys only on `SAAS_SERVICE_ID` for pre-#113 upgrades.
+ */
+export function readOwnerScopedVolume(
+  map: Readonly<Record<string, number>>,
+  serviceId: ServiceId,
+  userId: string
+): number | undefined {
+  const scopedKey = volumeOwnerKey(serviceId, userId);
+  if (Object.hasOwn(map, scopedKey)) return map[scopedKey];
+  if (serviceId === SAAS_SERVICE_ID && Object.hasOwn(map, userId)) return map[userId];
+  return undefined;
+}
+
+const EXCLUDED_GLOBAL_AUDIO_KEYS = new Set([
+  'perParticipantVolume',
+  'previousParticipantVolume',
+  'perScreenShareVolume',
+]);
+
+/**
+ * Extracts only client-global audio settings, explicitly stripping composite-owner
+ * per-participant and per-screen-share volume maps.
+ */
+export function extractGlobalAudioPatch(
+  raw: Readonly<Record<string, unknown>>
+): Partial<AudioSettings> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!EXCLUDED_GLOBAL_AUDIO_KEYS.has(k)) {
+      out[k] = v;
+    }
+  }
+  return out as Partial<AudioSettings>;
+}
 
 // ---------------------------------------------------------------------------
 // Advanced audio settings — persisted to localStorage

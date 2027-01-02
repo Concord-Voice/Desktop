@@ -176,6 +176,16 @@ export const CHANNEL_CLASSES: Readonly<Record<string, AdmissionClass>> = Object.
   'presentation:activateTarget': 'app-global-mutate',
   'presentation:routeAction': 'app-global-mutate',
   'presentation:notify': 'connection-bound',
+  // Contract v59 (Self-Hosted#113): trusted device-global and per-(service, account)
+  // preferences, explicit one-time read-only copy, and foreground Settings switching.
+  'preferences:getGlobal': 'app-global-read',
+  'preferences:updateGlobal': 'app-global-mutate',
+  'preferences:readService': 'connection-bound',
+  'preferences:writeService': 'connection-bound',
+  'preferences:listCopySources': 'app-global-mutate',
+  'preferences:previewCopy': 'app-global-mutate',
+  'preferences:applyCopy': 'app-global-mutate',
+  'preferences:switchSettingsConnection': 'app-global-mutate',
   'spa:requestSelfHeal': 'connection-bound',
   // Contract v43: the security-key window is a modal child of the shared shell, so a
   // hidden connection must not raise it over the visible one. Cancel is owner-only, so a

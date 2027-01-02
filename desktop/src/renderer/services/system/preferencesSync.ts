@@ -14,6 +14,7 @@ import { apiFetch } from './apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { isValidPalette } from '../../utils/ui/colorUtils';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
+import { getLastAcceptedGlobalRevision } from './clientGlobalRevision';
 import {
   deriveLegacySidebarProfiles,
   migrateLegacySidebarState,
@@ -108,6 +109,10 @@ function normalizeRemoteSidebarLayout(remote: LayoutPersistedState): {
 
 /** Diff and apply remote appearance settings to the local settings store. */
 function applyRemoteAppearance(remote: AppearanceSettings, deps: PreferencesSyncDeps): void {
+  // Self-Hosted#113: a service-supplied preferences blob must never override a
+  // newer trusted device-global client revision (nor use untrusted timestamps).
+  if (getLastAcceptedGlobalRevision() > 0) return;
+
   const current = deps.getAppearance();
   const patched = { ...current };
   let changed = false;
