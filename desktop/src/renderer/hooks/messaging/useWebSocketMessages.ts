@@ -25,6 +25,7 @@ import {
 import { useChannelStore } from '../../stores/chat/channelStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
+import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
@@ -2259,7 +2260,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // 'member' instead of poisoning role-based UI/permission logic.
         // (PR #1184 review.)
         const role = ServerRoleSchema.parse(data.role);
-        useMemberStore.getState().addMember({
+        const memberStore = useMemberStore.getState();
+        memberStore.addMember({
           user_id: data.user_id,
           username: data.username || 'Unknown',
           display_name: data.display_name ?? undefined,
@@ -2269,6 +2271,25 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           joined_at: new Date().toISOString(),
           roles: [],
         });
+        memberStore.invalidateChannelMembersForServer(
+          data.server_id,
+          useChannelStore.getState().channelIdsByServer[data.server_id]
+        );
+        const activeChannelId = useChannelStore.getState().activeChannelId;
+        if (
+          activeChannelId &&
+          memberStore.memberListScope === 'channel' &&
+          usePermissionStore.getState().channelMembersCapability[data.server_id] === true
+        ) {
+          void memberStore.fetchChannelMembers(activeChannelId, data.server_id);
+        }
+      } else {
+        useMemberStore
+          .getState()
+          .invalidateChannelMembersForServer(
+            data.server_id,
+            useChannelStore.getState().channelIdsByServer[data.server_id]
+          );
       }
     });
 
@@ -2553,28 +2574,67 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       permissionRefresh.rolesChanged(msg.data.server_id);
     });
 
-    const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
-      permissionRefresh.rolesChanged(msg.data.server_id);
+    const fullRbacRefresh = (serverId: string) => {
+      permissionRefresh.rbacChanged(serverId, {
+        refreshRoles: true,
+        refreshServerPerms: true,
+        refreshChannels: true,
+        refreshServers: true,
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
+    };
+
+    const unsubRoleUpdated = wsService.on('role_updated', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
     });
 
-    // A bulk role change sends one event per member, so the member list is
-    // refetched once, after the burst; the in-view check runs again then.
-    let memberRefetchTimer: ReturnType<typeof setTimeout> | undefined;
-    const membersInView = (serverId: string) =>
-      useMemberStore.getState().membersServerId === serverId &&
-      useServerStore.getState().activeServerId === serverId;
+    const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
+      permissionRefresh.rolesChanged(msg.data.server_id);
+      permissionRefresh.rbacChanged(msg.data.server_id, {
+        refreshServerPerms: true,
+        refreshChannels: true,
+        refreshServers: msg.data.server_id === useServerStore.getState().activeServerId,
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
+    });
+
+    // A bulk role change sends one event per member, so permissionRefresh
+    // coalesces the refetch burst per server. Self-targeted changes coalesce
+    // roles through rolesChanged and refresh effective permissions, channels,
+    // servers (when active), and members.
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
         permissionRefresh.rolesChanged(server_id);
+        permissionRefresh.rbacChanged(server_id, {
+          refreshServerPerms: true,
+          refreshChannels: true,
+          refreshServers: server_id === useServerStore.getState().activeServerId,
+          refreshMembers: true,
+          refreshChannelMembers: true,
+        });
+        return;
       }
-      if (!membersInView(server_id)) return;
-      clearTimeout(memberRefetchTimer);
-      memberRefetchTimer = setTimeout(() => {
-        if (membersInView(server_id)) void useMemberStore.getState().fetchMembers(server_id);
-      }, MEMBER_REFETCH_DEBOUNCE_MS);
+      permissionRefresh.rbacChanged(server_id, {
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
     };
     const unsubRoleAssigned = wsService.on('role_assigned', (msg) => refetchRanks(msg.data));
     const unsubRoleUnassigned = wsService.on('role_unassigned', (msg) => refetchRanks(msg.data));
+
+    const unsubChannelPermissionsUpdated = wsService.on('channel_permissions_updated', (msg) => {
+      permissionRefresh.channelPermissionsUpdated(msg.data.server_id, msg.data.channel_ids);
+    });
+
+    const unsubOwnershipTransferred = wsService.on('ownership_transferred', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
+    });
+
+    const unsubOwnershipTransferReversed = wsService.on('ownership_transfer_reversed', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
+    });
 
     // Permission-change events (#3456). The payloads carry no direction and no
     // permission data: they only say "re-read", and the schedule (jitter, drop
@@ -2606,7 +2666,14 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // Another member was removed — update the member list
         const activeServerId = useServerStore.getState().activeServerId;
         if (serverId === activeServerId) {
-          useMemberStore.getState().removeMember(removedUserId);
+          useMemberStore.getState().removeMember(removedUserId, serverId);
+        } else {
+          useMemberStore
+            .getState()
+            .invalidateChannelMembersForServer(
+              serverId,
+              useChannelStore.getState().channelIdsByServer[serverId]
+            );
         }
       }
     });
@@ -2616,7 +2683,14 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const { server_id: serverId, user_id: userId, timed_out_until: timedOutUntil } = msg.data;
       const activeServerId = useServerStore.getState().activeServerId;
       if (serverId === activeServerId) {
-        useMemberStore.getState().setMemberTimeout(userId, timedOutUntil ?? null);
+        useMemberStore.getState().setMemberTimeout(userId, timedOutUntil ?? null, serverId);
+      } else {
+        useMemberStore
+          .getState()
+          .invalidateChannelMembersForServer(
+            serverId,
+            useChannelStore.getState().channelIdsByServer[serverId]
+          );
       }
     });
 
@@ -3594,10 +3668,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubChannelsReordered();
       unsubRolesReordered();
       unsubRoleCreated();
+      unsubRoleUpdated();
       unsubRoleDeleted();
       unsubRoleAssigned();
       unsubRoleUnassigned();
-      clearTimeout(memberRefetchTimer);
+      unsubChannelPermissionsUpdated();
+      unsubOwnershipTransferred();
+      unsubOwnershipTransferReversed();
       unsubServerPermissionsChanged();
       unsubPermissionsChanged();
       permissionRefresh.dispose();

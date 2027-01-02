@@ -181,6 +181,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useInviteStore.getState().clearInvites();
   klipyClient.resetSession();
   useMemberStore.getState().clearMembers();
+  useMemberStore.getState().setMemberListScope('channel');
   // #3406: roles, effective permissions, overrides and the record of override
   // writes in flight all belong to the account that is ending. The in-flight
   // record would otherwise lock the next account's settings modals behind the

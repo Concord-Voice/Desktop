@@ -122,10 +122,15 @@
 /* ─── Header ────────────────────────────────────────────────────────────── */
 
 .member-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--sp, 1));
   padding: 0 calc(8px * var(--sp, 1));
   /* The floating pin is 22px wide and sits 8px further out than this row. */
   padding-right: calc(22px - 8px * var(--sp, 1));
   margin-bottom: calc(12px * var(--sp, 1));
+  min-width: 0;
 }
 
 .member-list-header h3 {
@@ -134,9 +139,61 @@
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.member-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin: 0;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.member-scope-btn {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  line-height: 1.2;
+  padding: calc(3px * var(--sp, 1)) calc(6px * var(--sp, 1));
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.member-scope-btn:hover {
+  color: var(--text-primary);
+}
+
+.member-scope-btn.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+.member-scope-btn:focus-visible {
+  outline: 2px solid var(--state-focused);
+  outline-offset: 1px;
+}
+
+.member-scope-trigger {
+  flex-shrink: 0;
+  margin-bottom: 4px;
+}
+
+.member-scope-trigger--all {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 /* ─── Search ───────────────────────────────────────────────────────────── */

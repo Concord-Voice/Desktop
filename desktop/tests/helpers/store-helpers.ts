@@ -90,6 +90,7 @@ export function resetAllStores(): void {
   useChannelStore.getState().clearChannels();
   useChatStore.getState().reset();
   useMemberStore.getState().clearMembers();
+  useMemberStore.getState().setMemberListScope('channel');
   useUnreadStore.getState().clearAll();
   useInviteStore.getState().clearInvites();
   useDMStore.getState().clearDMs();
