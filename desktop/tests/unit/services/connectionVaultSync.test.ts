@@ -286,4 +286,36 @@ describe('connectionVaultSyncService', () => {
     expect(useConnectionVaultStore.getState().remoteVersion).toBe(0);
     expect(useConnectionVaultStore.getState().entries).toHaveLength(0);
   });
+
+  it('does not persist opt-in when initial enable fails', async () => {
+    mockApiFetch.mockResolvedValueOnce(new Response('error', { status: 500 }));
+    const ok = await connectionVaultSyncService.enableBackup([entry('https://fail.example.org')]);
+    expect(ok).toBe(false);
+    expect(useConnectionVaultStore.getState().optedIn).toBe(false);
+    expect(localStorage.getItem(`cv_connection_vault_opt_in:${USER_ID}`)).toBeNull();
+  });
+
+  it('returns null when re-sealing fails after decrypting a readable vault', async () => {
+    const controller = new AbortController();
+    const goodEnvelope = await makeEnvelope([entry('https://vault.example.org')], 4);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: goodEnvelope, version: 4, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    const decryptOnlyKey = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    const rotated = await connectionVaultSyncService.prepareForPasswordRotation(
+      decryptOnlyKey,
+      controller.signal,
+      () => true
+    );
+    expect(rotated).toBeNull();
+  });
 });

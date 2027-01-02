@@ -24,7 +24,7 @@ third-party servers or stale destructive overwrites.
      `localStorage`).
    - Opt-out, self-hosted connections, and unverified capabilities produce zero
      vault network calls (`GET`, `PUT`, or `DELETE`).
-   - No new Electron IPC channels are introduced (IPC contract remains v50/v55).
+   - No new Electron IPC channels are introduced (IPC contract remains v58).
 
 2. **Bounded descriptor schema v1 (`desktop/src/shared/connectionVault.ts`):**
    - Stores at most `64` self-hosted descriptors (`kind === 'selfhost'`; never

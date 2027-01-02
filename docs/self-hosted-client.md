@@ -224,7 +224,7 @@ contract **v50**):
 When signed in to Concord Voice (CVNet) on a server that advertises
 `features.connectionVaultSync: true`, **Settings › Connections** offers an
 optional **Encrypted Cloud Backup (Concord Voice)** section
-([Desktop#91](https://github.com/Concord-Voice/Desktop/issues/91), ADR 0054):
+([Desktop#91](https://github.com/Concord-Voice/Desktop/issues/91), [ADR 0054](adr/0054-cvnet-connection-descriptor-vault.md)):
 
 - **Off by default and CVNet-only:** No vault read, write, or delete occurs
   unless you explicitly opt in while connected to CVNet. Standalone self-hosted

@@ -24,6 +24,7 @@ import {
 export const CONNECTION_VAULT_ENDPOINT = '/api/v1/users/me/connection-vault';
 export const CONNECTION_VAULT_RESPONSE_KEY = 'connection_vault';
 
+const CONNECTION_VAULT_MAX_ENCRYPTED_DATA_BYTES = 196_608;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export interface VaultOwnerContext {
@@ -59,6 +60,7 @@ function parseVaultRow(value: unknown): VaultRow | null {
   if (
     typeof encryptedData !== 'string' ||
     encryptedData.length === 0 ||
+    encryptedData.length > CONNECTION_VAULT_MAX_ENCRYPTED_DATA_BYTES ||
     !isPositiveInteger(version) ||
     typeof updatedAt !== 'string' ||
     Number.isNaN(Date.parse(updatedAt))
@@ -107,6 +109,7 @@ class ConnectionVaultSyncService {
   }
 
   pauseForRotation(): void {
+    this.generation++;
     this.paused = true;
   }
 
@@ -194,7 +197,7 @@ class ConnectionVaultSyncService {
 
     const generation = this.generation;
     store.setStatus('syncing');
-    const result = await this.readRemote();
+    const result = await this.readRemote(guard?.signal);
     if (this.isStale(generation, guard)) return;
 
     if (result.kind === 'unavailable') {
@@ -226,7 +229,8 @@ class ConnectionVaultSyncService {
     entries: readonly ConnectionVaultDescriptor[],
     expectedVersion: number,
     ctx: VaultOwnerContext,
-    generation: number
+    generation: number,
+    persistOptIn = false
   ): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
     const nowIso = new Date().toISOString();
@@ -266,6 +270,10 @@ class ConnectionVaultSyncService {
       if (!isPositiveInteger(nextVersion)) {
         store.setStatus('error', 'Server returned an invalid connection backup version.');
         return false;
+      }
+      if (persistOptIn) {
+        writeVaultOptInPreference(ctx.userId, true);
+        store.setOptedIn(true);
       }
       store.applySynced(entries, nextVersion, nowIso);
       return true;
@@ -309,8 +317,6 @@ class ConnectionVaultSyncService {
       return false;
     }
     const generation = this.generation;
-    writeVaultOptInPreference(ctx.userId, true);
-    store.setOptedIn(true);
     store.setStatus('syncing');
 
     const remote = await this.readRemote();
@@ -324,7 +330,7 @@ class ConnectionVaultSyncService {
       return false;
     }
     if (remote.kind === 'absent') {
-      return this.putSnapshot(localEntries, 0, ctx, generation);
+      return this.putSnapshot(localEntries, 0, ctx, generation, true);
     }
 
     const remoteDoc = await this.openAndVerify(remote.row, ctx);
@@ -337,7 +343,7 @@ class ConnectionVaultSyncService {
       return false;
     }
     const merged = mergeVaultSnapshots(localEntries, remoteDoc.entries);
-    return this.putSnapshot(merged, remote.row.version, ctx, generation);
+    return this.putSnapshot(merged, remote.row.version, ctx, generation, true);
   }
 
   async syncNow(localEntries: readonly ConnectionVaultDescriptor[]): Promise<boolean> {
@@ -370,6 +376,7 @@ class ConnectionVaultSyncService {
   }
 
   disableLocalSyncOnly(): void {
+    this.generation++;
     const userId = useUserStore.getState().user?.id;
     if (isValidUuid(userId)) {
       writeVaultOptInPreference(userId, false);
@@ -425,6 +432,7 @@ class ConnectionVaultSyncService {
     const ctx = resolveVaultContext();
     if (!ctx) return;
     if (version === 0) {
+      this.generation++;
       store.clearRemote('disabled');
       writeVaultOptInPreference(ctx.userId, false);
       return;
@@ -450,8 +458,9 @@ class ConnectionVaultSyncService {
     if (remote.kind === 'error' || remote.kind === 'unavailable') return null;
     if (remote.kind === 'absent') return { expected_version: 0 };
 
+    let padded: Uint8Array;
     try {
-      const padded = await e2eeService.openNonmediaBlob(
+      padded = await e2eeService.openNonmediaBlob(
         'connection_vault',
         ctx.serviceUuid,
         ctx.userId,
@@ -462,6 +471,13 @@ class ConnectionVaultSyncService {
         userId: ctx.userId,
         serviceUuid: ctx.serviceUuid,
       });
+    } catch {
+      if (!isCurrent()) throw new Error('Password change cancelled');
+      // Undecryptable existing row: submit verify+preserve marker rather than
+      // overwriting or silently discarding the user's cloud backup.
+      return { expected_version: remote.row.version };
+    }
+    try {
       const encrypted = await e2eeService.sealNonmediaBlob(
         'connection_vault',
         ctx.serviceUuid,
@@ -473,9 +489,9 @@ class ConnectionVaultSyncService {
       return { expected_version: remote.row.version, encrypted_data: encrypted };
     } catch {
       if (!isCurrent()) throw new Error('Password change cancelled');
-      // Undecryptable existing row: submit verify+preserve marker rather than
-      // overwriting or silently discarding the user's cloud backup.
-      return { expected_version: remote.row.version };
+      // Decryption succeeded, so re-sealing failure must fail closed rather than
+      // downgrading a readable vault to a preserve-only marker.
+      return null;
     }
   }
 }

@@ -11,6 +11,7 @@ import {
   mergeVaultSnapshots,
   normalizeVaultOrigin,
   padVaultPlaintext,
+  selectVaultBucketSize,
   unpadAndParseVaultPlaintext,
   validateVaultDocument,
   type ConnectionVaultDescriptor,
@@ -162,7 +163,7 @@ describe('connectionVault codec', () => {
     // Validation rejects >128 char displayName; verify padVaultPlaintext throws on oversize via
     // direct call only when payload > 131068 — here validation fails cleanly before encrypt.
     expect(() => padVaultPlaintext(hugeDoc)).toThrow();
-    expect(new ConnectionVaultOversizeError().name).toBe('ConnectionVaultOversizeError');
+    expect(() => selectVaultBucketSize(131073)).toThrow(ConnectionVaultOversizeError);
   });
 
   it('projects only non-secret self-hosted descriptors from catalog entries', () => {

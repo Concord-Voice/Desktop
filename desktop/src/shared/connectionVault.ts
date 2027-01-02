@@ -187,6 +187,26 @@ function parseVaultEntry(value: unknown): ConnectionVaultDescriptor {
   return entry;
 }
 
+function parseVaultEntries(rawEntries: unknown): ConnectionVaultDescriptor[] {
+  if (!Array.isArray(rawEntries) || rawEntries.length > CONNECTION_VAULT_MAX_ENTRIES) {
+    throw new ConnectionVaultValidationError('Invalid connection vault entries');
+  }
+  const seen = new Set<string>();
+  return rawEntries.map((item) => {
+    const parsed = parseVaultEntry(item);
+    if (seen.has(parsed.origin)) {
+      throw new ConnectionVaultValidationError('Duplicate origin in connection vault');
+    }
+    seen.add(parsed.origin);
+    return parsed;
+  });
+}
+
+function sanitizeOptionalText(value: string | null | undefined, maxLen: number): string | null {
+  if (!value || value.length > maxLen || CONTROL_OR_BIDI_RE.test(value)) return null;
+  return value;
+}
+
 export function validateVaultDocument(
   raw: unknown,
   expectedOwner?: { readonly userId: string; readonly serviceUuid: string }
@@ -212,18 +232,7 @@ export function validateVaultDocument(
   if (!isValidIsoTimestamp(raw.updatedAt)) {
     throw new ConnectionVaultValidationError('Invalid connection vault timestamp');
   }
-  if (!Array.isArray(raw.entries) || raw.entries.length > CONNECTION_VAULT_MAX_ENTRIES) {
-    throw new ConnectionVaultValidationError('Invalid connection vault entries');
-  }
-  const seen = new Set<string>();
-  const entries = raw.entries.map((item) => {
-    const parsed = parseVaultEntry(item);
-    if (seen.has(parsed.origin)) {
-      throw new ConnectionVaultValidationError('Duplicate origin in connection vault');
-    }
-    seen.add(parsed.origin);
-    return parsed;
-  });
+  const entries = parseVaultEntries(raw.entries);
   return {
     schemaVersion: 1,
     ownerUserId: raw.ownerUserId,
@@ -301,22 +310,10 @@ export function buildVaultDescriptorsFromCatalog(
     const origin = normalizeVaultOrigin(entry.origin);
     if (!origin || seen.has(origin)) continue;
     seen.add(origin);
-    const displayName =
-      entry.displayName &&
-      entry.displayName.length <= CONNECTION_VAULT_MAX_DISPLAY_NAME_LEN &&
-      !CONTROL_OR_BIDI_RE.test(entry.displayName)
-        ? entry.displayName
-        : null;
-    const label =
-      entry.label &&
-      entry.label.length <= CONNECTION_VAULT_MAX_LABEL_LEN &&
-      !CONTROL_OR_BIDI_RE.test(entry.label)
-        ? entry.label
-        : null;
     out.push({
       origin,
-      displayName,
-      label,
+      displayName: sanitizeOptionalText(entry.displayName, CONNECTION_VAULT_MAX_DISPLAY_NAME_LEN),
+      label: sanitizeOptionalText(entry.label, CONNECTION_VAULT_MAX_LABEL_LEN),
       accountRef: null,
       addedAt: entry.addedAt && isValidIsoTimestamp(entry.addedAt) ? entry.addedAt : null,
       updatedAt: nowIso,
@@ -354,5 +351,7 @@ export function mergeVaultSnapshots(
       merged.set(local.origin, local);
     }
   }
-  return [...merged.values()].slice(0, CONNECTION_VAULT_MAX_ENTRIES);
+  return [...merged.values()]
+    .sort((a, b) => entryTimestamp(b) - entryTimestamp(a))
+    .slice(0, CONNECTION_VAULT_MAX_ENTRIES);
 }

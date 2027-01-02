@@ -8,6 +8,8 @@ import {
   connectionVaultSyncService,
   resolveVaultContext,
 } from '../../services/system/connectionVaultSync';
+import { useUserStore } from '../../stores/auth/userStore';
+import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import { useConnectionVaultStore } from '../../stores/ui/connectionVaultStore';
 
 interface ConnectionVaultSectionProps {
@@ -42,6 +44,12 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
   selfHostedEntries,
   onRestoreConnect,
 }) => {
+  // Subscribe to eligibility inputs so late capability/descriptor/user updates
+  // reveal or hide the section reactively without needing an unrelated render.
+  useClientConfigStore((s) => s.serverCapabilities);
+  useClientConfigStore((s) => s.serviceDescriptor);
+  useUserStore((s) => s.user?.id);
+
   const optedIn = useConnectionVaultStore((s) => s.optedIn);
   const status = useConnectionVaultStore((s) => s.status);
   const remoteVersion = useConnectionVaultStore((s) => s.remoteVersion);
@@ -50,10 +58,6 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const eligible = resolveVaultContext() !== null;
-  const localDescriptors = useMemo(
-    () => buildVaultDescriptorsFromCatalog(selfHostedEntries, new Date().toISOString()),
-    [selfHostedEntries]
-  );
   const restorableEntries = useMemo(
     () => findRestorableEntries(entries, selfHostedEntries),
     [entries, selfHostedEntries]
@@ -63,13 +67,15 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
 
   const isBusy = status === 'syncing';
   const statusLabel = STATUS_LABELS[status] ?? 'Off on this device';
+  const buildLocalDescriptors = () =>
+    buildVaultDescriptorsFromCatalog(selfHostedEntries, new Date().toISOString());
 
   const handleEnable = () => {
-    void connectionVaultSyncService.enableBackup(localDescriptors);
+    void connectionVaultSyncService.enableBackup(buildLocalDescriptors());
   };
 
   const handleSyncNow = () => {
-    void connectionVaultSyncService.syncNow(localDescriptors);
+    void connectionVaultSyncService.syncNow(buildLocalDescriptors());
   };
 
   const handleDisableLocal = () => {
@@ -83,7 +89,7 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
   };
 
   const handleResolveConflict = (strategy: 'merge' | 'keep-remote' | 'overwrite-remote') => {
-    void connectionVaultSyncService.resolveConflict(strategy, localDescriptors);
+    void connectionVaultSyncService.resolveConflict(strategy, buildLocalDescriptors());
   };
 
   return (
