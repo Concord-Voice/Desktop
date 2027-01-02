@@ -37,6 +37,7 @@ Fixes stale communities, direct messages, and notifications remaining in the sha
 ### Added
 
 - **Connections:** Added an optional, CVNet-only end-to-end encrypted connection descriptor vault in **Settings › Connections** using ADR-0051 `b1:` AES-256-GCM envelopes with fixed-bucket padding (`4 / 16 / 64 / 128 KiB`), optimistic CAS conflict resolution, explicit restore approval, honest privacy copy, and atomic password-change rotation ([#91](https://github.com/Concord-Voice/Desktop/issues/91)).
+- **Billing:** Subscription settings now display the specific plan name (such as Hypersonic (Mach 1)) and included server-boost slot controls for bundled code-sourced subscriptions.
 
 ### Fixed
 

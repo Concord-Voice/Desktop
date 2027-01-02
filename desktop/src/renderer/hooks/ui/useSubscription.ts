@@ -4,6 +4,7 @@ import {
   type BillingMe,
   type BoostSlotInfo,
   type GraceInfo,
+  type PlanId,
   type SeatInfo,
   type SeatInvite,
   type StripeRow,
@@ -35,6 +36,7 @@ export interface SubscriptionInfo {
   trialAvailable?: boolean;
   stripe?: StripeRow;
   codeExpiry?: string | null; // undefined: no live code row; null: a code row that never lapses
+  codePlan?: PlanId; // optional plan identifier for bundled code-sourced grants
   seat?: SeatInfo; // the caller's Wing seat side (#2033 PR-5)
   seats: SeatInfo[]; // Squadron multi-seat roster
   invites: SeatInvite[]; // open Wing invites the caller may answer
@@ -85,6 +87,7 @@ export function useSubscription(): SubscriptionInfo {
     trialAvailable: me.trial_available,
     stripe: me.stripe,
     codeExpiry: me.code ? me.code.current_period_end : undefined,
+    codePlan: me.code?.plan,
     seat: me.seat,
     seats: me.seats,
     invites: me.invites,

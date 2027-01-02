@@ -4,7 +4,7 @@
 #
 # The base image is pinned by digest (the multi-arch index, so amd64 and arm64 hosts both
 # resolve it). Bump the digest on purpose, never by floating the tag.
-FROM node:26-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49
+FROM node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
 
 # The Electron under test, exact x.y.z. Required: there is deliberately no default, so a probe
 # run can never silently measure a version nobody chose.
