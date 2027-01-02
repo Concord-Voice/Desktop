@@ -226,14 +226,38 @@ When signed in to Concord Voice (CVNet) on a server that advertises
 optional **Encrypted Cloud Backup (Concord Voice)** section
 ([Desktop#91](https://github.com/Concord-Voice/Desktop/issues/91), [ADR 0054](adr/0054-cvnet-connection-descriptor-vault.md)):
 
-- **Off by default and CVNet-only:** No vault read, write, or delete occurs
-  unless you explicitly opt in while connected to CVNet. Standalone self-hosted
-  servers never display this control and cannot enable vault sync.
+- **Off by default and CVNet-only:** Every device starts in an explicit
+  per-`(service, account)` **awaiting choice** mode. No vault read, write, or
+  delete occurs until you explicitly choose **Restore Existing Connections**
+  while connected to CVNet. Standalone self-hosted servers never display this
+  control and cannot enable vault sync; self-host-only local Remember Me remains
+  unaffected.
+- **Per-device Restore vs. Start Fresh ([Desktop#92](https://github.com/Concord-Voice/Desktop/issues/92)):**
+  - **Awaiting choice:** Performs zero vault reads, writes, or deletes across
+    boot, login, restart, ordinary settings sync, or account switching (only an
+    explicit CVNet password change re-seals existing opaque ciphertext under the
+    new key without changing mode or local connections).
+  - **Start Fresh (This Device Only):** Persists a local-only decision in
+    device storage (never in synced `user_preferences`). Maintains an
+    independent local connection library and performs zero vault reads, writes,
+    or deletes outside the server-required opaque re-seal during an explicit
+    CVNet password change. An empty local library cannot overwrite, clear, or
+    merge into an existing cloud backup.
+  - **Restore Existing Connections:** Read-first and non-destructive. If the
+    remote backup is absent, transitions cleanly to Restore & Sync with zero
+    uploads. If the local self-hosted library is empty, stages remote
+    descriptors with zero uploads. If both local and remote contain entries,
+    opens a conflict review before writing or flipping mode (*Merge local &
+    cloud*, *Keep cloud copy*, *Overwrite cloud*, or *Cancel* / *Stay on Start
+    Fresh*).
+  - **Account isolation:** Mode choices and vault state are keyed per CVNet
+    service UUID and account ID; switching accounts never inherits the previous
+    account's choice, key, or restored descriptors.
 - **What is backed up:** Only non-secret self-hosted connection descriptors
   (server address/port, display name, custom label, and optional non-secret
   account reference). Passwords, rotating refresh tokens, cookies, live
-  sessions, endpoint approvals, and machine identities stay strictly on this
-  device.
+  sessions, endpoint approvals, certificate exceptions, and machine identities
+  stay strictly on this device.
 - **Encryption and padding:** Descriptors are validated (max 64 entries, strict
   origin/schema checks), zero-padded to fixed buckets (`4 / 16 / 64 / 128 KiB`),
   and encrypted with `AES-256-GCM` in the ADR-0051 `b1:` envelope bound to your
@@ -242,19 +266,36 @@ optional **Encrypted Cloud Backup (Concord Voice)** section
   padded bucket size. Storage encryption does **not** conceal OIDC sign-in
   participation between CVNet and a self-hosted server.
 - **Restoring and conflicts:** Restored servers appear under **Restored from
-  Cloud Backup** and require clicking **Connect & Approve…** to go through the
-  normal endpoint approval flow. Concurrent updates trigger a conflict prompt
-  (*Merge & retry*, *Keep cloud copy*, or *Overwrite cloud*) instead of silent
-  overwrites.
-- **Separate lifecycle operations:** Forgetting a connection locally, turning
-  off backup on this device, removing the cloud backup, clearing sign-in /
-  revoking a device session, and deleting a server account are independent
-  actions.
+  Cloud Backup**, are never contacted automatically, and require clicking
+  **Connect & Approve…** to go through the normal endpoint approval flow. For
+  CVNet SSO entries, signing in resolves your existing linked server account
+  with a fresh device session (no new signup or invite required). Concurrent
+  updates trigger a conflict prompt (*Merge local & cloud*, *Keep cloud copy*,
+  or *Overwrite cloud*) instead of silent overwrites; empty local libraries
+  cannot overwrite cloud backups.
+- **Separate lifecycle operations:** Each action has its own scope (and
+  destructive/session actions have their own confirmation):
+  - **Forget connection (local):** Closes the connection, clears local keys and
+    saved sign-in, and revokes device approval; does **not** delete the cloud
+    backup or the server account.
+  - **Clear sign-in (local):** Clears remembered sign-in and revokes this
+    device's session for that server; keeps device approval, cloud backup, and
+    the server account intact.
+  - **Switch to Start Fresh:** Stops vault sync on this device without deleting
+    the cloud backup or local connections.
+  - **Remove cloud backup:** Deletes the encrypted vault from CVNet and switches
+    this device to Start Fresh; local connections, device sessions, and server
+    accounts remain intact.
+  - **Revoke device session (Settings › Security) / Delete server account:**
+    Managed separately on the owning account/server.
 - **Password change and recovery:** Ordinary password changes and non-destructive
   forgot-password rewraps rotate `connection_vault` atomically alongside the
-  other sync domains (or abort rather than orphaning the vault). Destructive key
-  resets and key-preserving `RecoveryResetPassword` forced security clears
-  delete the server-side vault record in the same transaction.
+  other sync domains (or abort rather than orphaning the vault). On `awaiting_choice`
+  and `start_fresh` devices, password change preserves existing opaque vault
+  ciphertext under the new key without changing device mode, staging entries, or
+  reading on resume. Destructive key resets and key-preserving
+  `RecoveryResetPassword` forced security clears delete the server-side vault
+  record in the same transaction.
 
 ## Voice and capture across connections
 

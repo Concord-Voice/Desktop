@@ -274,6 +274,13 @@
   gap: 8px;
 }
 
+fieldset.connection-vault-confirm {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
 .connection-vault-restorable {
   display: flex;
   flex-direction: column;
@@ -309,4 +316,9 @@
 .connection-vault-item-origin {
   font-size: 0.8rem;
   color: var(--text-secondary, rgba(255, 255, 255, 0.68));
+}
+
+.connection-vault-item-hint {
+  font-size: 0.78rem;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.75));
 }
