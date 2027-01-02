@@ -18,13 +18,14 @@ import {
   getWsBase,
   runtimeServerSelectionIsCurrent,
 } from '../system/runtimeServerBase';
-import { handleTerminalClientVersionTooOld } from '../system/apiClient';
+import { handleTerminalClientVersionTooOld, recoverFromSocketTicket401 } from '../system/apiClient';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useConnectionStore } from '../../stores/ui/connectionStore';
 import { errorMessage, errorName } from '../../utils/runtime/redactError';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { summarizeWsDiagnostic, summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import { parseWsRetryAfterMs } from './wsEventBudget';
+import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 import {
   WebSocketEventSchema,
   scrubZodIssues,
@@ -56,6 +57,23 @@ function isValidWsTicket(t: unknown): t is string {
   return typeof t === 'string' && t.length > 0 && t.length <= MAX_TICKET_LEN && TICKET_RE.test(t);
 }
 
+async function readTicketErrorBody(ticketRes: Response): Promise<unknown> {
+  try {
+    const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
+    if (clone.body && typeof clone.body.getReader === 'function') {
+      const bytes = await readBoundedBody(clone, 64 * 1024);
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    }
+    if (typeof clone.json === 'function') {
+      return await clone.json();
+    }
+    return null;
+  } catch {
+    // Non-JSON or oversized ticket failures remain ordinary reconnectable failures.
+    return null;
+  }
+}
+
 /**
  * Validate the configured WebSocket base URL before connection.
  * Returns the parsed URL on success, or null on rejection.
@@ -84,6 +102,19 @@ class ClientVersionTooOldTicketError extends Error {
     super('WebSocket ticket denied: client version too old');
     this.name = 'ClientVersionTooOldTicketError';
   }
+}
+
+class AccountInRecoveryTicketError extends Error {
+  constructor() {
+    super('WebSocket ticket denied: account in recovery');
+    this.name = 'AccountInRecoveryTicketError';
+  }
+}
+
+function isAccountInRecoveryBody(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
+  const record = body as Record<string, unknown>;
+  return record.error_code === 'account_in_recovery' || record.code === 'account_in_recovery';
 }
 
 function parseClientVersionDenial(body: unknown): ClientVersionDenial | null {
@@ -150,6 +181,7 @@ export class WebSocketService {
     issuedAt: number;
     token: string;
     sessionId: string | null;
+    origin?: string;
   } | null = null;
   private readonly TICKET_CACHE_TTL_MS = 5_000;
   private readonly CONNECTION_READY_TIMEOUT_MS = 5_000;
@@ -189,6 +221,7 @@ export class WebSocketService {
   // token and auth generation the current socket was opened with.
   private socketToken: string | null = null;
   private socketGeneration: number | null = null;
+  private socketOrigin: string | null = null;
   private renewal: {
     token: string;
     ws: WebSocket;
@@ -357,14 +390,30 @@ export class WebSocketService {
     this.sendRenewal();
   }
 
+  private wsUrlToHttpOrigin(wsBaseUrl: URL): string {
+    const httpUrl = new URL(wsBaseUrl.href);
+    httpUrl.protocol = wsBaseUrl.protocol === 'wss:' ? 'https:' : 'http:';
+    return httpUrl.origin;
+  }
+
+  private isTokenOriginAuthorized(wsBaseUrl: URL): boolean {
+    const tokenOrigin = useAuthStore.getState().tokenOrigin;
+    if (tokenOrigin === null) return true;
+    return this.wsUrlToHttpOrigin(wsBaseUrl) === tokenOrigin;
+  }
+
   private renewalIsCurrent(): boolean {
     const r = this.renewal;
+    const { authGeneration, tokenOrigin } = useAuthStore.getState();
+    const originOk =
+      tokenOrigin === null || this.socketOrigin === null || tokenOrigin === this.socketOrigin;
     return (
       r !== null &&
       r.ws === this.ws &&
       this.state === ConnectionState.CONNECTED &&
       this.ownerIsCurrent?.() !== false &&
-      useAuthStore.getState().authGeneration === this.socketGeneration
+      originOk &&
+      authGeneration === this.socketGeneration
     );
   }
 
@@ -780,34 +829,15 @@ export class WebSocketService {
    * Single-use: always clears the cache entry, even if expired.
    * Returns null if no cache hit.
    */
-  private consumeCachedTicket(): string | null {
+  private consumeCachedTicket(expectedOrigin: string): string | null {
     const entry = this.ticketCache;
     this.ticketCache = null;
     if (!entry) return null;
     if (Date.now() - entry.issuedAt >= this.TICKET_CACHE_TTL_MS) return null;
+    if (entry.origin !== undefined && entry.origin !== expectedOrigin) return null;
     const sessionId = useAuthStore.getState().sessionId ?? null;
     if (entry.token !== this.token || entry.sessionId !== sessionId) return null;
     return entry.ticket;
-  }
-
-  /**
-   * Log a specific warning for 401 ticket-fetch failures. Extracted to keep
-   * createConnection's cognitive complexity below the 15-point ceiling.
-   *
-   * 401 means the token used for this ticket request was rejected — typically
-   * because a JWT rotation landed between the time scheduleReconnect armed
-   * the retry and the time the ticket fetch actually dispatched. updateToken()
-   * has refreshed this.token by now; the next scheduleReconnect cycle will
-   * use the fresh value. The warn surfaces this transient mode so the
-   * generic "Failed to create WebSocket connection" log isn't the only
-   * signal a developer sees.
-   */
-  private logTicketFetchFailure(status: number): void {
-    if (status === 401) {
-      console.warn(
-        '[WebSocket] ticket fetch returned 401 — token likely rotated mid-connect; will retry'
-      );
-    }
   }
 
   /**
@@ -822,16 +852,16 @@ export class WebSocketService {
     attemptIsCurrent: () => boolean,
     signal?: AbortSignal
   ): Promise<string | null> {
-    const cached = this.consumeCachedTicket();
-    if (cached) return cached;
-
-    // Derive the ticket endpoint from the validated URL via URL-object mutations
-    // rather than string `replace()` — protocol/pathname swaps through the WHATWG
-    // URL API can't slip through a malformed-substring bug if `this.url` ever
-    // shifts shape.
     const ticketUrl = new URL(wsBaseUrl.href);
     ticketUrl.protocol = wsBaseUrl.protocol === 'wss:' ? 'https:' : 'http:';
     ticketUrl.pathname = ticketUrl.pathname.replace(/\/ws$/, '/auth/ws-ticket');
+
+    if (!this.isTokenOriginAuthorized(wsBaseUrl)) {
+      throw new Error('WebSocket ticket request origin does not match token origin');
+    }
+
+    const cached = this.consumeCachedTicket(ticketUrl.origin);
+    if (cached) return cached;
 
     const token = this.token;
     if (!token) throw new Error('WebSocket ticket request missing token');
@@ -849,20 +879,51 @@ export class WebSocketService {
       signal,
     });
     if (!ticketRes.ok) {
-      if (ticketRes.status === 403) {
-        let body: unknown = null;
-        try {
-          body = await ticketRes.json();
-        } catch {
-          // Non-JSON ticket failures remain ordinary reconnectable failures.
-        }
-        const denial = parseClientVersionDenial(body);
-        if (denial) throw new ClientVersionTooOldTicketError(denial);
-      }
-      this.logTicketFetchFailure(ticketRes.status);
-      throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
+      await this.handleTicketHttpFailure(ticketRes, token, ticketUrl.origin, attemptIsCurrent);
     }
     return (await ticketRes.json()).ticket as string;
+  }
+
+  private async handleTicketHttpFailure(
+    ticketRes: Response,
+    token: string,
+    apiBase: string,
+    attemptIsCurrent: () => boolean
+  ): Promise<never> {
+    if (ticketRes.status === 403) {
+      const body = await readTicketErrorBody(ticketRes);
+      if (isAccountInRecoveryBody(body) && attemptIsCurrent()) {
+        this.triggerAccountRecoveryLockdown(apiBase);
+        throw new AccountInRecoveryTicketError();
+      }
+      const denial = parseClientVersionDenial(body);
+      if (denial) throw new ClientVersionTooOldTicketError(denial);
+    }
+    if (ticketRes.status === 401) {
+      console.warn('[WebSocket] ticket request returned 401, refreshing the session');
+      // A new token or a sign-out replaces this attempt. Otherwise it fails and retries.
+      await recoverFromSocketTicket401(token);
+    }
+    throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
+  }
+
+  private triggerAccountRecoveryLockdown(apiBase: string): void {
+    const authGeneration = useAuthStore.getState().authGeneration;
+    const serverSelection = captureRuntimeServerSelection();
+    this.disconnect();
+    // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle.
+    void import('../system/resetService')
+      .then((m) => {
+        if (
+          useAuthStore.getState().authGeneration === authGeneration &&
+          runtimeServerSelectionIsCurrent(serverSelection)
+        ) {
+          m.enterAccountRecoveryLockdown(apiBase);
+        }
+      })
+      .catch(() => {
+        // Disconnect already stopped reconnects; ignore dynamic import failure.
+      });
   }
 
   private async handleClientVersionTicketDenial(
@@ -903,6 +964,7 @@ export class WebSocketService {
     if (!attemptIsCurrent()) return;
     // AbortError is expected when disconnect() cancels an in-flight ticket fetch
     if (error instanceof DOMException && error.name === 'AbortError') return;
+    if (error instanceof AccountInRecoveryTicketError) return;
     if (error instanceof ClientVersionTooOldTicketError) {
       await this.handleClientVersionTicketDenial(error, attemptIsCurrent);
       return;
@@ -950,6 +1012,12 @@ export class WebSocketService {
       return;
     }
 
+    if (!this.isTokenOriginAuthorized(wsBaseUrl)) {
+      console.error('[WebSocket] refused to connect: token origin does not match target origin');
+      this.setState(ConnectionState.ERROR);
+      return;
+    }
+
     if (this.deferOfflineConnection(forceDespiteOffline, attemptIsCurrent)) return;
 
     // The token this socket's ticket is fetched with; renewal compares
@@ -988,6 +1056,7 @@ export class WebSocketService {
       this.ws = socket;
       this.socketToken = ticketToken;
       this.socketGeneration = authGeneration;
+      this.socketOrigin = this.wsUrlToHttpOrigin(wsBaseUrl);
 
       // Socket ownership outlives an individual ticket attempt. A stale event
       // cannot change a replacement socket, renewal, or reconnect gate.

@@ -3,10 +3,10 @@
 // preparation, route installation, and view creation remain concurrent.
 let discoveryTail: Promise<void> = Promise.resolve();
 
-export function serializeOptionalMediaDiscovery(
-  discover: () => Promise<string | null>,
+export function serializeOptionalMediaDiscovery<T>(
+  discover: () => Promise<T | null>,
   isStillCurrent?: () => boolean
-): Promise<string | null> {
+): Promise<T | null> {
   const result = discoveryTail.then(() => (isStillCurrent?.() === false ? null : discover()));
   discoveryTail = result.then(
     () => undefined,

@@ -119,6 +119,58 @@ function errCode(err: unknown): string {
 
 const errMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+const EXTERNAL_OPEN_WINDOW_MS = 10_000;
+const MAX_EXTERNAL_OPENS_PER_WINDOW = 3;
+const MAX_EXTERNAL_OPENS_PER_SESSION = 10;
+const USER_GESTURE_FRESHNESS_MS = 5_000;
+
+function parseHttpsExternalUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function createBillingExternalOpenGuard(): {
+  recordUserInput(): void;
+  tryOpen(rawUrl: string): void;
+} {
+  let lastUserInputAt: number | null = null;
+  let totalOpens = 0;
+  const recentOpens: number[] = [];
+
+  return {
+    recordUserInput(): void {
+      lastUserInputAt = Date.now();
+    },
+    tryOpen(rawUrl: string): void {
+      const safeUrl = parseHttpsExternalUrl(rawUrl);
+      if (!safeUrl) return;
+      const now = Date.now();
+      if (lastUserInputAt === null || now - lastUserInputAt > USER_GESTURE_FRESHNESS_MS) {
+        console.warn('billing: blocked external open without recent user input');
+        return;
+      }
+      while (recentOpens.length > 0 && now - recentOpens[0] >= EXTERNAL_OPEN_WINDOW_MS) {
+        recentOpens.shift();
+      }
+      if (
+        recentOpens.length >= MAX_EXTERNAL_OPENS_PER_WINDOW ||
+        totalOpens >= MAX_EXTERNAL_OPENS_PER_SESSION
+      ) {
+        console.warn('billing: rate-limited external open');
+        return;
+      }
+      recentOpens.push(now);
+      totalOpens += 1;
+      openExternally(safeUrl);
+    },
+  };
+}
+
 function openExternally(url: string): void {
   shell.openExternal(url).catch((err: unknown) => {
     console.error('billing: opening in the OS browser failed for', hostOf(url), errCode(err));
@@ -187,11 +239,11 @@ export function openBillingWindow(parent: BaseWindow | null, target: URL): Promi
       win.close();
     };
 
+    const externalOpenGuard = createBillingExternalOpenGuard();
     const session = contents.session;
     const onDownload = (event: Electron.Event, item: Electron.DownloadItem): void => {
       event.preventDefault();
-      const url = item.getURL();
-      if (url.startsWith('https:')) openExternally(url);
+      externalOpenGuard.tryOpen(item.getURL());
     };
 
     // The launcher stays busy until the partition wipe settles, so a quick
@@ -239,7 +291,7 @@ export function openBillingWindow(parent: BaseWindow | null, target: URL): Promi
       session.on('will-download', onDownload);
 
       contents.setWindowOpenHandler(({ url }) => {
-        if (url.startsWith('https:')) openExternally(url);
+        externalOpenGuard.tryOpen(url);
         return { action: 'deny' };
       });
 
@@ -283,7 +335,11 @@ export function openBillingWindow(parent: BaseWindow | null, target: URL): Promi
       });
 
       // Cmd/Ctrl+W closes. Escape is deliberately not bound (spec §12).
+      // Also record recent user input for external-link gesture gating.
       contents.on('before-input-event', (event, input) => {
+        if ((input.type === 'mouseDown' || input.type === 'keyDown') && !input.isAutoRepeat) {
+          externalOpenGuard.recordUserInput();
+        }
         if (
           input.type === 'keyDown' &&
           input.key.toLowerCase() === 'w' &&

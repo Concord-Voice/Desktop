@@ -13,7 +13,7 @@ Repo-specific gotchas for future syncs. One bullet per gotcha.
 ## Fonts
 
 - Brand fonts live at `desktop/public/branding/Concord-Voice/fonts/`. `index.css` references them with ABSOLUTE `/branding/...` urls (the app serves `public/` at web root), which the converter can't resolve to disk → `[FONT_DANGLING]`.
-- Fix: `cfg.cssEntry` points at a gitignored cache copy `src/renderer/styles/.ds-index.css` (same dir as `index.css`, no internal @imports so nothing breaks) with the 13 font urls rewritten `/branding/Concord-Voice/fonts/` → `../../../public/branding/Concord-Voice/fonts/`. **Regenerate this copy whenever `index.css` changes:** `sed 's#/branding/Concord-Voice/fonts/#../../../public/branding/Concord-Voice/fonts/#g' src/renderer/styles/index.css > src/renderer/styles/.ds-index.css` (from `desktop/`).
+- Fix: `cfg.cssEntry` points at a gitignored cache copy `src/renderer/styles/.ds-index.css` (same dir as `index.css`, no internal @imports so nothing breaks) with the 13 font urls rewritten `/branding/Concord-Voice/fonts/` → `../../../public/branding/Concord-Voice/fonts/`. **Regenerate this copy whenever `index.css` or `controls.css` changes:** `sed 's#/branding/Concord-Voice/fonts/#../../../public/branding/Concord-Voice/fonts/#g' src/renderer/styles/index.css > src/renderer/styles/.ds-index.css && cat src/renderer/styles/controls.css >> src/renderer/styles/.ds-index.css` (from `desktop/`). `controls.css` holds the look of native form controls, and `main.tsx` imports it on its own.
 - The brand display font is **Droidiga** (the angular "LEAVE SERVER?" headings); body is Inter/Lato. All 11 faces ship to `fonts/` after the fix.
 
 ## Theme / preview backgrounds (LOAD-BEARING for authoring previews)
@@ -53,7 +53,7 @@ All 4 are prop-less and state-driven; previews seed store state / stub electron 
 
 ## Component notes
 
-- **CustomSelect** ships a NATIVE `<select>` (className `custom-select` has no CSS anywhere in the repo) — the honest render is browser-native, styled only by the surrounding surface. Not a bundling miss.
+- **CustomSelect** ships a NATIVE `<select>` (className `custom-select` has no CSS of its own). Its look comes from `desktop/src/renderer/styles/controls.css`, so a browser-native render means that file was not bundled.
 
 ## Re-sync risks
 

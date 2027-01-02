@@ -41,10 +41,12 @@ import {
   getVoices,
   isSpeaking,
   preview,
+  resetTTSState,
   TTS_PREVIEW_TEXT,
 } from '@/renderer/services/system/ttsService';
 
 beforeEach(() => {
+  resetTTSState();
   vi.clearAllMocks();
   resetAllStores();
   useTTSSettingsStore.setState({

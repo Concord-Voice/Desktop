@@ -55,20 +55,14 @@
   line-height: 1.5;
 }
 
-.feature-request-select {
-  cursor: pointer;
-}
-
 .feature-request-input:focus,
-.feature-request-textarea:focus,
-.feature-request-select:focus {
+.feature-request-textarea:focus {
   outline: none;
   border-color: var(--state-focused);
 }
 
 .feature-request-input:disabled,
-.feature-request-textarea:disabled,
-.feature-request-select:disabled {
+.feature-request-textarea:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }

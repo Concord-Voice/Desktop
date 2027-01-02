@@ -45,6 +45,7 @@ function erasureRequest(
 }
 
 function erasureErrorMessage(error: PrivacyApiError): string {
+  if (error.stopped !== undefined) return error.stopped;
   if (error.status === 429) return 'Too many attempts. Wait before trying again.';
   if (error.status === 503) return 'Verification is temporarily unavailable. Try again.';
   if (error.code === 'owned_server_confirmation_stale') {
@@ -68,7 +69,7 @@ const AccountErasureStepUpDialog: React.FC<AccountErasureStepUpDialogProps> = ({
   const factor = useStepUpFactor({
     enabled: true,
     purpose: 'privacy.account_erase',
-    passwordLeg: 'always',
+    passwordLeg: 'always', // pragma: allowlist secret
     readFailure: 'passwordOnly',
     allowBackup: true,
   });

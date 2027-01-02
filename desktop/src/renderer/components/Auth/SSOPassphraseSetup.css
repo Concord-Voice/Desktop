@@ -126,3 +126,39 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.sso-passphrase-setup__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.sso-passphrase-setup__actions .sso-passphrase-setup__submit {
+  flex: 1;
+}
+
+.sso-passphrase-setup__cancel {
+  padding: 12px 16px;
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 600;
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.sso-passphrase-setup__cancel:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+}
+
+.sso-passphrase-setup__cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

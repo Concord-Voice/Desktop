@@ -139,6 +139,54 @@ export type CreateAfterburnerPledgeResponse = z.infer<typeof CreateAfterburnerPl
 export type ServerSubscriptionStatus = z.infer<typeof ServerSubscriptionStatusSchema>;
 export type ServerBillingStatusResponse = z.infer<typeof ServerBillingStatusResponseSchema>;
 
+const BoosterAvatarUrlSchema = z
+  .string()
+  .refine(
+    (u) =>
+      u.startsWith('/api/v1/media/') ||
+      u.startsWith('data:image/') ||
+      u.startsWith('https://') ||
+      u.startsWith('http://'),
+    'Expected valid media URL'
+  );
+
+export const BoosterCreditSchema = z.object({
+  display_name: z.string(),
+  avatar_url: BoosterAvatarUrlSchema.nullable(),
+});
+export type BoosterCredit = z.infer<typeof BoosterCreditSchema>;
+
+export const ServerBoostSummaryResponseSchema = z.object({
+  server_id: z.string().uuid(),
+  tier: ServerTierSchema,
+  source: z.enum(['none', 'stripe', 'bundle_slot', 'afterburner', 'code']),
+  status: z.string().nullable(),
+  current_period_end: z.string().nullable(),
+  cancel_at_period_end: z.boolean(),
+  show_booster_credit: z.boolean(),
+  booster: BoosterCreditSchema.nullable(),
+  is_payer: z.boolean(),
+  can_toggle_credit: z.boolean(),
+  can_manage_boost: z.boolean(),
+  allow_afterburner: z.boolean(),
+  can_initiate_afterburner: z.boolean(),
+  founders_pricing: z.boolean(),
+  min_pledge_net_cents: z.number().int().nonnegative(),
+  afterburner_tiers: z.object({
+    mach2: z.object({ target_net_cents: z.number().int().nonnegative() }),
+    mach3: z.object({ target_net_cents: z.number().int().nonnegative() }),
+  }),
+  afterburner_pool: AfterburnerPoolSchema.nullable(),
+  my_pledge: AfterburnerPledgeSchema.nullable(),
+});
+export type ServerBoostSummaryResponse = z.infer<typeof ServerBoostSummaryResponseSchema>;
+
+export const UpdateServerBoostCreditResponseSchema = z.object({
+  server_id: z.string(),
+  show_booster_credit: z.boolean(),
+});
+export type UpdateServerBoostCreditResponse = z.infer<typeof UpdateServerBoostCreditResponseSchema>;
+
 const SessionUrlResponseSchema = z.object({
   url: z
     .string()
@@ -404,4 +452,39 @@ export async function withdrawAfterburnerPledge(
   if (!res.ok) {
     return throwBillingError(res, `Failed to withdraw Afterburner pledge (${res.status})`);
   }
+}
+
+export async function fetchServerBoostSummary(
+  serverId: string,
+  context?: ApiRequestContext
+): Promise<ServerBoostSummaryResponse> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/boost-summary`,
+    undefined,
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to load server boost summary (${res.status})`);
+  }
+  return ServerBoostSummaryResponseSchema.parse(await res.json());
+}
+
+export async function updateServerBoostCredit(
+  serverId: string,
+  showBoosterCredit: boolean,
+  context?: ApiRequestContext
+): Promise<UpdateServerBoostCreditResponse> {
+  const res = await billingFetch(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/boost-credit`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ show_booster_credit: showBoosterCredit }),
+    },
+    context
+  );
+  if (!res.ok) {
+    return throwBillingError(res, `Failed to update booster credit (${res.status})`);
+  }
+  return UpdateServerBoostCreditResponseSchema.parse(await res.json());
 }

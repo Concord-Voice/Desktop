@@ -24,10 +24,7 @@ export function decryptNonmediaAesGcm(
   );
 }
 
-// Constants for PBKDF2 key derivation (legacy — kept for migration)
-const PBKDF2_ITERATIONS = 600000; // 600k iterations (OWASP 2023)
 const SALT_LENGTH = 16; // 16 bytes
-const DERIVED_KEY_LENGTH = 32; // 32 bytes (256 bits)
 
 // Argon2id parameters — matches server-side (auth/password.go DefaultParams)
 const ARGON2_MEMORY = 64 * 1024; // 64 MB in KiB
@@ -35,7 +32,7 @@ const ARGON2_ITERATIONS = 3;
 const ARGON2_PARALLELISM = 4;
 const ARGON2_HASH_LENGTH = 32; // 256 bits
 
-export type KeyDerivationAlgorithm = 'pbkdf2' | 'argon2id';
+export type KeyDerivationAlgorithm = 'argon2id';
 
 const PREFERENCES_DOMAIN_SEPARATOR = 'concord-preferences-v1';
 
@@ -48,46 +45,6 @@ const RSA_PUBLIC_EXPONENT = new Uint8Array([1, 0, 1]); // 65537
  */
 export function generateSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-}
-
-/**
- * Derive an encryption key from a password using PBKDF2
- * This key is used to wrap/unwrap the user's private key
- *
- * @param password - User's password
- * @param salt - Salt for key derivation
- * @returns Promise<CryptoKey> - Derived AES-GCM key
- */
-export async function deriveKeyFromPassword(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  // Import password as key material
-  const encoder = new TextEncoder();
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  // Derive AES-GCM key from password
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8, // bits
-    },
-    false, // not extractable
-    ['wrapKey', 'unwrapKey']
-  );
 }
 
 /**
@@ -393,141 +350,6 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/**
- * Complete registration flow: generate keys and wrap private key
- *
- * @param password - User's password
- * @returns Promise<RegistrationKeys> - Keys ready for registration
- */
-export interface RegistrationKeys {
-  publicKey: CryptoKey;
-  privateKey: CryptoKey;
-  wrappedPrivateKey: string; // base64
-  keyDerivationSalt: string; // base64
-  keyDerivationAlg: KeyDerivationAlgorithm;
-}
-
-export async function generateRegistrationKeys(password: string): Promise<RegistrationKeys> {
-  const salt = generateSalt();
-
-  // Use Argon2id for all new registrations
-  const wrappingKey = await deriveKeyArgon2id(password, salt);
-
-  const keyPair = await generateKeyPair();
-  const wrappedKey = await wrapPrivateKey(keyPair.privateKey, wrappingKey);
-
-  return {
-    publicKey: keyPair.publicKey,
-    privateKey: keyPair.privateKey,
-    wrappedPrivateKey: arrayBufferToBase64(wrappedKey),
-    keyDerivationSalt: arrayBufferToBase64(salt.buffer as ArrayBuffer),
-    keyDerivationAlg: 'argon2id',
-  };
-}
-
-/**
- * Complete login flow: unwrap private key
- *
- * @param password - User's password
- * @param wrappedPrivateKeyBase64 - Wrapped private key from server
- * @param saltBase64 - Salt from server
- * @returns Promise<CryptoKey> - Unwrapped private key
- */
-export async function unwrapLoginKeys(
-  password: string,
-  wrappedPrivateKeyBase64: string,
-  saltBase64: string,
-  alg: KeyDerivationAlgorithm = 'pbkdf2'
-): Promise<CryptoKey> {
-  const salt = new Uint8Array(base64ToArrayBuffer(saltBase64));
-  const wrappedKey = base64ToArrayBuffer(wrappedPrivateKeyBase64);
-
-  const unwrappingKey =
-    alg === 'argon2id'
-      ? await deriveKeyArgon2id(password, salt)
-      : await deriveKeyFromPassword(password, salt);
-
-  return unwrapPrivateKey(wrappedKey, unwrappingKey);
-}
-
-// ========================================
-// Exportable key derivation (for session persistence via safeStorage)
-// ========================================
-
-/**
- * Derive an EXTRACTABLE wrapping key from password.
- * Used once during login/registration to export raw bytes for safeStorage.
- * The exported bytes are then re-imported as non-extractable for runtime use.
- */
-export async function deriveKeyFromPasswordExportable(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    true, // extractable — for one-time export only
-    ['wrapKey', 'unwrapKey']
-  );
-}
-
-/**
- * Derive an EXTRACTABLE preferences key from password.
- * Same domain-separation as derivePreferencesKey, but extractable for storage.
- */
-export async function derivePreferencesKeyExportable(
-  password: string,
-  salt: Uint8Array
-): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-  const separator = encoder.encode(PREFERENCES_DOMAIN_SEPARATOR);
-  const domainSalt = new Uint8Array(salt.length + separator.length);
-  domainSalt.set(salt, 0);
-  domainSalt.set(separator, salt.length);
-
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: domainSalt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    true, // extractable — for one-time export only
-    ['encrypt', 'decrypt']
-  );
-}
-
 // ========================================
 // Channel Symmetric Key (CSK) operations
 // ========================================
@@ -622,47 +444,8 @@ export async function decryptMessage(
 }
 
 // ========================================
-// Encrypted User Preferences (PBKDF2 — legacy, kept for migration)
+// Encrypted User Preferences
 // ========================================
-
-/**
- * Derive an AES-256-GCM key for encrypting user preferences.
- * Uses the same PBKDF2 parameters as deriveKeyFromPassword but with a
- * domain-separated salt to ensure cryptographic independence from the wrapping key.
- */
-export async function derivePreferencesKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
-  const encoder = new TextEncoder();
-
-  // Domain-separate: append a fixed suffix to the salt
-  const separator = encoder.encode(PREFERENCES_DOMAIN_SEPARATOR);
-  const domainSalt = new Uint8Array(salt.length + separator.length);
-  domainSalt.set(salt, 0);
-  domainSalt.set(separator, salt.length);
-
-  const passwordKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
-
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: domainSalt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    passwordKey,
-    {
-      name: 'AES-GCM',
-      length: DERIVED_KEY_LENGTH * 8,
-    },
-    false,
-    ['encrypt', 'decrypt']
-  );
-}
 
 /**
  * Encrypt a JSON-serializable object with AES-256-GCM.
@@ -1000,6 +783,59 @@ export async function sha256(data: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer
   return crypto.subtle.digest('SHA-256', data);
 }
 
+export async function hmacSha256(
+  key: Uint8Array<ArrayBuffer>,
+  data: Uint8Array<ArrayBuffer>
+): Promise<ArrayBuffer> {
+  const imported = await crypto.subtle.importKey(
+    'raw',
+    key,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return crypto.subtle.sign('HMAC', imported, data);
+}
+
+export async function decryptRsaOaep(
+  privateKey: CryptoKey,
+  ciphertext: Uint8Array<ArrayBuffer>
+): Promise<ArrayBuffer> {
+  return crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, ciphertext);
+}
+
+/**
+ * The three values of a split credential (ADR-0051), from its 32-byte root.
+ * `root` is wiped. The two keys are extractable, for the OS keychain only.
+ */
+export async function expandCredentialRoot(
+  root: Uint8Array<ArrayBuffer>,
+  salt: Uint8Array<ArrayBuffer>
+): Promise<{ auth: ArrayBuffer; wrap: CryptoKey; prefs: CryptoKey }> {
+  const hkdf = await crypto.subtle
+    .importKey('raw', root, 'HKDF', false, ['deriveBits', 'deriveKey'])
+    .finally(() => root.fill(0));
+  const params = (label: string) => ({
+    name: 'HKDF',
+    hash: 'SHA-256',
+    salt,
+    info: new TextEncoder().encode(label + '\0'),
+  });
+  const aes = { name: 'AES-GCM', length: 256 };
+  const [auth, wrap, prefs] = await Promise.all([
+    crypto.subtle.deriveBits(params('concord-auth-secret-v1'), hkdf, 256),
+    crypto.subtle.deriveKey(params('concord-wrap-key-v1'), hkdf, aes, true, [
+      'wrapKey',
+      'unwrapKey',
+    ]),
+    crypto.subtle.deriveKey(params('concord-prefs-key-v1'), hkdf, aes, true, [
+      'encrypt',
+      'decrypt',
+    ]),
+  ]);
+  return { auth, wrap, prefs };
+}
+
 export async function deriveDeviceRecoveryKeyMaterial(
   privateKey: CryptoKey,
   peerPublicKey: CryptoKey,
@@ -1151,6 +987,54 @@ export async function rewrapRecoveryAccountKey(
   const result = await wrapPrivateKey(key, wrappingKey);
   assertCurrent();
   return arrayBufferToBase64(result);
+}
+
+/** The data was changed, or the key is another one. A malformed value fails with another name. */
+export const isAesGcmFailure = (error: unknown): boolean =>
+  (error as { name?: unknown } | null)?.name === 'OperationError';
+
+/** A wrapping key from the raw text that a session keeps. */
+export const importWrappingKey = (raw: string): Promise<CryptoKey> =>
+  crypto.subtle.importKey('raw', base64ToArrayBuffer(raw), 'AES-GCM', false, ['unwrapKey']);
+
+/** The public key of an account key, as the base64 SPKI text of `exportPublicKey`. */
+export async function publicKeyOfAccountKey(pkcs8: ArrayBuffer): Promise<string> {
+  const algorithm = { name: 'RSA-OAEP', hash: 'SHA-256' };
+  const key = await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, true, ['decrypt']);
+  const { n, e } = await crypto.subtle.exportKey('jwk', key);
+  const publicJwk = { kty: 'RSA', n, e };
+  return exportPublicKey(
+    await crypto.subtle.importKey('jwk', publicJwk, algorithm, true, ['encrypt'])
+  );
+}
+
+/**
+ * Moves a blob of `encryptBlob` to another key without looking inside. Returns an empty text
+ * when `from` does not open it, which only a failed AES-GCM check shows.
+ */
+export async function reencryptBlob(data: string, from: CryptoKey, to: CryptoKey): Promise<string> {
+  const sealed = new Uint8Array(base64ToArrayBuffer(data));
+  let plain: ArrayBuffer;
+  try {
+    plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: sealed.slice(0, AES_GCM_IV_LENGTH) },
+      from,
+      sealed.slice(AES_GCM_IV_LENGTH)
+    );
+  } catch (error) {
+    if (isAesGcmFailure(error)) return '';
+    throw error;
+  }
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(AES_GCM_IV_LENGTH));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, to, plain));
+    const out = new Uint8Array(iv.length + cipher.length);
+    out.set(iv);
+    out.set(cipher, iv.length);
+    return arrayBufferToBase64(out.buffer);
+  } finally {
+    new Uint8Array(plain).fill(0);
+  }
 }
 
 export async function exportECDHPublicKey(key: CryptoKey): Promise<string> {

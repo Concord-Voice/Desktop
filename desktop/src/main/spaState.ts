@@ -9,9 +9,7 @@
  * Origin-only readers: openExternalHandler, SSOIPC, will-navigate origin
  * guard, did-fail-load self-heal filter (#753), spa:requestSelfHeal IPC
  * sender-frame validator (#753).
- * Full-URL reader: PiP window URL construction. Origin alone strips the
- * `/spa/<sha>/` path required by nginx, causing fallthrough to the
- * marketing-site catch-all (#802).
+ * Full-URL readers: main.ts and versionInfo, to tell remote mode from bundled mode.
  *
  * Single-threaded JS event-loop semantics make reads at trigger time atomic
  * w.r.t. writes.

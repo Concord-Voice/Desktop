@@ -1,4 +1,5 @@
 import { API_BASE, WS_BASE } from '../../config';
+import { SPA_CHUNK_URL_PATTERN } from '../../../shared/spaUrlPattern';
 import { bootConnection, type BootConnection } from './bootConnection';
 
 // #86 §3.10: the base this document boots with. A connection document is pinned to
@@ -68,11 +69,56 @@ export function apiUrl(path: string): string {
   return `${runtimeApiBase}${normalizedPath}`;
 }
 
+const RELATIVE_MEDIA_PREFIX = '/api/v1/media/';
+const ENCODED_UNSAFE_MEDIA_RE = /%(?:25)?(?:2e|2f|5c|00|0a|0d)|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+/**
+ * Validate a host-relative media path: must stay strictly under `/api/v1/media/`
+ * with no query, fragment, backslash, empty/dot segments, control chars, or
+ * encoded traversal sequences.
+ */
+export function isSafeRelativeMediaPath(path: string): boolean {
+  if (!path.startsWith(RELATIVE_MEDIA_PREFIX) || path.length <= RELATIVE_MEDIA_PREFIX.length) {
+    return false;
+  }
+  if (
+    path.includes('?') ||
+    path.includes('#') ||
+    path.includes('\\') ||
+    path.includes('//') ||
+    path.includes('..') ||
+    path.includes('/./') ||
+    path.endsWith('/.') ||
+    ENCODED_UNSAFE_MEDIA_RE.test(path)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
+
+function isSpaChunkAssetUrl(resolvedUrl: string): boolean {
+  try {
+    const parsed = new URL(resolvedUrl);
+    return SPA_CHUNK_URL_PATTERN.test(`${parsed.protocol}//${parsed.host}${parsed.pathname}`);
+  } catch {
+    return SPA_CHUNK_URL_PATTERN.test(resolvedUrl);
+  }
+}
+
 export function mediaUrl(url?: string | null): string | undefined {
   if (!url) return undefined;
-  if (url.startsWith('/')) return apiUrl(url);
-  if (url.startsWith('data:') || url.startsWith('blob:') || /^https?:\/\//i.test(url)) {
+  if (url.startsWith('/')) {
+    return isSafeRelativeMediaPath(url) ? apiUrl(url) : undefined;
+  }
+  if (url.startsWith('data:image/') || url.startsWith('blob:')) {
     return url;
+  }
+  if (/^https?:\/\//i.test(url)) {
+    return isSpaChunkAssetUrl(url) ? undefined : url;
   }
   return undefined;
 }

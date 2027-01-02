@@ -43,8 +43,14 @@ interface E2EEStore {
   needsSSOUnlock: boolean;
   /** Main-process credential owner for the pending SSO eager-unlock flow. */
   ssoCredentialOwner: CredentialOwner | null;
+  /** True when a CVNet "create" attempt signed into an existing service account. */
+  ssoExistingAccountFallback: boolean;
   setReady: (ready: boolean) => void;
-  setNeedsSSOUnlock: (needs: boolean, credentialOwner?: CredentialOwner) => void;
+  setNeedsSSOUnlock: (
+    needs: boolean,
+    credentialOwner?: CredentialOwner,
+    options?: { existingAccountFallback?: boolean }
+  ) => void;
   reset: () => void;
 }
 
@@ -52,11 +58,19 @@ export const useE2EEStore = createStore<E2EEStore>()((set) => ({
   ready: false,
   needsSSOUnlock: false,
   ssoCredentialOwner: null,
+  ssoExistingAccountFallback: false,
   setReady: (ready) => set({ ready }),
-  setNeedsSSOUnlock: (needs, credentialOwner) =>
+  setNeedsSSOUnlock: (needs, credentialOwner, options) =>
     set({
       needsSSOUnlock: needs,
       ssoCredentialOwner: needs ? (credentialOwner ?? null) : null,
+      ssoExistingAccountFallback: needs ? Boolean(options?.existingAccountFallback) : false,
     }),
-  reset: () => set({ ready: false, needsSSOUnlock: false, ssoCredentialOwner: null }),
+  reset: () =>
+    set({
+      ready: false,
+      needsSSOUnlock: false,
+      ssoCredentialOwner: null,
+      ssoExistingAccountFallback: false,
+    }),
 }));

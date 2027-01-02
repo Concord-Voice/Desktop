@@ -11,6 +11,10 @@ import {
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import DMThreadRemovalDialog from '@/renderer/components/DirectMessages/DMThreadRemovalDialog';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // DM Clear's password field shows the mint's refusals (#3509), and Clear's own
 // refused-token answer re-prompts with the expiry copy. Rewritten for picker

@@ -3,6 +3,7 @@ import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
 import type { MemberRoleInfo, ServerTag } from '../../types/server';
+import { ServerRoleSchema } from '../../types/ws-events';
 
 export type PresenceStatus = 'online' | 'offline' | 'dnd' | 'invisible';
 export type MemberListScope = 'channel' | 'all';
@@ -76,7 +77,7 @@ interface MemberState {
   setUserOffline: (userId: string) => void;
   setUserStatus: (userId: string, status: PresenceStatus) => void;
   setUserLastSeen: (userId: string, timestamp: number) => void;
-  setPresenceSnapshot: (users: Array<{ user_id: string; status: string }>) => void;
+  setPresenceSnapshot: (users: Array<{ user_id: string; status: PresenceStatus }>) => void;
   setSelfStatus: (status: PresenceStatus) => void;
   clearMembers: () => void;
 }
@@ -148,11 +149,15 @@ export const useMemberStore = wrapStore(
 
             const data = await response.json();
             if (seq !== membersRequestSeq) return;
-            const members = data.members || [];
+            // Components use the role as a CSS class, so only a known value may pass.
+            const members = ((data.members || []) as ServerMember[]).map((m) => ({
+              ...m,
+              role: ServerRoleSchema.parse(m.role),
+            }));
 
             // Populate lastSeenByUser from API response
             const lastSeenMap = new Map<string, number>();
-            for (const m of members as ServerMember[]) {
+            for (const m of members) {
               if (m.last_seen) {
                 lastSeenMap.set(m.user_id, m.last_seen);
               }
@@ -422,11 +427,11 @@ export const useMemberStore = wrapStore(
           });
         },
 
-        setPresenceSnapshot: (users: Array<{ user_id: string; status: string }>) => {
+        setPresenceSnapshot: (users: Array<{ user_id: string; status: PresenceStatus }>) => {
           const onlineSet = new Set<string>();
           const statusMap = new Map<string, PresenceStatus>();
           for (const u of users) {
-            const status = u.status as PresenceStatus;
+            const status = u.status;
             statusMap.set(u.user_id, status);
             if (status === 'online' || status === 'dnd') {
               onlineSet.add(u.user_id);

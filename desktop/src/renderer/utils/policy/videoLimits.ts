@@ -144,8 +144,10 @@ export interface SubscriptionSnapshot {
  * entitlement-derived cap (a destructive snap-back or a produce-boundary clamp),
  * or whether a seam must fail OPEN because the real entitlement has not arrived.
  * The single fail-open predicate every seam shares (the screen-share stream axis,
- * the Settings display gating, and the camera-preset snap-back) so they can never
- * disagree (#2172):
+ * the Settings display gating, and the camera-preset snap-back) (#2172). One caller
+ * narrows it: pre-hydrate, `voiceService.clampScreenToEntitlement` passes a session that
+ * the join response admitted as `free` as degraded, so its capture is enforced while the
+ * picker and Settings still fail open:
  *
  *  - Pre-hydrate (`!hydrated && !degraded`, entitlement still loading): fail OPEN,
  *    so a premium user whose real entitlement has not arrived is not transiently
@@ -167,8 +169,8 @@ export function shouldEnforceForSubscription(sub: SubscriptionSnapshot): boolean
 
 /**
  * The stream (screen-share) axis to ENFORCE for a subscription snapshot — the single
- * gate every display seam (picker, Settings) and the produce boundary share so they
- * never disagree (#2172). Returns the entitlement's stream axis when it is authoritative
+ * gate every display seam (picker, Settings) and the produce boundary share
+ * (#2172). Returns the entitlement's stream axis when it is authoritative
  * enough to clamp, or a fully-open native axis (fail OPEN) otherwise:
  *
  *  - Pre-hydrate (`!hydrated && !degraded`, entitlement still loading): fail OPEN, so a
@@ -320,7 +322,7 @@ export function effectiveStreamAxis(
  * capture), so it can enforce more aggressively than useLaunchReset's persistent
  * clamp without #1301 data-loss risk. Delegates the authoritative-vs-fail-open
  * decision and optional Mach server video-floor composition to
- * `effectiveStreamAxis` so it stays in lockstep with the picker + Settings seams.
+ * `effectiveStreamAxis`, which the picker + Settings seams share.
  */
 export function clampScreenForSubscription(
   width: number,

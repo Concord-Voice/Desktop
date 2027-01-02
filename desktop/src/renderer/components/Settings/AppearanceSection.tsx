@@ -116,7 +116,11 @@ export const LayoutSection: React.FC = () => {
             only.
           </span>
         </div>
-        <ToggleSwitch checked={interfaceLocked} onChange={setInterfaceLocked} />
+        <ToggleSwitch
+          label="Lock Interface"
+          checked={interfaceLocked}
+          onChange={setInterfaceLocked}
+        />
       </div>
       <div className="settings-row">
         <div className="settings-row-info">
@@ -257,7 +261,7 @@ const AppearanceSection: React.FC = () => {
         <p className="settings-section-description">
           Choose how Concord Voice looks to you. Select a theme or match your system settings.
         </p>
-        <div className="theme-selector">
+        <div className="settings-group theme-selector">
           {themes.map((t) => (
             <button
               key={t.value}
@@ -268,6 +272,20 @@ const AppearanceSection: React.FC = () => {
               <span className="theme-option-label">{t.label}</span>
             </button>
           ))}
+        </div>
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Background atmosphere</span>
+            <span className="settings-row-hint">
+              Adds a faint grain and a slow glow in your accent color to the main window. Reduce
+              Animations keeps the glow still. High Contrast hides both.
+            </span>
+          </div>
+          <ToggleSwitch
+            label="Background atmosphere"
+            checked={appearance.backgroundAtmosphere}
+            onChange={(v) => setDraftAppearanceSetting('backgroundAtmosphere', v)}
+          />
         </div>
       </CollapsibleSection>
 

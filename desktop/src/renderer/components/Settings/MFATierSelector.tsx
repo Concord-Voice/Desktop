@@ -3,11 +3,15 @@ import ToggleSwitch from './ToggleSwitch';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import type { StepUpPurpose } from '../Auth/stepUpPurpose';
 import RecoveryApprovalModal from '../Auth/RecoveryApprovalModal';
-import RecoveryCircle from './RecoveryCircle';
 import Modal from '../ui/Modal';
 import ErrorBanner, { FieldError } from './ErrorBanner';
+import TOTPCredentialRow, {
+  type RefreshMFAStatus,
+  type RenameTOTPHandler,
+} from './TOTPCredentialRow';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useAuthStore } from '../../stores/auth/authStore';
+import { usePasskeysSupported } from '../../stores/ui/clientConfigStore';
 import {
   captureAuthLifecycle,
   isSameAuthLifecycle,
@@ -44,14 +48,19 @@ import {
 export interface WebAuthnCredential {
   id: string;
   credential_name: string;
-  credential_type: string; // 'hardware' | 'platform'
+  credential_type: string; // 'hardware' | 'platform' | 'passkey'
+  is_passkey?: boolean;
+  backup_eligible?: boolean;
+  backup_state?: boolean;
   created_at: string;
   last_used_at?: string | null;
 }
 
 interface MFATier {
-  level: string;
+  level: 'strong' | 'standard' | 'last-resort';
   name: string;
+  badgeLabel: string;
+  recommended?: boolean;
   methodKey?: string;
   methods: string[];
   description: string;
@@ -64,24 +73,28 @@ interface MFATier {
 
 const tiers: MFATier[] = [
   {
-    level: 'maximum',
-    name: 'Maximum — Hardware Keys',
-    methodKey: 'webauthn',
-    methods: ['YubiKey', 'Google Titan', 'SoloKeys', 'Nitrokey', 'Any FIDO2 security key'],
-    description:
-      'Fort Knox mode. A dedicated physical device you carry separately. Hackers need to literally steal it from you.',
-  },
-  {
     level: 'strong',
-    name: 'Strong — Platform Authenticator',
+    name: 'Passkeys & Security Keys',
+    badgeLabel: 'Strong · Recommended',
+    recommended: true,
     methodKey: 'webauthn',
-    methods: ['Windows Hello', 'Apple Touch ID / Face ID', 'Android biometrics', 'Chrome OS'],
+    methods: [
+      'YubiKey',
+      'Google Titan',
+      'SoloKeys',
+      'Nitrokey',
+      'Windows Hello',
+      'Touch ID / Face ID',
+      'Android biometrics',
+      'Password managers',
+    ],
     description:
-      'Your device IS the key. Built-in biometrics + secure hardware. Very solid, and nothing extra to carry.',
+      'Phishing-resistant FIDO2 protection on a hardware key, built-in biometric, or password manager. Passkeys identify your account and verify in one step; your account password still unlocks encrypted messages. Security keys act as a second-step check only.',
   },
   {
     level: 'standard',
-    name: 'Standard — Authenticator App',
+    name: 'Authenticator App',
+    badgeLabel: 'Standard',
     methodKey: 'totp',
     methods: [
       'Google Authenticator',
@@ -93,18 +106,19 @@ const tiers: MFATier[] = [
       'Any TOTP app',
     ],
     description:
-      'The classic. 6 digits, 30 seconds. Works with any app that supports TOTP. A tried-and-true workhorse.',
+      '6-digit codes every 30 seconds. Works with any app that supports TOTP, with optional backup codes for account recovery.',
   },
   {
     level: 'last-resort',
-    name: 'Last Resort — Email / SMS',
+    name: 'Email / Phone',
+    badgeLabel: 'Last Resort',
     methodKey: 'email',
     methods: ['Email code', 'SMS code'],
     // The server refuses SMS enrolment outside development and test until a
     // provider is integrated (mfa validateEmailSmsMethods).
     comingSoon: ['SMS code'],
     description:
-      'Better than nothing, but phone numbers get SIM-swapped and emails get phished. Requires a real MFA method first.',
+      'Use email or phone codes as additional sign-in or recovery options. Set up a passkey, security key, or authenticator app first.',
     locked: true,
     lockReason: 'Enable a Standard or higher MFA method first',
     recoveryOnlyEligible: true,
@@ -142,7 +156,7 @@ function getActionTitle(modal: ActionModalState | null): string {
   if (!modal) return '';
   switch (modal.type) {
     case 'reset-totp':
-      return 'Reset TOTP';
+      return 'Revoke Authenticator App';
     case 'revoke-webauthn':
       return `Revoke "${modal.credentialName || 'Key'}"`;
     case 'toggle-recovery-only':
@@ -172,11 +186,17 @@ function getActionTitle(modal: ActionModalState | null): string {
  * {@link renderActionBody} instead — this case exists only to keep the switch
  * exhaustive over `ActionType`.
  */
-function getActionDesc(modal: ActionModalState | null): string {
+function getActionDesc(modal: ActionModalState | null, backupCodesRemaining?: number): string {
   if (!modal) return '';
   switch (modal.type) {
-    case 'reset-totp':
-      return 'This will remove your authenticator app enrollment. You will need to set it up again.';
+    case 'reset-totp': {
+      const codeWord = backupCodesRemaining === 1 ? 'code' : 'codes';
+      const codesText =
+        backupCodesRemaining !== undefined
+          ? `all ${backupCodesRemaining} remaining backup ${codeWord}`
+          : 'all remaining backup codes';
+      return `This will permanently remove your authenticator app and delete ${codesText}. You will need to set up a new authenticator app to use TOTP or backup codes again.`;
+    }
     case 'revoke-webauthn':
       return 'This will permanently remove this security key. It will no longer work for authentication.';
     case 'toggle-recovery-only':
@@ -185,8 +205,8 @@ function getActionDesc(modal: ActionModalState | null): string {
         : 'This method will be usable for login and sensitive actions again.';
     case 'toggle-hardened':
       return modal.toggleValue
-        ? 'Recovery will require BOTH email and SMS codes simultaneously.'
-        : 'Recovery will accept either an email code or an SMS code individually.';
+        ? 'When you choose Email + phone at sign-in, enter the email code first, then the phone code. Other sign-in methods stay available. Recovery also requires both codes.'
+        : 'Email and phone will become separate sign-in choices. Your previous account recovery setting will apply again.';
     case 'disable-emailsms':
       switch (modal.disableTarget) {
         case 'both':
@@ -249,7 +269,8 @@ function getActionConfirmClass(modal: ActionModalState | null): string {
  */
 function renderActionBody(
   modal: ActionModalState | null,
-  backupEmail: string | undefined
+  backupEmail: string | undefined,
+  backupCodesRemaining?: number
 ): React.ReactNode {
   if (!modal) return null;
   if (modal.type === 'set-backup-email') {
@@ -267,7 +288,7 @@ function renderActionBody(
       </p>
     );
   }
-  return <p className="mfa-modal-desc">{getActionDesc(modal)}</p>;
+  return <p className="mfa-modal-desc">{getActionDesc(modal, backupCodesRemaining)}</p>;
 }
 
 /**
@@ -394,6 +415,7 @@ function primaryLabel(modal: ActionModalState, phase: StepUpPhase, busy: boolean
 interface ActionModalProps {
   modal: ActionModalState;
   backupEmail: string | undefined;
+  backupCodesRemaining?: number;
   handlers: ActionHandlers;
   onClose: () => void;
   /** The action was accepted; the host closes the modal. */
@@ -405,13 +427,12 @@ interface ActionModalProps {
  * action is open, so every open starts from a fresh password, factor and
  * result. The title is fixed at open and never mutated (WCAG 4.1.2 / 3.2.2).
  *
- * Five actions take the password and a code through `StepUpCredentials`.
- * Revoking a key takes the password alone, so its factor hook is disabled and
- * the password is collected and sent here (D10).
+ * Every action takes the password and a code through `StepUpCredentials`.
  */
 const ActionModal: React.FC<ActionModalProps> = ({
   modal,
   backupEmail,
+  backupCodesRemaining,
   handlers,
   onClose,
   onAccepted,
@@ -471,7 +492,7 @@ const ActionModal: React.FC<ActionModalProps> = ({
       initialFocusRef={passwordRef}
     >
       <div className="mfa-action-body">
-        {renderActionBody(modal, backupEmail)}
+        {renderActionBody(modal, backupEmail, backupCodesRemaining)}
 
         <StepUpCredentials
           factor={factor}
@@ -534,17 +555,13 @@ function isTierActive(
   tier: MFATier,
   hasTotp: boolean,
   hasWebauthn: boolean,
-  hasEmailOrSms: boolean,
-  hasHardwareKeys: boolean,
-  hasPlatformKeys: boolean
+  hasEmailOrSms: boolean
 ): boolean {
   switch (tier.level) {
     case 'standard':
       return hasTotp;
-    case 'maximum':
-      return hasWebauthn && hasHardwareKeys;
     case 'strong':
-      return hasWebauthn && hasPlatformKeys;
+      return hasWebauthn;
     case 'last-resort':
       return hasEmailOrSms;
     default:
@@ -559,9 +576,11 @@ function getTierCredentials(
   webauthnCredentials: WebAuthnCredential[]
 ): WebAuthnCredential[] {
   if (tier.methodKey !== 'webauthn' || !isActive) return [];
-  return webauthnCredentials.filter((c) =>
-    tier.level === 'maximum' ? c.credential_type === 'hardware' : c.credential_type === 'platform'
-  );
+  return webauthnCredentials;
+}
+
+function isPasskeyCredential(cred: WebAuthnCredential): boolean {
+  return cred.is_passkey ?? cred.credential_type === 'passkey';
 }
 
 function disableTargetFor(
@@ -599,26 +618,43 @@ interface MFATierSelectorProps extends ActionHandlers {
   backupCodesRemaining?: number;
   webauthnCredentials?: WebAuthnCredential[];
   backupEmail?: string;
+  /** `undefined` on a server without the authenticator rename, reveal and rotate routes. */
+  authenticatorName?: string;
+  totpCreatedAt?: string | null;
+  totpConfirmedAt?: string | null;
+  totpLastUsedAt?: string | null;
   onSetupTOTP: () => void;
-  onSetupWebAuthn: (credentialType: 'hardware' | 'platform') => void;
+  onSetupWebAuthn: (credentialType: 'hardware' | 'passkey') => void;
   onSetupEmailSms?: () => void;
+  onRenameTOTP?: RenameTOTPHandler;
+  onRefreshMFAStatus?: RefreshMFAStatus;
   /** Capability-gated phone controls owned by SecuritySection. */
   phoneMfaSetup?: React.ReactNode;
   /** An SMS method can be a legacy marker even on a phone-capable server. */
   phoneEnrolled?: boolean | null;
+  emailPhoneHardened?: boolean;
+  recoveryHardened?: boolean;
 }
 
 const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   activeMethods,
   recoveryOnlyMethods = [],
-  backupCodesRemaining: _backupCodesRemaining,
+  backupCodesRemaining,
   webauthnCredentials = [],
   backupEmail,
+  authenticatorName,
+  totpCreatedAt,
+  totpConfirmedAt,
+  totpLastUsedAt,
   onSetupTOTP,
   onSetupWebAuthn,
   onSetupEmailSms,
+  onRenameTOTP,
+  onRefreshMFAStatus,
   phoneMfaSetup,
   phoneEnrolled,
+  emailPhoneHardened,
+  recoveryHardened,
   onToggleRecoveryOnly,
   onToggleRecoveryHardened,
   onResetTOTP,
@@ -626,38 +662,61 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
   onDisableEmailSms,
   onSetBackupEmail,
 }) => {
+  const passkeysSupported = usePasskeysSupported();
   const hasTotp = activeMethods.includes('totp');
-  const hasWebauthn = activeMethods.includes('webauthn');
+  const hasWebauthn = activeMethods.includes('webauthn') || webauthnCredentials.length > 0;
   const hasEmail = activeMethods.includes('email');
   const hasSms = activeMethods.includes('sms');
   const hasEmailOrSms = hasEmail || hasSms;
   const hasRealMFA = hasTotp || hasWebauthn;
-  // Count distinct "real" MFA types (not email/sms)
-  const realMFATypeCount = (hasTotp ? 1 : 0) + (hasWebauthn ? 1 : 0);
-  // Sole-MFA protection: if only one real MFA type and Email/SMS is also on,
-  // disabling that sole MFA type would leave only Email/SMS (which isn't real MFA).
-  const soleRealMFAWithEmailSms = realMFATypeCount === 1 && hasEmailOrSms;
-
+  // The server refuses to remove the last one; a listed method counts even
+  // when its credentials did not come back.
+  const realFactorCount =
+    (hasTotp ? 1 : 0) + (hasWebauthn ? Math.max(1, webauthnCredentials.length) : 0);
+  const isSoleRealFactor = realFactorCount === 1;
+  const independent = emailPhoneHardened !== undefined;
+  const phoneAvailableOnServer = Boolean(phoneMfaSetup);
+  const effectiveHardened = phoneAvailableOnServer && emailPhoneHardened === true;
+  const showRecoveryHardenedWarning = Boolean(
+    recoveryHardened &&
+    !effectiveHardened &&
+    (phoneEnrolled === true || (!phoneAvailableOnServer && hasSms))
+  );
+  const pairReady =
+    independent &&
+    hasRealMFA &&
+    hasEmail &&
+    phoneEnrolled === true &&
+    phoneAvailableOnServer &&
+    !recoveryOnlyMethods.includes('email') &&
+    !recoveryOnlyMethods.includes('sms');
+  function hardenedHint() {
+    if (!independent) return 'This server does not support paired sign-in.';
+    if (!phoneAvailableOnServer)
+      return 'Hardened Mode stays off while phone verification is disabled on this server.';
+    if (effectiveHardened)
+      return 'Enter your email code, then your phone code. Other sign-in options stay available. Turn off Hardened Mode before removing either method or using it for recovery only.';
+    if (pairReady)
+      return 'Combine email and phone into one sign-in option. Enter the email code first, then the phone code. Other methods stay available. Recovery requires both codes.';
+    if (!hasRealMFA) return 'Enable a Standard or higher MFA method first.';
+    if (!hasEmail) return 'Set up email verification first.';
+    if (phoneEnrolled !== true) return 'Set up phone verification first.';
+    return 'Turn off recovery only for email and phone to use them together at sign-in.';
+  }
   function tierOptions(tier: MFATier) {
     const isLocked = tier.locked && !hasRealMFA;
-    const hasHardwareKeys = webauthnCredentials.some((c) => c.credential_type === 'hardware');
-    const hasPlatformKeys = webauthnCredentials.some((c) => c.credential_type === 'platform');
-    const isActive = isTierActive(
-      tier,
-      hasTotp,
-      hasWebauthn,
-      hasEmailOrSms,
-      hasHardwareKeys,
-      hasPlatformKeys
-    );
+    const isActive = isTierActive(tier, hasTotp, hasWebauthn, hasEmailOrSms);
     const cardClass = `mfa-tier-card ${isLocked ? 'mfa-tier-locked' : ''} ${isActive ? 'mfa-tier-active' : ''}`;
     // A phone alone can make the combined tier active. Email remains independently available.
-    const isPhoneTier = tier.level === 'last-resort' && Boolean(phoneMfaSetup);
+    const isPhoneTier = tier.level === 'last-resort' && (independent || Boolean(phoneMfaSetup));
     const canAddEmail = isPhoneTier && !hasEmail;
     // Keep legacy removal available only after a successful status read
     // has ruled out a modern phone, or on servers without phone controls.
     const legacySms = hasSms && (!isPhoneTier || phoneEnrolled === false);
-    const disableTarget = disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
+    const disableTarget =
+      independent && hasEmail
+        ? ('email' as const)
+        : disableTargetFor(isPhoneTier && !legacySms, hasEmail, hasSms);
     const canDisableEmailSms = hasEmail || legacySms;
     const methods = isPhoneTier ? ['Email code', 'Phone code'] : tier.methods;
     const recoveryMethods = tier.recoveryOnlyEligible
@@ -692,8 +751,6 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
 
   // Recovery circle state
   const [circleConfig, setCircleConfig] = useState<RecoveryCircleConfig | null>(null);
-  const [showCircleSetup, setShowCircleSetup] = useState(false);
-  const closeCircleSetup = useCallback(() => setShowCircleSetup(false), []);
   const refreshCircleConfig = useCallback(() => {
     void readOkJson<RecoveryCircleConfig>('/api/v1/mfa/recovery-circle').then((data) => {
       if (data) setCircleConfig(data);
@@ -857,6 +914,37 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
     setActionModal({ type: 'set-backup-email', pendingBackupEmail: trimmed });
   };
 
+  function renderEmailSettings(isLocked: boolean | undefined) {
+    return (
+      <section className="mfa-backup-email-section" aria-labelledby="mfa-email-heading">
+        <h4 id="mfa-email-heading" className="mfa-backup-email-label">
+          Email verification
+        </h4>
+        <p className="mfa-backup-email-hint">
+          {hasEmail
+            ? 'Email verification is enabled.'
+            : 'Add email verification for sign-in and recovery.'}
+        </p>
+        {!hasEmail && !isLocked && onSetupEmailSms && (
+          <button type="button" className="btn btn-xs btn-secondary" onClick={onSetupEmailSms}>
+            Set up email verification
+          </button>
+        )}
+        {hasEmail && onDisableEmailSms && (
+          <button
+            type="button"
+            className="btn btn-xs btn-danger"
+            disabled={effectiveHardened}
+            aria-describedby={effectiveHardened ? 'mfa-hardened-hint' : undefined}
+            onClick={() => setActionModal({ type: 'disable-emailsms', disableTarget: 'email' })}
+          >
+            Disable email verification
+          </button>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="mfa-tier-selector">
       {tiers.map((tier) => {
@@ -877,124 +965,127 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         return (
           <div key={tier.level} className={cardClass}>
             <div className="mfa-tier-header">
-              <h4 className="mfa-tier-name">
-                {isPhoneTier ? 'Last Resort — Email / Phone' : tier.name}
-              </h4>
+              <div className="mfa-tier-title-group">
+                <h4 className="mfa-tier-name">{isPhoneTier ? 'Email / Phone' : tier.name}</h4>
+                <span
+                  className={`mfa-tier-level-pill ${tier.recommended ? 'mfa-tier-level-recommended' : ''}`}
+                >
+                  {tier.badgeLabel}
+                </span>
+              </div>
               {isActive && !isRecoveryOnly && <span className="mfa-tier-badge">Configured</span>}
               {isActive && isRecoveryOnly && (
                 <span className="mfa-tier-badge mfa-tier-badge-recovery">Recovery Only</span>
               )}
             </div>
             <p className="mfa-tier-desc">{tier.description}</p>
-            <div className="mfa-tier-methods-row">
-              <div className="mfa-tier-methods">
-                {methods.map((m) => (
-                  <span key={m} className="mfa-tier-method">
-                    {m}
-                    {tier.comingSoon?.includes(m) && (
-                      <>
-                        {' '}
-                        <span className="mfa-coming-soon">Coming soon</span>
-                      </>
-                    )}
-                  </span>
-                ))}
-              </div>
-
-              {/* TOTP Reset button — inline with methods */}
-              {tier.level === 'standard' && isActive && onResetTOTP && (
-                <div className="mfa-tier-actions-inline">
-                  {soleRealMFAWithEmailSms && hasTotp && !hasWebauthn && (
-                    <span className="mfa-action-hint">
-                      Disable Email/SMS before resetting your only MFA method
+            {!(tier.methodKey === 'webauthn' && isActive) && (
+              <div className="mfa-tier-methods-row">
+                <div className="mfa-tier-methods">
+                  {methods.map((m) => (
+                    <span key={m} className="mfa-tier-method">
+                      {m}
+                      {tier.comingSoon?.includes(m) && (
+                        <>
+                          {' '}
+                          <span className="mfa-coming-soon">Coming soon</span>
+                        </>
+                      )}
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-uniform btn-danger"
-                    disabled={soleRealMFAWithEmailSms && hasTotp && !hasWebauthn}
-                    title={
-                      soleRealMFAWithEmailSms && hasTotp && !hasWebauthn
-                        ? 'Disable Email/SMS first — this is your only real MFA method'
-                        : 'Reset TOTP enrollment'
-                    }
-                    onClick={() => setActionModal({ type: 'reset-totp' })}
-                  >
-                    Reset
-                  </button>
+                  ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
-            {/* WebAuthn credential list with per-key Revoke + Add Key */}
+            {tier.level === 'standard' && isActive && (
+              <TOTPCredentialRow
+                authenticatorName={authenticatorName}
+                addedAt={totpConfirmedAt ?? totpCreatedAt}
+                lastUsedAt={totpLastUsedAt}
+                backupCodesRemaining={backupCodesRemaining}
+                isSoleFactor={isSoleRealFactor}
+                hasWebauthn={hasWebauthn}
+                emailEnabled={hasEmail}
+                phoneEnabled={phoneEnrolled === true}
+                emailPhoneHardened={emailPhoneHardened === true}
+                onRename={onRenameTOTP}
+                onRevoke={onResetTOTP && (() => setActionModal({ type: 'reset-totp' }))}
+                onRefreshMFAStatus={onRefreshMFAStatus}
+              />
+            )}
+
+            {/* WebAuthn credential list with server-authoritative kind badges */}
             {tier.methodKey === 'webauthn' && isActive && tierCredentials.length > 0 && (
               <div className="mfa-credential-list">
-                {tierCredentials.map((cred) => (
-                  <div key={cred.id} className="mfa-credential-row">
-                    <div className="mfa-credential-info">
-                      <span className="mfa-credential-name">{cred.credential_name}</span>
-                      <span className="mfa-credential-meta">
-                        Added {new Date(cred.created_at).toLocaleDateString()}
-                        {cred.last_used_at &&
-                          ` · Last used ${new Date(cred.last_used_at).toLocaleDateString()}`}
-                      </span>
+                {tierCredentials.map((cred) => {
+                  const isPasskey = isPasskeyCredential(cred);
+                  return (
+                    <div key={cred.id} className="mfa-credential-row">
+                      <div className="mfa-credential-info">
+                        <div className="mfa-credential-title-row">
+                          <span className="mfa-credential-name">{cred.credential_name}</span>
+                          <span
+                            className={`mfa-kind-badge ${isPasskey ? 'mfa-badge-passkey' : 'mfa-badge-security-key'}`}
+                          >
+                            {isPasskey ? 'Passkey' : 'Security Key'}
+                          </span>
+                          {cred.backup_eligible !== undefined && (
+                            <span className="mfa-kind-badge mfa-badge-sync">
+                              {cred.backup_state ? 'Synced' : 'Device-bound'}
+                            </span>
+                          )}
+                        </div>
+                        <span className="mfa-credential-meta">
+                          Added {new Date(cred.created_at).toLocaleDateString()}
+                          {cred.last_used_at &&
+                            ` · Last used ${new Date(cred.last_used_at).toLocaleDateString()}`}
+                        </span>
+                      </div>
+                      {onRevokeWebAuthnKey && (
+                        <button
+                          type="button"
+                          className="btn btn-uniform btn-danger-outline"
+                          aria-disabled={isSoleRealFactor ? 'true' : undefined}
+                          aria-describedby={isSoleRealFactor ? 'mfa-sole-factor-hint' : undefined}
+                          onClick={() => {
+                            if (isSoleRealFactor) return;
+                            setActionModal({
+                              type: 'revoke-webauthn',
+                              credentialId: cred.id,
+                              credentialName: cred.credential_name,
+                            });
+                          }}
+                        >
+                          Remove
+                        </button>
+                      )}
                     </div>
-                    {onRevokeWebAuthnKey && (
-                      <button
-                        type="button"
-                        className="btn btn-uniform btn-danger"
-                        disabled={
-                          soleRealMFAWithEmailSms &&
-                          hasWebauthn &&
-                          !hasTotp &&
-                          webauthnCredentials.length === 1
-                        }
-                        title={
-                          soleRealMFAWithEmailSms &&
-                          hasWebauthn &&
-                          !hasTotp &&
-                          webauthnCredentials.length === 1
-                            ? 'Disable Email/SMS first — this is your only real MFA method'
-                            : 'Revoke this key'
-                        }
-                        onClick={() =>
-                          setActionModal({
-                            type: 'revoke-webauthn',
-                            credentialId: cred.id,
-                            credentialName: cred.credential_name,
-                          })
-                        }
-                      >
-                        Revoke
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {soleRealMFAWithEmailSms &&
-                  hasWebauthn &&
-                  !hasTotp &&
-                  webauthnCredentials.length === 1 && (
-                    <span className="mfa-action-hint">
-                      Disable Email/SMS before revoking your only MFA method
-                    </span>
-                  )}
+                  );
+                })}
+                {isSoleRealFactor && (
+                  <p id="mfa-sole-factor-hint" className="mfa-action-hint">
+                    A minimum of one authenticator app, passkey, or security key is required on your
+                    account for security purposes. Add another method before removing this one.
+                  </p>
+                )}
                 {webauthnCredentials.length < 10 && (
                   <button
                     type="button"
                     className="btn btn-uniform btn-secondary mfa-add-key-btn"
-                    onClick={() =>
-                      onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
-                    }
+                    onClick={() => onSetupWebAuthn(passkeysSupported ? 'passkey' : 'hardware')}
                   >
-                    + Add Another Key
+                    + Add Passkey or Security Key
                   </button>
                 )}
               </div>
             )}
 
-            {/* The legacy route still owns legacy SMS. Modern phone removal is
-                dedicated; only an active phone makes this a combined action. */}
+            {tier.level === 'last-resort' && independent && renderEmailSettings(isLocked)}
+
+            {/* On newer servers only a confirmed legacy SMS-only entry needs this action.
+                Email and enrolled phones have their own removal controls. */}
             {tier.level === 'last-resort' &&
+              (!independent || (disableTarget === 'sms' && !effectiveHardened)) &&
               isActive &&
               onDisableEmailSms &&
               canDisableEmailSms && (
@@ -1009,21 +1100,35 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 </div>
               )}
 
-            {tier.level === 'last-resort' && phoneMfaSetup}
+            {tier.level === 'last-resort' &&
+              (phoneMfaSetup ?? (
+                <section className="mfa-backup-email-section" aria-labelledby="mfa-phone-heading">
+                  <h4 id="mfa-phone-heading" className="mfa-backup-email-label">
+                    Phone verification
+                  </h4>
+                  <p className="mfa-backup-email-hint">
+                    Phone verification is unavailable on this server. Ask an administrator to enable
+                    it.
+                  </p>
+                </section>
+              ))}
 
             {onToggleRecoveryOnly &&
+              !effectiveHardened &&
               recoveryMethods.map((method) => {
                 const label = recoveryLabel(isPhoneTier, method);
+                const hintId = `mfa-recovery-hint-${method}`;
                 return (
                   <div className="mfa-toggle-row" key={method}>
                     <div className="mfa-toggle-text">
                       <span className="mfa-recovery-only-label">{label}</span>
-                      <span className="mfa-recovery-only-hint">
+                      <span id={hintId} className="mfa-recovery-only-hint">
                         Use this method for account recovery and exclude it from sign-in.
                       </span>
                     </div>
                     <ToggleSwitch
                       label={label}
+                      aria-describedby={hintId}
                       checked={recoveryOnlyMethods.includes(method)}
                       onChange={(checked) =>
                         setActionModal({
@@ -1037,30 +1142,24 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                 );
               })}
 
-            {/* Keep the existing hardened-mode configuration control dormant. */}
-            {tier.level === 'last-resort' && isActive && onToggleRecoveryHardened && (
+            {tier.level === 'last-resort' && onToggleRecoveryHardened && (
               <div className="mfa-toggle-row mfa-hardened-toggle">
                 <div className="mfa-toggle-text">
-                  <span className="mfa-recovery-only-label">
-                    Hardened mode{' '}
-                    <span id="mfa-hardened-coming-soon" className="mfa-coming-soon">
-                      Coming soon
-                    </span>
-                  </span>
-                  <span className="mfa-recovery-only-hint">
-                    {isPhoneTier
-                      ? 'Require email and phone verification for recovery. Changing this setting is unavailable.'
-                      : 'Require BOTH an email code AND an SMS code for recovery. Available once SMS verification launches.'}
+                  <span className="mfa-recovery-only-label">Hardened Mode</span>
+                  <span id="mfa-hardened-hint" className="mfa-recovery-only-hint">
+                    {hardenedHint()}
+                    {showRecoveryHardenedWarning &&
+                      ' Your existing recovery policy still requires both codes.'}
                   </span>
                 </div>
                 <ToggleSwitch
-                  checked={false}
-                  onChange={() => {
-                    // Changing hardened mode is unavailable.
-                  }}
-                  label="Hardened mode"
-                  aria-disabled
-                  aria-describedby="mfa-hardened-coming-soon"
+                  checked={effectiveHardened}
+                  disabled={!phoneAvailableOnServer || (!effectiveHardened && !pairReady)}
+                  onChange={(checked) =>
+                    setActionModal({ type: 'toggle-hardened', toggleValue: checked })
+                  }
+                  label="Hardened Mode"
+                  aria-describedby="mfa-hardened-hint"
                 />
               </div>
             )}
@@ -1161,18 +1260,16 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
                     Set Up
                   </button>
                 )}
-                {(tier.level === 'maximum' || tier.level === 'strong') && (
+                {tier.level === 'strong' && (
                   <button
                     type="button"
                     className="btn btn-uniform btn-primary"
-                    onClick={() =>
-                      onSetupWebAuthn(tier.level === 'maximum' ? 'hardware' : 'platform')
-                    }
+                    onClick={() => onSetupWebAuthn(passkeysSupported ? 'passkey' : 'hardware')}
                   >
-                    Set Up
+                    Set Up Passkey or Security Key
                   </button>
                 )}
-                {tier.level === 'last-resort' && onSetupEmailSms && (
+                {tier.level === 'last-resort' && !independent && onSetupEmailSms && (
                   <button
                     type="button"
                     className="btn btn-uniform btn-primary"
@@ -1310,7 +1407,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         </div>
       )}
 
-      {/* Recovery Circle Section */}
+      {/* Recovery Circle Section. Setup is paused with recovery: the server refuses
+          the save, so ./RecoveryCircle is not offered until it reopens. */}
       {hasRealMFA && (
         <div
           className="mfa-tier-section"
@@ -1323,8 +1421,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
           <h4 style={{ color: 'var(--text-primary)', margin: '0 0 8px' }}>Recovery Circle</h4>
           <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
             {circleConfig?.has_circle
-              ? 'Recovery is temporarily paused. Your saved contacts are retained. You can still change your Recovery Circle.'
-              : 'You can save a Recovery Circle configuration, but Recovery Circle recovery is temporarily paused.'}
+              ? "Recovery Circle is temporarily paused. Your saved contacts are retained, but you can't use or change them for now. Use another recovery method."
+              : "Recovery Circle is temporarily paused, so you can't set one up for now. Use another recovery method."}
           </p>
           {circleConfig?.has_circle && (
             <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: '0 0 12px' }}>
@@ -1344,29 +1442,8 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
               ))}
             </div>
           )}
-          <button className="btn btn-secondary" onClick={() => setShowCircleSetup(true)}>
-            {circleConfig?.has_circle ? 'Reconfigure' : 'Set Up Recovery Circle'}
-          </button>
         </div>
       )}
-
-      {/* No-rot (handoff §3, X6): this overlay had the same missing-dialog
-          defect (no role, no trap, no Escape) as the action modal below. */}
-      <Modal
-        isOpen={showCircleSetup}
-        onClose={closeCircleSetup}
-        title="Recovery Circle"
-        width="medium"
-        dismissable
-      >
-        <RecoveryCircle
-          onComplete={() => {
-            setShowCircleSetup(false);
-            refreshCircleConfig();
-          }}
-          onCancel={closeCircleSetup}
-        />
-      </Modal>
 
       {/* Recovery Approval Modal */}
       {activeRecoveryRequest && (
@@ -1385,6 +1462,7 @@ const MFATierSelector: React.FC<MFATierSelectorProps> = ({
         <ActionModal
           modal={actionModal}
           backupEmail={backupEmail}
+          backupCodesRemaining={backupCodesRemaining}
           handlers={{
             onToggleRecoveryOnly,
             onToggleRecoveryHardened,

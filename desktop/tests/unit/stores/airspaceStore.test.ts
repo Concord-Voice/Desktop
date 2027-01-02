@@ -154,8 +154,11 @@ describe('useAirspaceStore', () => {
         HttpResponse.json({ error: 'Search failed' }, { status: 500 })
       )
     );
+    useAirspaceStore.setState({ nextCursor: 'stale-cursor' });
     await useAirspaceStore.getState().search();
     expect(useAirspaceStore.getState().error).toBe('Search failed');
+    // A cursor from the previous query must not be replayed with the new filters.
+    expect(useAirspaceStore.getState().nextCursor).toBeNull();
 
     useAirspaceStore.setState({ nextCursor: 'c3', isLoading: false, isLoadingMore: false });
     await useAirspaceStore.getState().loadMore();

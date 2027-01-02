@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { render, screen, fireEvent, within, act, userEvent } from '../../../test-utils';
 import { usePrivacyStore } from '@/renderer/stores/ui/privacyStore';
 import { useDraftSettingsStore } from '@/renderer/stores/ui/draftSettingsStore';
@@ -69,6 +70,10 @@ const mockPresenceGetFetch = vi.fn(async () => ({
       custom_text_emoji: null,
     }),
 }));
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => {
     // Short-circuit LinkedAccountsList's GET and the hydration GET so they
@@ -118,7 +123,7 @@ vi.mock('@/renderer/stores/auth/userStore', () => ({
   // answer belongs to).
   useUserStore: Object.assign(
     vi.fn((s) => s({ logout: vi.fn() })),
-    { getState: vi.fn(() => ({ user: { id: 'user-1' } })) }
+    { getState: vi.fn(() => ({ user: { id: 'user-1' }, setPasswordChangeOutcome: vi.fn() })) }
   ),
 }));
 const mockFetchPrivacy = vi.fn().mockResolvedValue(undefined);
@@ -917,7 +922,9 @@ describe('PrivacySecuritySection', () => {
 
   it('shows Requires MFA for backup codes when no MFA active', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Requires MFA')).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(screen.getByText('Requires Authenticator App')).toBeInTheDocument()
+    );
   });
 
   it('shows backup code count when MFA is active', async () => {
@@ -1065,7 +1072,7 @@ describe('PrivacySecuritySection', () => {
     await vi.waitFor(() => expect(screen.getByTestId('backup-code-display')).toBeInTheDocument());
     // The route binds the code as `code`, not the seam's `mfa_code`.
     expect(bodiesTo('/api/v1/mfa/backup-codes/regenerate')).toEqual([
-      { password: FIXTURE_PW, code: '123456' },
+      { password: proofOf(FIXTURE_PW), code: '123456' },
     ]);
     // confirming closes the modal (covers the BackupCodeDisplay onConfirm callback)
     fireEvent.click(screen.getByTestId('backup-code-confirm'));
@@ -1450,7 +1457,9 @@ describe('PrivacySecuritySection', () => {
 
   it('disables Reset Codes button when no MFA is active', async () => {
     render(<PrivacySecuritySection />);
-    await vi.waitFor(() => expect(screen.getByText('Requires MFA')).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(screen.getByText('Requires Authenticator App')).toBeInTheDocument()
+    );
     const resetBtn = screen.getByText(/Reset/);
     expect(resetBtn).toBeDisabled();
   });
@@ -1817,7 +1826,7 @@ describe('PrivacySecuritySection', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ credentials: [] }) });
     render(<PrivacySecuritySection />);
     await vi.waitFor(() => {
-      const countEl = screen.getByText('1');
+      const countEl = screen.getByText('⚠ 1');
       expect(countEl.classList.contains('mfa-status-warn')).toBe(true);
     });
   });
@@ -1893,7 +1902,7 @@ describe('PrivacySecuritySection', () => {
 
     await vi.waitFor(() => expect(mockLogout).toHaveBeenCalled());
     expect(bodiesTo('/api/v1/sessions/revoke-all')).toEqual([
-      { include_current: true, password: FIXTURE_PW },
+      { include_current: true, password: proofOf(FIXTURE_PW) },
     ]);
   });
 
@@ -1931,7 +1940,7 @@ describe('PrivacySecuritySection', () => {
       expect(screen.getByText('Simple').closest('.revocation-mode-btn')).toHaveClass('active')
     );
     expect(bodiesTo('/api/v1/sessions/revocation-mode')).toEqual([
-      { mode: 'simple', password: FIXTURE_PW },
+      { mode: 'simple', password: proofOf(FIXTURE_PW) },
     ]);
     expect(screen.queryByText('Change Revocation Mode')).not.toBeInTheDocument();
   });
@@ -1979,7 +1988,7 @@ describe('PrivacySecuritySection', () => {
     await vi.waitFor(() => expect(deletes).toHaveLength(2));
     // Single revoke sends no credential first (D12).
     expect(deletes[0].body).toBeUndefined();
-    expect(JSON.parse(deletes[1].body as string)).toEqual({ password: FIXTURE_PW });
+    expect(JSON.parse(deletes[1].body as string)).toEqual({ password: proofOf(FIXTURE_PW) });
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await screen.findByText('Failed to fetch sessions');
     expect(sessionListReads()).toBe(2);
@@ -2009,7 +2018,7 @@ describe('PrivacySecuritySection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm & Revoke' }));
 
     await vi.waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
-    expect(bodiesTo('/api/v1/sessions/s1')).toEqual([{ password: FIXTURE_PW }]);
+    expect(bodiesTo('/api/v1/sessions/s1')).toEqual([{ password: proofOf(FIXTURE_PW) }]);
   });
 
   // Two credential-free DELETEs in flight: the first refusal opens the dialog,
@@ -2048,7 +2057,7 @@ describe('PrivacySecuritySection', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm & Revoke' }));
 
     await vi.waitFor(() =>
-      expect(bodiesTo('/api/v1/sessions/s2')).toEqual([{ password: FIXTURE_PW }])
+      expect(bodiesTo('/api/v1/sessions/s2')).toEqual([{ password: proofOf(FIXTURE_PW) }])
     );
     expect(bodiesTo('/api/v1/sessions/s3')).toEqual([]);
   });
@@ -3108,7 +3117,7 @@ describe('PrivacySecuritySection', () => {
     expect(init.method).toBe('PATCH');
     const body = JSON.parse(init.body as string);
     expect(body.trust_sso_security).toBe(true);
-    expect(body.current_passphrase).toBe('CorrectPW!'); // pragma: allowlist secret
+    expect(body.current_passphrase).toBe(proofOf('CorrectPW!')); // pragma: allowlist secret
   });
 
   it('Disable-password-login toggle PATCHes password_login_disabled with passphrase', async () => {
@@ -3140,7 +3149,30 @@ describe('PrivacySecuritySection', () => {
     expect(patchCall).toBeDefined();
     const body = JSON.parse((patchCall![1] as RequestInit).body as string);
     expect(body.password_login_disabled).toBe(true);
-    expect(body.current_passphrase).toBe('AnotherPW!'); // pragma: allowlist secret
+    expect(body.current_passphrase).toBe(proofOf('AnotherPW!')); // pragma: allowlist secret
+  });
+
+  it('turning trust off confirms with the proof, never with the password', async () => {
+    mockSecurityGetFetch.mockResolvedValueOnce(
+      Response.json({ password_login_disabled: false, trust_sso_security: true })
+    );
+    mockApiFetch.mockResolvedValueOnce(Response.json({ ok: true }));
+    render(<PrivacySecuritySection />);
+    const trust = await screen.findByRole('switch', { name: /Trust SSO provider verification/i });
+    await vi.waitFor(() => expect(trust).toBeChecked());
+    fireEvent.click(trust);
+
+    const passInput = await screen.findByLabelText(/enter your passphrase to confirm/i);
+    fireEvent.change(passInput, { target: { value: 'TrustOffPW!' } }); // pragma: allowlist secret
+    fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
+
+    const patch = () =>
+      mockApiFetch.mock.calls.find((c) => c[0] === '/api/v1/users/me/security')?.[1] as RequestInit;
+    await vi.waitFor(() => expect(patch()).toBeDefined());
+    expect(JSON.parse(patch().body as string)).toEqual({
+      trust_sso_security: false,
+      current_passphrase: proofOf('TrustOffPW!'), // pragma: allowlist secret
+    });
   });
 
   it('hydrates SSO toggles from GET /users/me/security on mount', async () => {
@@ -3283,11 +3315,11 @@ describe('PrivacySecuritySection — screen-capture protection (#2468)', () => {
       expect(toggle).not.toBeChecked();
       expect(
         screen.getByText(
-          'When applied, Concord asks macOS or Windows to prevent its main and picture-in-picture call windows from being captured. Your operating system may not block every capture method.'
+          'When applied, Concord asks macOS or Windows to prevent its main window and call pop-outs from being captured. Your operating system may not block every capture method.'
         )
       ).toBeInTheDocument();
       const hint = screen.getByText(
-        'When applied, Concord asks macOS or Windows to prevent its main and picture-in-picture call windows from being captured. Your operating system may not block every capture method.'
+        'When applied, Concord asks macOS or Windows to prevent its main window and call pop-outs from being captured. Your operating system may not block every capture method.'
       );
       expect(toggle).toHaveAttribute('aria-describedby', hint.id);
     }

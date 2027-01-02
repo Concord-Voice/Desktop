@@ -210,7 +210,11 @@ export function resolveUserThemeScope(colorSchemeJson: string | null | undefined
       return {
         scheme: 'custom',
         themeMode,
-        customStyles: themeVarsToCSSProperties(vars),
+        customStyles: {
+          ...themeVarsToCSSProperties(vars),
+          // Not derived: without it a dark scope keeps a light viewer's dark-brown value.
+          '--text-warning-strong': isDark ? '#f59e0b' : '#92400e',
+        } as CSSProperties,
       };
     }
 

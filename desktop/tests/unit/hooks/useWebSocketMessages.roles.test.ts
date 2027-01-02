@@ -49,11 +49,13 @@ import {
   useWebSocketMessages,
   MEMBER_REFETCH_DEBOUNCE_MS,
 } from '@/renderer/hooks/messaging/useWebSocketMessages';
+import { ROLES_REFRESH_JITTER_MS } from '@/renderer/services/system/permissionRefresh';
 import { apiFetch } from '@/renderer/services/system/apiClient';
 import { createMockWsService, requireHandler } from '../../helpers/wsServiceMock';
 
 const ACTIVE_SERVER = '11111111-1111-4111-8111-111111111111';
 const OTHER_SERVER = '22222222-2222-4222-8222-222222222222';
+const UNKNOWN_SERVER = '99999999-9999-4999-8999-999999999999';
 const ROLE_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ROLE_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
@@ -107,13 +109,32 @@ function rolePayload(id: string, serverId: string) {
   };
 }
 
+async function settleRolesJitter() {
+  await act(async () => {
+    vi.advanceTimersByTime(ROLES_REFRESH_JITTER_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 beforeEach(() => {
+  vi.useFakeTimers();
   resetAllStores();
   useAuthStore.getState().setAccessToken('mock-token');
-  useServerStore.setState({ activeServerId: ACTIVE_SERVER });
+  useServerStore.setState({
+    activeServerId: ACTIVE_SERVER,
+    servers: [
+      { id: ACTIVE_SERVER, name: 'Active' },
+      { id: OTHER_SERVER, name: 'Other' },
+    ] as never,
+  });
   vi.mocked(apiFetch)
     .mockReset()
     .mockResolvedValue(rolesResponse([]) as never);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('useWebSocketMessages — roles_reordered (#2859)', () => {
@@ -128,6 +149,7 @@ describe('useWebSocketMessages — roles_reordered (#2859)', () => {
     renderHook(() => useWebSocketMessages(ws as never));
 
     await dispatchReorder(ws, ACTIVE_SERVER, [ROLE_B, ROLE_A]);
+    await settleRolesJitter();
 
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
   });
@@ -140,9 +162,50 @@ describe('useWebSocketMessages — roles_reordered (#2859)', () => {
     renderHook(() => useWebSocketMessages(ws as never));
 
     await dispatchReorder(ws, OTHER_SERVER, [ROLE_B, ROLE_A]);
+    await settleRolesJitter();
 
     expect(useServerStore.getState().activeServerId).toBe(ACTIVE_SERVER);
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
+  });
+
+  it('ignores role events for an unknown server', async () => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchReorder(ws, UNKNOWN_SERVER, [ROLE_B, ROLE_A]);
+    await settleRolesJitter();
+
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('coalesces a burst of role events for the same server into one fetch', async () => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchReorder(ws, ACTIVE_SERVER, [ROLE_B, ROLE_A]);
+    await dispatchEvent(ws, 'role_created', {
+      server_id: ACTIVE_SERVER,
+      role: rolePayload(ROLE_A, ACTIVE_SERVER),
+    });
+    await dispatchEvent(ws, 'role_deleted', { server_id: ACTIVE_SERVER, role_id: ROLE_B });
+    await settleRolesJitter();
+
+    const roleCalls = vi
+      .mocked(apiFetch)
+      .mock.calls.filter(([url]) => String(url).endsWith('/roles'));
+    expect(roleCalls).toHaveLength(1);
+    expect(roleCalls[0][0]).toBe(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
+  });
+
+  it('cancels a pending roles refetch on unmount', async () => {
+    const ws = createMockWsService();
+    const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchReorder(ws, ACTIVE_SERVER, [ROLE_B, ROLE_A]);
+    unmount();
+    await settleRolesJitter();
+
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 
   it('takes the hierarchy from the refetch, not from the payload role_ids', async () => {
@@ -154,6 +217,7 @@ describe('useWebSocketMessages — roles_reordered (#2859)', () => {
 
     // Payload order deliberately disagrees with what the server returns.
     await dispatchReorder(ws, ACTIVE_SERVER, [ROLE_A, ROLE_B]);
+    await settleRolesJitter();
 
     expect(usePermissionStore.getState().serverRoles[ACTIVE_SERVER]).toEqual(serverTruth);
   });
@@ -191,6 +255,7 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
       server_id: ACTIVE_SERVER,
       role: rolePayload(ROLE_A, ACTIVE_SERVER),
     });
+    await settleRolesJitter();
 
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
   });
@@ -207,6 +272,7 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
       server_id: OTHER_SERVER,
       role: rolePayload(ROLE_A, OTHER_SERVER),
     });
+    await settleRolesJitter();
 
     expect(useServerStore.getState().activeServerId).toBe(ACTIVE_SERVER);
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
@@ -217,6 +283,7 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
     renderHook(() => useWebSocketMessages(ws as never));
 
     await dispatchEvent(ws, 'role_deleted', { server_id: ACTIVE_SERVER, role_id: ROLE_B });
+    await settleRolesJitter();
 
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
   });
@@ -226,6 +293,7 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
     renderHook(() => useWebSocketMessages(ws as never));
 
     await dispatchEvent(ws, 'role_deleted', { server_id: OTHER_SERVER, role_id: ROLE_B });
+    await settleRolesJitter();
 
     expect(useServerStore.getState().activeServerId).toBe(ACTIVE_SERVER);
     expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
@@ -242,6 +310,7 @@ describe('useWebSocketMessages — role_created / role_deleted (#2859)', () => {
       server_id: ACTIVE_SERVER,
       role: rolePayload('cccccccc-cccc-4ccc-8ccc-cccccccccccc', ACTIVE_SERVER),
     });
+    await settleRolesJitter();
 
     expect(usePermissionStore.getState().serverRoles[ACTIVE_SERVER]).toEqual(serverTruth);
   });
@@ -276,6 +345,7 @@ describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)
       renderHook(() => useWebSocketMessages(ws as never));
 
       await dispatchEvent(ws, type, { server_id: OTHER_SERVER, user_id: SELF, role_id: ROLE_A });
+      await settleRolesJitter();
 
       expect(apiFetch).toHaveBeenCalledTimes(1);
       expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${OTHER_SERVER}/roles`);
@@ -289,6 +359,7 @@ describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)
       renderHook(() => useWebSocketMessages(ws as never));
 
       await dispatchEvent(ws, type, { server_id: ACTIVE_SERVER, user_id: OTHER, role_id: ROLE_A });
+      await settleRolesJitter();
 
       expect(apiFetch).not.toHaveBeenCalled();
     }
@@ -434,9 +505,13 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
       with: 3n,
       overridesIgnored: false,
     };
+    const fetchChannelOverridesSpy = vi.fn().mockResolvedValue(undefined);
+    const fetchEffectivePermissionsSpy = vi.fn().mockResolvedValue(undefined);
     usePermissionStore.setState({
       channelOverrides: { [CH_1]: [] },
       effectivePermissions: { [effectiveKey]: existingEffective },
+      fetchChannelOverrides: fetchChannelOverridesSpy,
+      fetchEffectivePermissions: fetchEffectivePermissionsSpy,
     });
     renderHook(() => useWebSocketMessages(ws as never));
 
@@ -450,9 +525,10 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
 
     const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
     expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
-    expect(urls).toContain(`/api/v1/channels/${CH_1}/overrides`);
-    expect(urls).toContain(
-      `/api/v1/channels/${CH_1}/overrides/effective?target_type=role&target_id=${ROLE_A}`
+    expect(fetchChannelOverridesSpy).toHaveBeenCalledWith(CH_1);
+    expect(fetchEffectivePermissionsSpy).toHaveBeenCalledWith(
+      { kind: 'channel', id: CH_1 },
+      { type: 'role', id: ROLE_A }
     );
     // Existing entry is kept visible during the live re-fetch (never deleted).
     expect(usePermissionStore.getState().effectivePermissions[effectiveKey]).toEqual(

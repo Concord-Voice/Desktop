@@ -13,7 +13,7 @@
  *   custody does can reach another's memory or files.
  * - Refresh token: encrypted on disk + held in main process memory
  * - Access token: returned to renderer via IPC, memory-only (never persisted)
- * - Token refresh: main process makes HTTP calls via net.fetch()
+ * - Token refresh: main process makes HTTP calls via authFetch() (redirect: 'error', origin-pinned)
  * - Tamper detection: safeStorage.decryptStringAsync() rejects on corrupted
  *   ciphertext; Linux files not under a keyring key (the hardcoded key is
  *   unauthenticated and forgeable) are refused before decryption the same way
@@ -22,12 +22,13 @@
  *   async disk writes after it are queued and re-check ownership after each await.
  */
 
-import { app, safeStorage, net } from 'electron';
+import { app, safeStorage } from 'electron';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { getMachineId } from './machineId';
 import { AUTH_REQUEST_TIMEOUT_MS, readAuthJson } from './authResponse';
+import { authFetch } from './authFetch';
 import { clearAttestationToken } from './attestationService';
 import { encryptForDisk, isSecureStorageAvailable, isUnprotectedCiphertext } from './secureStorage';
 import type { CredentialOwner, RefreshResult } from './ipcContract';
@@ -46,6 +47,7 @@ import {
   serviceIdForApiBase,
   type ProfilePaths,
 } from './selfHostedProfile';
+import { firstPartyApiOrigin } from './firstPartyOrigin';
 
 // ─── Shapes ──────────────────────────────────────────────────────────
 
@@ -58,6 +60,7 @@ export type E2EEKeyMaterial = {
   wrappingKeyBase64: string;
   preferencesKeyBase64: string;
   wrappedPrivateKeyBase64: string;
+  credentialDescriptor?: string;
 };
 
 type E2EEPersistenceState = 'pending' | 'ready';
@@ -77,9 +80,28 @@ interface PersistedE2EEKeys {
   keys: E2EEKeyMaterial;
 }
 
+export interface CredentialIdentity {
+  readonly credentialOwner: CredentialOwner;
+  readonly accountKey: AccountKey | null;
+  readonly binding: string;
+}
+
+export type StageRegistrationE2EEKeysResult =
+  { ok: true; registrationNonce: string } | { ok: false };
+
 interface StagedE2EEKeys {
   generation: number;
+  nonce: string;
   keys: E2EEKeyMaterial;
+}
+
+function timingSafeNonceEquals(candidate: string, expected: string): boolean {
+  const candidateBuf = Buffer.from(candidate, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (candidateBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(candidateBuf, expectedBuf);
 }
 
 interface RefreshOwnerSnapshot {
@@ -91,8 +113,6 @@ interface RefreshOwnerSnapshot {
 interface OwnedRefreshResult {
   result: RefreshResult;
   owner: RefreshOwnerSnapshot | null;
-  /** The server refused the token itself (401/403); retrying cannot succeed. */
-  rejected?: boolean;
 }
 
 interface RefreshOperation {
@@ -110,6 +130,8 @@ export interface StoreRefreshTokenInput {
    * never stored, logged or returned. Absent → this credential has no account key.
    */
   serverUserId?: string;
+  /** Main-issued nonce returned by `stageRegistrationE2EEKeys` for signup adoption. */
+  registrationNonce?: string;
 }
 
 export type RestoreRefreshTokenResult =
@@ -166,10 +188,13 @@ export interface ProfileCustody {
   clearTokens(): void;
   clearTokensIfOwner(owner: CredentialOwner): boolean;
   releaseCredentialReservation(): boolean;
+  stageRegistrationE2EEKeys(data: E2EEKeyMaterial): StageRegistrationE2EEKeysResult;
   storeE2EEKeys(data: E2EEKeyMaterial): boolean;
   storeE2EEKeysIfOwner(data: E2EEKeyMaterial, owner: CredentialOwner): Promise<boolean>;
   restoreE2EEKeys(): Promise<E2EEKeyMaterial | null>;
   getCredentialCustodyState(): CredentialCustodyState;
+  /** Main-process-only identity tuple (owner + account key + UUID binding). Never forward over IPC. */
+  getCredentialIdentity(): CredentialIdentity | null;
   getCredentialApiBase(): string | null;
   getCapabilities(): Promise<{ persistAvailable: boolean }>;
   /** R6 trigger for the connection registry. Returns the unsubscribe. */
@@ -195,6 +220,8 @@ export interface ProfileCustody {
 
 const PROACTIVE_BUFFER_SECONDS = 60; // Refresh 60s before JWT expiry
 const MIN_PROACTIVE_INTERVAL_MS = 10_000; // Rate limit: max 1 proactive refresh per 10s
+/** Upper bound on scheduled proactive refresh delay (well below 2^31-1 ms setTimeout limit). */
+export const MAX_PROACTIVE_DELAY_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_PROFILE_API_BASE = 'https://api.concordvoice.chat';
 
@@ -202,6 +229,37 @@ const DEFAULT_PROFILE_API_BASE = 'https://api.concordvoice.chat';
 // (e.g. a keyring not yet unlocked) is this rejection message. Such a token is
 // intact, so it must not be deleted as tampered.
 const DECRYPT_TEMPORARILY_UNAVAILABLE = /temporarily unavailable/i;
+
+export function canonicalHttpOrigin(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.origin === 'null'
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isOriginPermittedForRestore(
+  origin: string,
+  expectedApiOrigin: string,
+  serviceId: ServiceId
+): boolean {
+  if (origin !== expectedApiOrigin) return false;
+  if (!app.isPackaged) return true;
+  if (serviceId === SAAS_SERVICE_ID) {
+    return origin === firstPartyApiOrigin();
+  }
+  return isValidatedSelfHostedApiBase(origin);
+}
 
 // ─── Stateless Helpers ───────────────────────────────────────────────
 
@@ -293,7 +351,8 @@ function sameE2EEKeys(a: E2EEKeyMaterial | null, b: E2EEKeyMaterial): boolean {
     a !== null &&
     a.wrappingKeyBase64 === b.wrappingKeyBase64 &&
     a.preferencesKeyBase64 === b.preferencesKeyBase64 &&
-    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64
+    a.wrappedPrivateKeyBase64 === b.wrappedPrivateKeyBase64 &&
+    a.credentialDescriptor === b.credentialDescriptor
   );
 }
 
@@ -306,7 +365,9 @@ function isE2EEKeyMaterial(value: unknown): value is E2EEKeyMaterial {
     typeof candidate.preferencesKeyBase64 === 'string' &&
     candidate.preferencesKeyBase64.length > 0 &&
     typeof candidate.wrappedPrivateKeyBase64 === 'string' && // pragma: allowlist secret
-    candidate.wrappedPrivateKeyBase64.length > 0
+    candidate.wrappedPrivateKeyBase64.length > 0 &&
+    (candidate.credentialDescriptor === undefined ||
+      typeof candidate.credentialDescriptor === 'string')
   );
 }
 
@@ -320,7 +381,9 @@ function decodeJwtExp(token: string): number | null {
     if (parts.length !== 3) return null;
     const payload = Buffer.from(parts[1], 'base64url').toString('utf-8');
     const claims = JSON.parse(payload) as { exp?: number };
-    return typeof claims.exp === 'number' ? claims.exp : null;
+    return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+      ? claims.exp
+      : null;
   } catch {
     return null;
   }
@@ -368,7 +431,8 @@ async function tryParseMfaChallenge(
     }
   } catch (err) {
     if (signal.aborted) throw err;
-    // Not JSON or no MFA data — fall through to generic failure
+    // Cut off, or a proxy's error page: the API said nothing about the refresh token.
+    return { status: 'refresh_failed' };
   }
 
   return null;
@@ -635,10 +699,22 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
    * Called after every successful refresh (renderer-initiated or proactive).
    */
   function scheduleProactiveTimer(delayMs: number): void {
+    if (proactiveTimer) {
+      clearTimeout(proactiveTimer);
+      proactiveTimer = null;
+    }
+    const sinceLastRefresh =
+      lastProactiveRefreshTimestamp > 0
+        ? Math.max(0, Date.now() - lastProactiveRefreshTimestamp)
+        : MIN_PROACTIVE_INTERVAL_MS;
+    const cooldownFloor = Math.max(0, MIN_PROACTIVE_INTERVAL_MS - sinceLastRefresh);
+    const boundedDelay = Number.isFinite(delayMs)
+      ? Math.min(Math.max(delayMs, cooldownFloor), MAX_PROACTIVE_DELAY_MS)
+      : MAX_PROACTIVE_DELAY_MS;
     proactiveTimer = setTimeout(() => {
       proactiveTimer = null;
       void doProactiveRefresh();
-    }, delayMs);
+    }, boundedDelay);
   }
 
   function scheduleProactiveRefresh(accessToken: string): void {
@@ -690,10 +766,13 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     if (result.status === 'ok' && result.accessToken) {
       console.debug('[TokenManager] Proactive refresh succeeded');
       proactiveRefreshCallback?.(result.accessToken, result.sessionId, result.previousSessionId);
-    } else if (outcome.rejected) {
+    } else if (result.rejected) {
       // A revoked token stays revoked: stop until the next login or restore
       // schedules a fresh timer. The renderer's next 401 runs its normal logout.
       console.warn('[TokenManager] Proactive refresh rejected by the server; not retrying');
+    } else if (result.status === 'mfa_required') {
+      // Only the user can answer it. The renderer's next refresh shows the prompt.
+      console.warn('[TokenManager] Proactive refresh needs MFA; not retrying');
     } else if (inMemoryRefreshToken && inMemoryApiBase) {
       // Refresh failed but we still have credentials — schedule a retry
       console.warn(`[TokenManager] Proactive refresh failed (${result.status}), retrying in 10s`);
@@ -858,8 +937,12 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
   function storeRefreshToken(data: StoreRefreshTokenInput): CredentialOwner {
     // Derived before any state moves: a refused id throws with nothing changed.
     const accountKey = accountKeyOf(data);
-    const stagedKeys =
-      stagedE2EEKeys?.generation === credentialGeneration ? stagedE2EEKeys.keys : null;
+    const matchesStage =
+      stagedE2EEKeys !== null &&
+      stagedE2EEKeys.generation === credentialGeneration &&
+      typeof data.registrationNonce === 'string' &&
+      timingSafeNonceEquals(data.registrationNonce, stagedE2EEKeys.nonce);
+    const stagedKeys = matchesStage && stagedE2EEKeys !== null ? stagedE2EEKeys.keys : null;
     const owner = nextCredentialOwner();
     publishRefreshToken(data, owner, accountKey, stagedKeys);
     emitCredentialEvent('credential-start', owner);
@@ -897,6 +980,10 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
 
   function memoryRestoreResult(): RestoreRefreshTokenResult {
     if (!inMemoryRefreshToken || !inMemoryApiBase) return { status: 'no_session' };
+    const origin = canonicalHttpOrigin(inMemoryApiBase);
+    if (origin === null || !isOriginPermittedForRestore(origin, apiOrigin, serviceId)) {
+      return { status: 'no_session' };
+    }
     return {
       status: 'ok',
       token: inMemoryRefreshToken,
@@ -963,7 +1050,8 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     // in the SaaS root this is a pre-#1618 layout holding a self-hosted credential,
     // which connectionMigration promises a downgraded shell finds byte-identical. A
     // later login here replaces the files.
-    if (new URL(meta.apiBase).origin !== apiOrigin) {
+    const metaOrigin = canonicalHttpOrigin(meta.apiBase);
+    if (metaOrigin === null || metaOrigin !== apiOrigin) {
       console.warn('[TokenManager] restoreRefreshToken: meta names another origin; refusing');
       return { status: 'tampered' };
     }
@@ -987,12 +1075,9 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     if (!envelope) return { status: 'no_session' };
 
     // #175: a packaged build restores only the SaaS origin or one the user approved.
-    if (
-      app.isPackaged &&
-      new URL(meta.apiBase).origin !== DEFAULT_PROFILE_API_BASE &&
-      !isValidatedSelfHostedApiBase(meta.apiBase)
-    )
+    if (!isOriginPermittedForRestore(metaOrigin, apiOrigin, serviceId)) {
       return { status: 'no_session' };
+    }
 
     const token = envelope.token;
     const owner = envelope.owner;
@@ -1070,7 +1155,7 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
         // sufficient diagnostics; deriving a suffix correlation handle from
         // refresh-token bytes violates internal-reference
         const signal = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
-        const response = await net.fetch(`${owner.apiBase}/api/v1/auth/refresh`, {
+        const response = await authFetch(owner.apiBase, '/api/v1/auth/refresh', {
           method: 'POST',
           headers: {
             'X-Refresh-Token': owner.refreshToken,
@@ -1088,8 +1173,13 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
           const mfaResult = await tryParseMfaChallenge(response, owner.apiBase, signal);
           if (mfaResult) return { result: mfaResult, owner };
           console.warn(`[TokenManager] Refresh failed: HTTP ${response.status}`);
-          const rejected = response.status === 401 || response.status === 403;
-          return { result: { status: 'refresh_failed' }, owner, rejected };
+          // A refusal of replaced credentials says nothing about the current ones.
+          const rejected =
+            isCredentialOwnerCurrent(owner) && (response.status === 401 || response.status === 403);
+          return {
+            result: { status: 'refresh_failed', ...(rejected && { rejected }) },
+            owner,
+          };
         }
 
         const data = (await readAuthJson(response, signal)) as {
@@ -1185,11 +1275,16 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
         headers['X-Refresh-Token'] = refreshToken;
       }
 
-      await net.fetch(`${apiBase}/api/v1/auth/logout`, {
-        method: 'POST',
-        headers,
-        credentials: 'omit',
-      });
+      await authFetch(
+        apiBase,
+        '/api/v1/auth/logout',
+        {
+          method: 'POST',
+          headers,
+          credentials: 'omit',
+        },
+        { timeoutMs: 10_000 }
+      );
     } catch (err) {
       console.error('[TokenManager] Logout request failed:', errorMessage(err));
     }
@@ -1293,23 +1388,33 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
    * that used to be swallowed (#1288). In-memory key custody is preserved in all
    * cases — a persistence failure never drops the usable in-session keys (#1278).
    */
-  function storeE2EEKeys(data: E2EEKeyMaterial): boolean {
-    // The generic writer exists only for pre-credential registration staging.
-    // Once a credential or SSO reservation exists, accepting an unowned write
-    // could let a stale renderer continuation overwrite its successor's keys.
+  /**
+   * Stage E2EE key material for an in-progress registration and mint a
+   * single-use nonce that `storeRefreshToken` must echo to adopt the stage.
+   */
+  function stageRegistrationE2EEKeys(data: E2EEKeyMaterial): StageRegistrationE2EEKeysResult {
     if (inMemoryRefreshToken !== null || reservedCredentialOwner !== null) {
-      // #2394: make "the staging lane is held" distinguishable from a keychain
-      // failure in the main-process log. The renderer sees only `false` and
-      // cannot tell these apart, and before #2394 the surviving cause of a held
-      // lane was an orphaned SSO reservation — a bug, not an expected state.
-      // Never log the owner value or any key material (observability.md #1).
+      // Never log the owner value, nonce, or any key material.
       console.warn(
-        '[TokenManager] storeE2EEKeys refused — a credential or SSO reservation already holds the staging lane'
+        '[TokenManager] stageRegistrationE2EEKeys refused — a credential or SSO reservation already holds the staging lane'
       );
-      return false;
+      return { ok: false };
     }
-    stagedE2EEKeys = { generation: credentialGeneration, keys: data };
-    return true;
+    const nonce = randomUUID();
+    stagedE2EEKeys = { generation: credentialGeneration, nonce, keys: data };
+    return { ok: true, registrationNonce: nonce };
+  }
+
+  /**
+   * Legacy un-nonced staging entry point kept for pre-v47 SPA compatibility.
+   * Refuses to stage keys without a registration nonce so an abandoned signup
+   * cannot transfer E2EE custody to a subsequent login.
+   */
+  function storeE2EEKeys(_data: E2EEKeyMaterial): boolean {
+    console.warn(
+      '[TokenManager] storeE2EEKeys refused — un-nonced registration key staging is disabled'
+    );
+    return false;
   }
 
   /** Store E2EE keys only if the caller still owns the credential lifecycle. */
@@ -1450,6 +1555,17 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     return { credentialOwner: credentialGeneration, pendingE2EEUnlock: !hasOwnedKeys };
   }
 
+  /** Main-process-only identity tuple for fencing retained state across owner/account changes. */
+  function getCredentialIdentity(): CredentialIdentity | null {
+    const hasCredential = inMemoryRefreshToken !== null && inMemoryApiBase !== '';
+    if (!hasCredential) return null;
+    return {
+      credentialOwner: credentialGeneration,
+      accountKey: inMemoryAccountKey,
+      binding: inMemoryCredentialBinding,
+    };
+  }
+
   /**
    * The API base this profile's credential belongs to: memory first, then this
    * profile's own meta file. Never another profile's, and never the pointer.
@@ -1540,10 +1656,12 @@ export function createProfileCustody(serviceId: ServiceId, apiOrigin: string): P
     clearTokens,
     clearTokensIfOwner,
     releaseCredentialReservation,
+    stageRegistrationE2EEKeys,
     storeE2EEKeys,
     storeE2EEKeysIfOwner,
     restoreE2EEKeys,
     getCredentialCustodyState,
+    getCredentialIdentity,
     getCredentialApiBase,
     getCapabilities,
     onCredentialEvent,
@@ -1575,6 +1693,66 @@ export function custodyFor(serviceId: ServiceId, apiOrigin: string): ProfileCust
   const custody = createProfileCustody(serviceId, apiOrigin);
   custodyCache.set(serviceId, custody);
   return custody;
+}
+
+/**
+ * Read-only check for whether a profile directory currently holds a remembered
+ * refresh credential for `origin`, without decrypting or mutating state.
+ */
+export function hasPersistedRememberedSession(origin: string): boolean {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return false;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    const meta = readMeta(paths.metaFile);
+    if (!meta?.rememberMe) return false;
+    return canonicalHttpOrigin(meta.apiBase) === expected && fs.existsSync(paths.tokenFile);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove `active-profile.json` if it currently names `origin`, preventing a
+ * downgraded shell from attempting to restore a forgotten server.
+ */
+export function clearActiveProfileIfOrigin(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const current = readActiveApiBase();
+    if (current !== null && canonicalHttpOrigin(current) === expected) {
+      fs.unlinkSync(activeProfileFile());
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Best-effort removal of a profile's persisted auth/E2EE custody files when no
+ * live `ProfileCustody` instance exists.
+ */
+export function clearProfileCustodyFiles(origin: string): void {
+  const expected = canonicalHttpOrigin(origin);
+  if (expected === null) return;
+  try {
+    const paths = profilePathsForApiBase(expected);
+    for (const file of [paths.tokenFile, paths.metaFile, paths.e2eeFile]) {
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        /* best effort */
+      }
+    }
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Forget a single cached custody instance (e.g. when a service is forgotten). */
+export function evictCustody(serviceId: ServiceId): void {
+  custodyCache.delete(serviceId);
 }
 
 /** Reset and forget every cached custody. */

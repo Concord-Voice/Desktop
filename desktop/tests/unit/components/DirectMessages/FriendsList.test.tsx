@@ -1449,7 +1449,7 @@ describe('FriendsList header (#2653 item 2a)', () => {
     useLayoutStore.setState((state) => ({
       sidebarProfiles: {
         ...state.sidebarProfiles,
-        dm: { ...state.sidebarProfiles.dm, right: { width: 120, pinned: true } },
+        dm: { ...state.sidebarProfiles.dm, right: { width: 56, pinned: true } },
       },
     }));
 

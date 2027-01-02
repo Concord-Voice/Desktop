@@ -133,6 +133,12 @@ export async function registerUser(
   // Wait for register form
   await expect(page.getByText('Create Your Account')).toBeVisible({ timeout: 10_000 });
 
+  // Answer negative certification if the runner's timezone/locale is ambiguous.
+  const nonResidentRadio = page.getByLabel(/I certify I am NOT a resident/);
+  if (await nonResidentRadio.isVisible()) {
+    await nonResidentRadio.click();
+  }
+
   // Fill form
   await page.getByPlaceholder('you@example.com').fill(email);
   await page.getByPlaceholder('your_username').fill(username);

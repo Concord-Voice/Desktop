@@ -173,6 +173,7 @@ if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \
   'desktop/tsconfig.main.json' \
   'desktop/tsconfig.preload.json' \
   'desktop/vite.config.ts' \
+  'desktop/scripts/vite-shared.ts' \
   'desktop/src/main/**' \
   'desktop/src/preload/**' \
   'desktop/native/**' \
@@ -180,6 +181,7 @@ if ! git diff --name-only "${MERGE_BASE}" "${TARGET_COMMIT}" -- \
   'desktop/scripts/build-preload.mjs' \
   'desktop/scripts/desktop-engine-probe/**' \
   'desktop/scripts/dialog-top-layer-probe/**' \
+  'desktop/scripts/pip-child-window-probe/**' \
   'desktop/scripts/audiocap-host-probe/**' \
   'desktop/scripts/patch-electron-plist.sh' \
   'desktop/scripts/patch-rpm-sandbox-spec.mjs' \

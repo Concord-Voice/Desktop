@@ -103,6 +103,8 @@
 [data-scheme='pride'] .sso-link-confirm__submit,
 [data-scheme='pride'] .sso-eager-unlock__submit,
 [data-scheme='pride'] .sso-passphrase-setup__submit,
+[data-scheme='pride'] .cvnet-consent__submit,
+[data-scheme='pride'] .sso-button--cvnet,
 [data-scheme='pride'] .new-message-badge,
 [data-scheme='pride'] .member-profile-role-badge.role-owner,
 [data-scheme='pride'] .send-friend-request-btn,

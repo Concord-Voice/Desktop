@@ -9,10 +9,8 @@ import { resolve } from 'node:path';
 
 // ── Child component mocks ────────────────────────────────────────────────────
 vi.mock('@/renderer/components/Voice/VoiceControls', () => ({
-  default: ({ context, onPopOut }: { context?: string; onPopOut?: () => void }) => (
-    <div data-testid="voice-controls" data-context={context} data-has-popout={!!onPopOut}>
-      {onPopOut && <button onClick={onPopOut}>Pop Out</button>}
-    </div>
+  default: ({ context }: { context?: string }) => (
+    <div data-testid="voice-controls" data-context={context} />
   ),
 }));
 
@@ -43,7 +41,6 @@ function setBarState(overrides: Record<string, unknown> = {}) {
   useVoiceStore.setState({
     activeChannelId: VOICE_CHANNEL_ID,
     voiceControlsPinned: true,
-    voiceControlsPoppedOut: false,
     showVoiceTextChat: false,
     voiceTextChatLayout: 'horizontal',
     persistentTextChatHeight: 250,
@@ -58,7 +55,6 @@ describe('PersistentVoiceBar', () => {
     useVoiceStore.setState({
       activeChannelId: null,
       voiceControlsPinned: false,
-      voiceControlsPoppedOut: false,
       showVoiceTextChat: false,
       voiceTextChatLayout: 'horizontal',
       persistentTextChatHeight: 250,
@@ -73,12 +69,6 @@ describe('PersistentVoiceBar', () => {
     render(<PersistentVoiceBar />);
     const controls = screen.getByTestId('voice-controls');
     expect(controls).toHaveAttribute('data-context', 'persistent');
-  });
-
-  it('returns null when voiceControlsPoppedOut is true', () => {
-    setBarState({ voiceControlsPoppedOut: true });
-    const { container } = render(<PersistentVoiceBar />);
-    expect(container.firstChild).toBeNull();
   });
 
   // ── Pinned vs unpinned ───────────────────────────────────────────────────
@@ -175,124 +165,6 @@ describe('PersistentVoiceBar', () => {
     const { container } = render(<PersistentVoiceBar />);
     const drawer = container.querySelector('.persistent-voice-bar__chat-drawer');
     expect(drawer).toHaveStyle({ height: '300px' });
-  });
-
-  // ── Pop-out / PiP ───────────────────────────────────────────────────────
-
-  describe('pop-out / PiP', () => {
-    let savedElectron: any;
-
-    beforeEach(() => {
-      savedElectron = globalThis.electron;
-    });
-
-    afterEach(() => {
-      globalThis.electron = savedElectron;
-    });
-
-    it('passes onPopOut to VoiceControls when electron.openPipWindow is available', () => {
-      globalThis.electron = {
-        ...savedElectron,
-        openPipWindow: vi.fn().mockResolvedValue(undefined),
-        onPipClosed: vi.fn().mockReturnValue(() => {}),
-      } as any;
-
-      setBarState();
-      render(<PersistentVoiceBar />);
-
-      const controls = screen.getByTestId('voice-controls');
-      expect(controls).toHaveAttribute('data-has-popout', 'true');
-    });
-
-    it('does not pass onPopOut when electron.openPipWindow is unavailable', () => {
-      // Default setup.ts electron mock has no openPipWindow
-      setBarState();
-      render(<PersistentVoiceBar />);
-
-      const controls = screen.getByTestId('voice-controls');
-      expect(controls).toHaveAttribute('data-has-popout', 'false');
-    });
-
-    it('handlePopOut calls openPipWindow and sets voiceControlsPoppedOut', async () => {
-      const mockOpenPip = vi.fn().mockResolvedValue(undefined);
-      globalThis.electron = {
-        ...savedElectron,
-        openPipWindow: mockOpenPip,
-        onPipClosed: vi.fn().mockReturnValue(() => {}),
-      } as any;
-
-      setBarState();
-      render(<PersistentVoiceBar />);
-
-      const popOutBtn = screen.getByText('Pop Out');
-      await popOutBtn.click();
-
-      expect(mockOpenPip).toHaveBeenCalledWith({
-        id: 'controls-main',
-        width: 480,
-        height: 80,
-        title: 'Concord Voice Controls',
-      });
-
-      await vi.waitFor(() => {
-        expect(useVoiceStore.getState().voiceControlsPoppedOut).toBe(true);
-      });
-    });
-
-    it('keeps inline controls visible when the PiP request is refused', async () => {
-      globalThis.electron = {
-        ...savedElectron,
-        openPipWindow: vi.fn().mockRejectedValue(new Error('PiP unavailable')),
-      } as any;
-      setBarState();
-      render(<PersistentVoiceBar />);
-      screen.getByText('Pop Out').click();
-      await vi.waitFor(() => {
-        expect(useVoiceStore.getState().voiceControlsPoppedOut).toBe(false);
-        expect(useVoiceStore.getState().videoSlotError).toContain('Could not open PiP');
-      });
-      expect(screen.getByTestId('voice-controls')).toBeInTheDocument();
-    });
-
-    it('onPipClosed restores inline bar when controls-main PiP closes', async () => {
-      const closedCallbacks: ((id: string) => void)[] = [];
-      globalThis.electron = {
-        ...savedElectron,
-        openPipWindow: vi.fn().mockResolvedValue(undefined),
-        onPipClosed: vi.fn().mockImplementation((cb: (id: string) => void) => {
-          closedCallbacks.push(cb);
-          return () => {};
-        }),
-      } as any;
-
-      setBarState({ voiceControlsPoppedOut: true });
-      render(<PersistentVoiceBar />);
-
-      closedCallbacks.forEach((cb) => cb('controls-main'));
-
-      await vi.waitFor(() => {
-        expect(useVoiceStore.getState().voiceControlsPoppedOut).toBe(false);
-      });
-    });
-
-    it('onPipClosed ignores other PiP IDs', () => {
-      const closedCallbacks: ((id: string) => void)[] = [];
-      globalThis.electron = {
-        ...savedElectron,
-        openPipWindow: vi.fn().mockResolvedValue(undefined),
-        onPipClosed: vi.fn().mockImplementation((cb: (id: string) => void) => {
-          closedCallbacks.push(cb);
-          return () => {};
-        }),
-      } as any;
-
-      setBarState({ voiceControlsPoppedOut: true });
-      render(<PersistentVoiceBar />);
-
-      closedCallbacks.forEach((cb) => cb('frames-123'));
-
-      expect(useVoiceStore.getState().voiceControlsPoppedOut).toBe(true);
-    });
   });
 
   // ── Resize handle accessibility ──

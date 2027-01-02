@@ -1,40 +1,45 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { selectCryptoScheme } from '@/renderer/workers/e2eeProtocol';
+import type { DecryptRecoveryBackoff } from '@/renderer/services/e2ee/decryptRecoveryBackoff';
 
 const {
   mockDecryptFrame,
   mockEncryptFrame,
   mockInitFromKey,
-  mockSetKeyVersion,
   mockAddDecryptKeyDirectV3,
   mockRemoveDecryptKeysForUser,
+  mockRotateKeys,
+  mockCatchUpToEpoch,
+  mockDestroy,
 } = vi.hoisted(() => ({
   mockDecryptFrame: vi.fn(),
   mockEncryptFrame: vi.fn(),
   mockInitFromKey: vi.fn(),
-  mockSetKeyVersion: vi.fn(),
   mockAddDecryptKeyDirectV3: vi.fn(),
   mockRemoveDecryptKeysForUser: vi.fn(),
+  mockRotateKeys: vi.fn(),
+  mockCatchUpToEpoch: vi.fn(),
+  mockDestroy: vi.fn(),
 }));
 
-vi.mock('@/renderer/services/e2ee/mediaEncryption', () => ({
-  MEDIA_E2EE_FRAME_CRYPTO_VERSION: 6,
-  MediaEncryption: class {
+vi.mock('@/renderer/services/e2ee/wasmMediaEncryption', () => ({
+  WasmMediaEncryption: class {
     private keyVersion = 0;
-    initFromKey = mockInitFromKey;
-    setKeyVersion = vi.fn((version: number) => {
-      this.keyVersion = version;
-      mockSetKeyVersion(version);
+    private keyId = 0;
+    initFromKey = vi.fn(async (key: CryptoKey, keyId: number, keyVersion: number) => {
+      this.keyId = keyId;
+      this.keyVersion = keyVersion;
+      await mockInitFromKey(key, keyId, keyVersion);
     });
     getKeyVersion = vi.fn(() => this.keyVersion);
+    getCurrentKeyId = vi.fn(() => this.keyId);
     addDecryptKeyDirectV3 = mockAddDecryptKeyDirectV3;
     removeDecryptKeysForUser = mockRemoveDecryptKeysForUser;
-    rotateKeys = vi.fn().mockResolvedValue(undefined);
-    catchUpToEpoch = vi.fn().mockResolvedValue(undefined);
-    getCurrentKeyId = vi.fn().mockReturnValue(0);
+    rotateKeys = mockRotateKeys;
+    catchUpToEpoch = mockCatchUpToEpoch;
     encryptFrame = mockEncryptFrame;
     decryptFrame = mockDecryptFrame;
-    destroy = vi.fn();
+    destroy = mockDestroy;
   },
 }));
 
@@ -57,6 +62,11 @@ describe('e2eeWorker keyframe recovery', () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
+    mockInitFromKey.mockResolvedValue(undefined);
+    mockAddDecryptKeyDirectV3.mockResolvedValue(undefined);
+    mockRemoveDecryptKeysForUser.mockResolvedValue(undefined);
+    mockRotateKeys.mockResolvedValue(1);
+    mockCatchUpToEpoch.mockResolvedValue(5);
     mockEncryptFrame.mockResolvedValue(undefined);
     mockDecryptFrame.mockResolvedValue(undefined);
     postMessage = vi.fn();
@@ -73,7 +83,11 @@ describe('e2eeWorker keyframe recovery', () => {
     await import('@/renderer/workers/e2eeWorker');
   });
 
-  it('binds init version and installs decrypt keys by the complete tuple', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('binds init key, keyId, and keyVersion atomically and handles decrypt key messages', async () => {
     const onmessage = (
       self as unknown as { onmessage: ((event: { data: unknown }) => void) | null }
     ).onmessage;
@@ -81,62 +95,74 @@ describe('e2eeWorker keyframe recovery', () => {
     if (!onmessage) throw new Error('worker message handler missing');
     const key = {} as CryptoKey;
     onmessage({ data: { type: 'init', encryptKey: key, currentKeyId: 3, keyVersion: 7 } });
-    expect(mockInitFromKey).toHaveBeenCalledWith(key, 3);
-    expect(mockSetKeyVersion).toHaveBeenCalledWith(7);
+    await vi.waitFor(() => expect(mockInitFromKey).toHaveBeenCalledWith(key, 3, 7));
+
     onmessage({
       data: { type: 'addDecryptKey', senderUserId: 'sender', keyVersion: 7, keyId: 3, key },
     });
-    expect(mockAddDecryptKeyDirectV3).toHaveBeenCalledWith('sender', 7, 3, key);
-    onmessage({
-      data: { type: 'removeDecryptKeys', userId: 'sender' },
-    });
-    expect(mockRemoveDecryptKeysForUser).toHaveBeenCalledWith('sender');
+    await vi.waitFor(() =>
+      expect(mockAddDecryptKeyDirectV3).toHaveBeenCalledWith('sender', 7, 3, key)
+    );
+
+    onmessage({ data: { type: 'removeDecryptKeys', userId: 'sender' } });
+    await vi.waitFor(() => expect(mockRemoveDecryptKeysForUser).toHaveBeenCalledWith('sender'));
+
+    onmessage({ data: { type: 'rotateKeys' } });
+    await vi.waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith({ type: 'rotationComplete', newKeyId: 1 })
+    );
+
+    onmessage({ data: { type: 'catchUpToEpoch', targetEpoch: 5 } });
+    await vi.waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith({ type: 'rotationComplete', newKeyId: 5 })
+    );
+
+    onmessage({ data: { type: 'destroy' } });
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
   });
 
-  it('advances decrypt-only authority and refuses stale or mismatched key installs', () => {
+  it('logs async init and key management errors without throwing', async () => {
     const onmessage = (
       self as unknown as { onmessage: ((event: { data: unknown }) => void) | null }
     ).onmessage;
     if (!onmessage) throw new Error('worker message handler missing');
+    mockInitFromKey.mockRejectedValueOnce(new Error('wasm init boom'));
+    mockAddDecryptKeyDirectV3.mockRejectedValueOnce(new Error('add key boom'));
+    mockRemoveDecryptKeysForUser.mockRejectedValueOnce(new Error('revoke boom'));
+
     const key = {} as CryptoKey;
-    onmessage({ data: { type: 'setDecryptKeyVersion', keyVersion: 8 } });
-    expect(mockSetKeyVersion).toHaveBeenCalledWith(8);
+    onmessage({ data: { type: 'init', encryptKey: key, currentKeyId: 0, keyVersion: 1 } });
     onmessage({
-      data: {
-        type: 'installDecryptKey',
-        authoritativeKeyVersion: 7,
-        senderUserId: 'sender',
-        keyVersion: 7,
-        keyId: 2,
-        key,
-      },
+      data: { type: 'addDecryptKey', senderUserId: 's1', keyVersion: 1, keyId: 0, key },
     });
-    expect(mockAddDecryptKeyDirectV3).not.toHaveBeenCalled();
-    onmessage({
-      data: {
-        type: 'installDecryptKey',
-        authoritativeKeyVersion: 8,
-        senderUserId: 'sender',
-        keyVersion: 8,
-        keyId: 2,
-        key,
-      },
+    onmessage({ data: { type: 'removeDecryptKeys', userId: 's1' } });
+
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'log',
+          level: 'error',
+          message: 'E2EE Worker: init failed',
+        })
+      );
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'log',
+          level: 'error',
+          message: 'E2EE Worker: addDecryptKey failed',
+        })
+      );
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'log',
+          level: 'error',
+          message: 'E2EE Worker: removeDecryptKeys failed',
+        })
+      );
     });
-    expect(mockAddDecryptKeyDirectV3).toHaveBeenCalledWith('sender', 8, 2, key);
-    onmessage({
-      data: {
-        type: 'installDecryptKey',
-        authoritativeKeyVersion: 9,
-        senderUserId: 'sender',
-        keyVersion: 8,
-        keyId: 3,
-        key,
-      },
-    });
-    expect(mockAddDecryptKeyDirectV3).toHaveBeenCalledTimes(1);
   });
 
-  it('passes h264 to the shared MediaEncryption encrypt implementation', async () => {
+  it('passes h264 to the WASM encrypt implementation', async () => {
     const frame = { type: 'key', data: new ArrayBuffer(8) } as RTCEncodedVideoFrame;
     const written: unknown[] = [];
     const readable = new ReadableStream<RTCEncodedVideoFrame>({
@@ -164,7 +190,7 @@ describe('e2eeWorker keyframe recovery', () => {
     await vi.waitFor(() => expect(written).toEqual([frame]));
   });
 
-  it('passes h264 to the shared MediaEncryption decrypt implementation', async () => {
+  it('passes h264 to the WASM decrypt implementation', async () => {
     const frame = { type: 'key', data: new ArrayBuffer(8) } as RTCEncodedVideoFrame;
     const written: unknown[] = [];
     const readable = new ReadableStream<RTCEncodedVideoFrame>({
@@ -261,12 +287,6 @@ describe('e2eeWorker key-miss observability', () => {
     vi.unstubAllGlobals();
   });
 
-  /**
-   * A FrameKeyMissError used to drop the frame in total silence — no success
-   * log, no drop warning — so a receiver missing every key looked identical in
-   * the console to one decrypting cleanly. That cost two investigations (#1742
-   * hid in the passthrough branch, this one in the key-miss branch).
-   */
   it('logs a warning naming the wanted (keyVersion, keyId) on a key miss', async () => {
     const miss = Object.assign(new Error('E2EE: no decrypt key for sender=sender-1 v=1 keyId=7'), {
       name: 'FrameKeyMissError',
@@ -310,7 +330,6 @@ describe('e2eeWorker key-miss observability', () => {
       );
     });
 
-    // Still fail-closed: an undecryptable frame is never forwarded to the decoder.
     expect(written).toEqual([]);
   });
 });
@@ -343,12 +362,6 @@ describe('e2eeWorker decrypt entered-frame counter (bypass probe)', () => {
     vi.unstubAllGlobals();
   });
 
-  /**
-   * The bypass probe pairs receiver.getStats() with this counter: packets
-   * arriving while entered === 0 is the signature of ciphertext reaching the
-   * decoder around the transform (2026-08-21 incident). The counter must tick
-   * on ENTRY — before any decrypt outcome — so a failing decrypt still counts.
-   */
   it('counts entries per probeId and answers queryDecryptStats', async () => {
     const miss = Object.assign(new Error('no key'), {
       name: 'FrameKeyMissError',
@@ -392,7 +405,6 @@ describe('e2eeWorker decrypt entered-frame counter (bypass probe)', () => {
       entered: 2,
     });
 
-    // An unknown probeId answers 0, never throws.
     workerOnMessage!({ data: { type: 'queryDecryptStats', probeId: 'nope' } });
     expect(postMessage).toHaveBeenCalledWith({ type: 'decryptStats', probeId: 'nope', entered: 0 });
   });
@@ -403,7 +415,7 @@ describe('e2eeWorker decrypt entered-frame counter (bypass probe)', () => {
     decryptEnteredCounts.clear();
     for (let i = 0; i < 300; i++) recordDecryptEntry(`c${i}`);
     expect(decryptEnteredCounts.size).toBeLessThanOrEqual(256);
-    expect(decryptEnteredCounts.has('c0')).toBe(false); // oldest evicted
+    expect(decryptEnteredCounts.has('c0')).toBe(false);
     expect(decryptEnteredCounts.has('c299')).toBe(true);
   });
 });
@@ -438,12 +450,11 @@ describe('e2eeWorker requestFrameKey retry policy (#1885)', () => {
       .length;
 
   it('retries in a bounded burst then pauses (never loops forever)', () => {
-    // 20 frames arrive for the same missing key, each spaced past the backoff.
     for (let i = 0; i < 20; i++) {
       requestFrameKeyOnce('sender-1', 3, 0);
-      vi.setSystemTime((i + 1) * 400); // > FRAME_KEY_BACKOFF_MS (350) each step
+      vi.setSystemTime((i + 1) * 400);
     }
-    expect(countRequests()).toBe(8); // capped at FRAME_KEY_BURST_CAP — no infinite loop
+    expect(countRequests()).toBe(8);
   });
 
   it('resumes after the idle-reset window so a slow-published key recovers (Gitar #3)', () => {
@@ -451,27 +462,22 @@ describe('e2eeWorker requestFrameKey retry policy (#1885)', () => {
       requestFrameKeyOnce('sender-1', 3, 0);
       vi.setSystemTime((i + 1) * 400);
     }
-    expect(countRequests()).toBe(8); // burst exhausted, paused
+    expect(countRequests()).toBe(8);
 
-    // A pending-404 key published slower than the burst window: after the idle
-    // reset, the next frame resumes requesting instead of staying black forever.
-    vi.setSystemTime(10 * 400 + 16_000); // > FRAME_KEY_RETRY_RESET_MS (15000) since last request
+    vi.setSystemTime(10 * 400 + 16_000);
     requestFrameKeyOnce('sender-1', 3, 0);
-    expect(countRequests()).toBe(9); // recovered: a fresh request went out
+    expect(countRequests()).toBe(9);
   });
 
   it('suppresses repeated misses inside the backoff window (no request spam)', () => {
-    requestFrameKeyOnce('sender-1', 3, 0); // 1 request
-    vi.setSystemTime(100); // < 350ms backoff
-    requestFrameKeyOnce('sender-1', 3, 0); // suppressed
-    requestFrameKeyOnce('sender-1', 3, 0); // suppressed
+    requestFrameKeyOnce('sender-1', 3, 0);
+    vi.setSystemTime(100);
+    requestFrameKeyOnce('sender-1', 3, 0);
+    requestFrameKeyOnce('sender-1', 3, 0);
     expect(countRequests()).toBe(1);
   });
 
   it('limits a churn of attacker-chosen key ids by authenticated sender, not key id', () => {
-    // A malicious SFU can vary keyVersion/keyId every frame. The request limiter
-    // must collapse that churn to one sender budget instead of sending one request
-    // per attacker-controlled tuple.
     for (let i = 0; i < 30; i++) {
       requestFrameKeyOnce('sender-1', i, i);
       vi.setSystemTime((i + 1) * 400);
@@ -484,14 +490,10 @@ describe('e2eeWorker requestFrameKey retry policy (#1885)', () => {
       requestFrameKeyOnce(`sender-${i}`, 1, 1);
       vi.setSystemTime(i + 1);
     }
-    // The v6 worker budget is global as well as per-sender, so a room-wide
-    // attacker cannot turn one malformed frame per participant into unbounded IPC.
     expect(countRequests()).toBeLessThanOrEqual(64);
   });
 
   it('caps the tracking map against a sender churning unique keys (DoS bound)', () => {
-    // Seed at capacity: the independent sender/global emission budget would
-    // otherwise stop this fixture at eight entries before it tests eviction.
     for (let i = 0; i < 512; i++) {
       frameKeyRequests.set(`stale:${i}:0`, { lastAttempt: -400, attempts: 1 });
     }
@@ -507,12 +509,81 @@ describe('e2eeWorker requestFrameKey retry policy (#1885)', () => {
     for (let i = 0; i < 510; i++) {
       frameKeyRequests.set(`stale:${i}:0`, { lastAttempt: -400, attempts: 1 });
     }
-    // Re-touch A under the real request function, then force capacity eviction.
     requestFrameKeyOnce('sender-1', 9999, 0);
     requestFrameKeyOnce('sender-2', 1, 0);
     requestFrameKeyOnce('sender-3', 1, 0);
     expect(frameKeyRequests.has(keepAlive)).toBe(true);
     expect(frameKeyRequests.has('stale:0:0')).toBe(false);
     expect(frameKeyRequests.size).toBe(512);
+  });
+});
+
+describe('e2eeWorker — exponential recovery backoff', () => {
+  const postMessage = vi.fn();
+  let rtcListener: ((ev: unknown) => void) | undefined;
+  let recoveryBackoff: DecryptRecoveryBackoff;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    postMessage.mockReset();
+    mockDecryptFrame.mockReset();
+    rtcListener = undefined;
+    vi.resetModules();
+    vi.stubGlobal('self', {
+      postMessage,
+      onmessage: null,
+      addEventListener: (ev: string, fn: (e: unknown) => void) => {
+        if (ev === 'rtctransform') rtcListener = fn;
+      },
+    });
+    const mod = await import('@/renderer/workers/e2eeWorker');
+    recoveryBackoff = mod.recoveryBackoff;
+    recoveryBackoff.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('throttles alternating 1 good + 50 bad frames via exponential backoff', async () => {
+    let call = 0;
+    mockDecryptFrame.mockImplementation(async () => {
+      call++;
+      if (call % 51 === 1) return;
+      throw new Error('bad tag');
+    });
+
+    const frames: Array<{ data: ArrayBuffer }> = [];
+    for (let cycle = 0; cycle < 6; cycle++) {
+      for (let i = 0; i < 51; i++) frames.push({ data: new ArrayBuffer(32) });
+    }
+    let controllerRef: ReadableStreamDefaultController<{ data: ArrayBuffer }> | undefined;
+    const readable = new ReadableStream<{ data: ArrayBuffer }>({
+      start(controller) {
+        controllerRef = controller;
+      },
+    });
+    const writable = new WritableStream<{ data: ArrayBuffer }>();
+
+    rtcListener?.({
+      transformer: {
+        readable,
+        writable,
+        options: { role: 'decrypt', senderUserId: 'peer-1', codecFamily: 'opus' },
+      },
+    });
+
+    for (let cycle = 0; cycle < 6; cycle++) {
+      for (let i = 0; i < 51; i++) {
+        controllerRef?.enqueue(frames[cycle * 51 + i]);
+      }
+      await vi.advanceTimersByTimeAsync(5_001);
+    }
+
+    const recoveries = postMessage.mock.calls.filter(
+      (c) => (c[0] as { type?: string }).type === 'requestRecovery'
+    ).length;
+    expect(recoveries).toBeLessThanOrEqual(3);
   });
 });

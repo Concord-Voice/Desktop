@@ -6,6 +6,10 @@ import { resetAllStores } from '../../../helpers/store-helpers';
 import { FIXTURE_PW, MINT_PATH } from '../../../helpers/stepUpTokenWire';
 import { useDMStore, type DMConversation } from '@/renderer/stores/chat/dmStore';
 import DMThreadRemovalDialog from '@/renderer/components/DirectMessages/DMThreadRemovalDialog';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Codex on #3509: DM Clear's MFA stage dropped the methods the server named
 // and rendered a numeric code field only, so an account whose one inline

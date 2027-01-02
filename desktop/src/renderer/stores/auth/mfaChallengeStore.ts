@@ -37,6 +37,8 @@ type MFAChallengePurpose = 'suspicious_refresh' | 'sso_login' | 'recovery';
 export interface MFASSOContext {
   provider: SSOProvider;
   credentialOwner: CredentialOwner;
+  /** True when a CVNet "create" attempt matched an existing service account. */
+  existingAccountFallback?: boolean;
 }
 
 /**

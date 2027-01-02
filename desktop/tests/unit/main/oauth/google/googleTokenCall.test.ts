@@ -36,6 +36,18 @@ describe('googleTokenCall', () => {
       expect.objectContaining({ method: 'POST' })
     );
   });
+  it.each([undefined, '', '   '])(
+    'omits client_secret form param when clientSecret is %j',
+    async (clientSecret) => {
+      const fetchFn = vi.fn(async (_u: unknown, init?: RequestInit) => {
+        const body = new URLSearchParams(init!.body as string);
+        expect(body.has('client_secret')).toBe(false);
+        return res(200, { id_token: 'ID' });
+      }) as unknown as typeof fetch;
+      const out = await googleTokenCall({ ...base, clientSecret, fetchFn });
+      expect(out.idToken).toBe('ID');
+    }
+  );
   it('reports cancellation during a stalled token response body', async () => {
     const controller = new AbortController();
     const fetchFn = vi.fn(

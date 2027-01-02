@@ -6,8 +6,12 @@
 import type { StoreApi } from 'zustand';
 import { createStore } from '../../utils/runtime/createStore';
 import { apiFetch } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
+import { CollectionPageRequestError } from '../../services/system/collectionPageContract';
+import { isCollectionPagesV1Enabled, useClientConfigStore } from '../ui/clientConfigStore';
 import {
   apiFetchInContext,
+  apiRequestContextIsCurrent,
   captureApiRequestContext,
   isAbortError,
   type ApiRequestContext,
@@ -67,6 +71,13 @@ export interface OverrideCapabilities {
   readonly voiceAnyRank: boolean;
   readonly effectivePermissions: boolean;
 }
+
+/** A full override collection is not editable until its current generation has
+ * reached a terminal page. Existing rows may remain visible after a failure,
+ * but are deliberately not treated as a current editable snapshot. */
+export type OverrideReadState =
+  | { readonly status: 'idle' | 'loading' | 'complete' }
+  | { readonly status: 'error'; readonly retryAfter: string | null };
 
 /**
  * One target's effective permissions in one override scope, from the
@@ -255,6 +266,7 @@ interface ReadSequence {
 }
 
 const readSequences = new Map<string, ReadSequence>();
+const overrideWalks = new Map<string, AbortController>();
 
 /**
  * Prefix of the effective-permission scopes, the effective override reads
@@ -518,6 +530,28 @@ function serverIdOfChannel(channelId: string): string | undefined {
   return useChannelStore.getState().channels.find((c) => c.id === channelId)?.server_id;
 }
 
+/** Stages every negotiated override page before a caller commits it. The list
+ * metadata controls which editor rows are legal, so inconsistent pages are a
+ * failed read rather than an arbitrary first/last-page selection. */
+async function readOverrideCollection(
+  path: string,
+  context: ApiRequestContext,
+  scopeKey: string,
+  owner?: AbortSignal
+): Promise<Record<string, unknown>> {
+  overrideWalks.get(scopeKey)?.abort();
+  const controller = new AbortController();
+  const signal = owner ? AbortSignal.any([owner, controller.signal]) : controller.signal;
+  const negotiated = isCollectionPagesV1Enabled(useClientConfigStore.getState().serverCapabilities);
+  if (negotiated) overrideWalks.set(scopeKey, controller);
+  try {
+    const { readOverrideRows } = await import('../../services/system/collectionPages');
+    return await readOverrideRows(path, context, signal, negotiated);
+  } finally {
+    if (overrideWalks.get(scopeKey) === controller) overrideWalks.delete(scopeKey);
+  }
+}
+
 function serverIdOfCategory(categoryId: string): string | undefined {
   return useChannelStore.getState().channelGroups.find((g) => g.id === categoryId)?.server_id;
 }
@@ -556,6 +590,9 @@ interface PermissionState {
   mfaRestrictedByServer: Record<string, true>;
   // Channel overrides keyed by channel ID
   channelOverrides: Record<string, ChannelOverride[]>;
+  // Full-read status keyed like channelOverrides. Error retains the prior
+  // authorized rows but gates edits until a successful retry publishes a whole list.
+  overrideReadStates: Record<string, OverrideReadState>;
   // Override writes and category syncs whose request has not settled, keyed
   // like channelOverrides: a channel id, or `category:<id>`. A sync is recorded
   // under its channel's key, since it replaces that channel's overrides. The
@@ -572,10 +609,13 @@ interface PermissionState {
   // Servers whose last GET /servers/:id/roles advertised `voice_any_rank`.
   // Absent: the role editor offers no any-rank sub-toggle.
   roleVoiceAnyRank: Record<string, true>;
-  // Servers whose last GET /servers/:id/roles or GET /channels/:id/permissions
-  // advertised `capabilities.channel_members`. Absent: older server without
-  // GET /api/v1/channels/:id/members, so MemberList falls back to server members.
+  // Servers whose last GET /servers/:id/roles advertised `capabilities.channel_members`.
+  // Absent: older server without GET /api/v1/channels/:id/members, so MemberList
+  // falls back to server members.
   channelMembersCapability: Record<string, true>;
+  // Servers whose roles route permits the aggregate member-activity projection.
+  // The route capability is separate from the actor's permission bit.
+  roleViewMemberActivity: Record<string, true>;
   // What each override scope's last list GET advertised, keyed like
   // channelOverrides. Absent: not read yet, which counts as neither.
   overrideCapabilities: Record<string, OverrideCapabilities>;
@@ -644,7 +684,7 @@ interface PermissionState {
   refreshCachedOverrides: (channelIds: readonly string[]) => void;
 
   // --- Channel overrides (SBAC) ---
-  fetchChannelOverrides: (channelId: string) => Promise<void>;
+  fetchChannelOverrides: (channelId: string, owner?: AbortSignal) => Promise<void>;
   upsertChannelOverride: (
     channelId: string,
     data: UpsertOverrideRequest,
@@ -653,7 +693,7 @@ interface PermissionState {
   deleteChannelOverride: (channelId: string, overrideId: string) => Promise<PermissionWriteOutcome>;
 
   // --- Category overrides ---
-  fetchCategoryOverrides: (categoryId: string) => Promise<void>;
+  fetchCategoryOverrides: (categoryId: string, owner?: AbortSignal) => Promise<void>;
   upsertCategoryOverride: (
     categoryId: string,
     data: UpsertOverrideRequest,
@@ -678,11 +718,13 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   channelPermissions: {},
   mfaRestrictedByServer: {},
   channelOverrides: {},
+  overrideReadStates: {},
   permissionWritesInFlight: {},
   overrideCatalog: {},
   channelScopedManagement: {},
   roleVoiceAnyRank: {},
   channelMembersCapability: {},
+  roleViewMemberActivity: {},
   overrideCapabilities: {},
   effectivePermissions: {},
 
@@ -695,6 +737,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   // that follows an await (round 8): a continuation from the previous account
   // writes nothing.
   reset: () => {
+    for (const [key, walk] of overrideWalks) {
+      beginRead(key);
+      walk.abort();
+    }
+    overrideWalks.clear();
     clearPermissionReadSequences();
     set({
       serverRoles: {},
@@ -703,11 +750,13 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       channelPermissions: {},
       mfaRestrictedByServer: {},
       channelOverrides: {},
+      overrideReadStates: {},
       permissionWritesInFlight: {},
       overrideCatalog: {},
       channelScopedManagement: {},
       roleVoiceAnyRank: {},
       channelMembersCapability: {},
+      roleViewMemberActivity: {},
       overrideCapabilities: {},
       effectivePermissions: {},
     });
@@ -756,6 +805,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           state.channelMembersCapability,
           serverId,
           advertises(data, 'channel_members')
+        ),
+        roleViewMemberActivity: withServerFlag(
+          state.roleViewMemberActivity,
+          serverId,
+          advertises(data, 'view_member_activity')
         ),
       }));
       return true;
@@ -981,7 +1035,10 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     // Raising the floor makes every read begun before now `stale`, and these
     // reads hold no local patch to reconcile, so a stale one simply writes
     // nothing. A read begun after this lands normally.
-    for (const channelId of channelIds) markWriteConfirmed(channelPermissionsScope(channelId));
+    for (const channelId of channelIds) {
+      overrideWalks.get(channelId)?.abort();
+      markWriteConfirmed(channelPermissionsScope(channelId));
+    }
     set((state) => {
       const cached = channelIds.filter((channelId) => channelId in state.channelPermissions);
       if (cached.length === 0) return state;
@@ -1046,21 +1103,29 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
 
   // ─── Channel Overrides (SBAC) ──────────────────────────────────────
 
-  fetchChannelOverrides: async (channelId: string) => {
+  fetchChannelOverrides: async (channelId: string, owner?: AbortSignal) => {
     const lifecycle = captureAuthLifecycle();
+    const context = captureApiRequestContext();
     const ticket = beginRead(channelId);
+    set((state) => ({
+      overrideReadStates: { ...state.overrideReadStates, [channelId]: { status: 'loading' } },
+    }));
     try {
-      const res = await apiFetch(`/api/v1/channels/${channelId}/overrides`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!isSameAuthLifecycle(lifecycle)) return;
+      const data = await readOverrideCollection(
+        apiPath`/api/v1/channels/${channelId}/overrides`,
+        context,
+        channelId,
+        owner
+      );
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(channelId, ticket);
-      if (verdict === 'stale') await get().fetchChannelOverrides(channelId);
+      if (verdict === 'stale') await get().fetchChannelOverrides(channelId, owner);
       if (verdict !== 'commit') return;
       set((state) => ({
+        overrideReadStates: { ...state.overrideReadStates, [channelId]: { status: 'complete' } },
         channelOverrides: {
           ...state.channelOverrides,
-          [channelId]: data.overrides ?? [],
+          [channelId]: data.overrides as unknown as ChannelOverride[],
         },
         overrideCatalog: withCatalog(state.overrideCatalog, channelId, data),
         overrideCapabilities: withOverrideCapabilities(state.overrideCapabilities, channelId, data),
@@ -1070,8 +1135,18 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           data
         ),
       }));
-    } catch {
-      // Network error
+    } catch (error) {
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
+      if (readSequence(channelId).next !== ticket) return;
+      set((state) => ({
+        overrideReadStates: {
+          ...state.overrideReadStates,
+          [channelId]: {
+            status: 'error',
+            retryAfter: error instanceof CollectionPageRequestError ? error.retryAfter : null,
+          },
+        },
+      }));
     }
   },
 
@@ -1107,26 +1182,36 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
       markWriteConfirmed(channelId);
       set((state) => withoutOverride(state, channelId, overrideId));
+      if (overrideWalks.has(channelId)) await get().fetchChannelOverrides(channelId);
       return { ok: true } as const;
     }),
 
   // ─── Category Overrides ────────────────────────────────────────────
 
-  fetchCategoryOverrides: async (categoryId: string) => {
+  fetchCategoryOverrides: async (categoryId: string, owner?: AbortSignal) => {
     const lifecycle = captureAuthLifecycle();
-    const ticket = beginRead(`category:${categoryId}`);
+    const context = captureApiRequestContext();
+    const scopeKey = `category:${categoryId}`;
+    const ticket = beginRead(scopeKey);
+    set((state) => ({
+      overrideReadStates: { ...state.overrideReadStates, [scopeKey]: { status: 'loading' } },
+    }));
     try {
-      const res = await apiFetch(`/api/v1/categories/${categoryId}/overrides`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!isSameAuthLifecycle(lifecycle)) return;
+      const data = await readOverrideCollection(
+        apiPath`/api/v1/categories/${categoryId}/overrides`,
+        context,
+        scopeKey,
+        owner
+      );
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
       const verdict = settleRead(`category:${categoryId}`, ticket);
-      if (verdict === 'stale') await get().fetchCategoryOverrides(categoryId);
+      if (verdict === 'stale') await get().fetchCategoryOverrides(categoryId, owner);
       if (verdict !== 'commit') return;
       set((state) => ({
+        overrideReadStates: { ...state.overrideReadStates, [scopeKey]: { status: 'complete' } },
         channelOverrides: {
           ...state.channelOverrides,
-          [`category:${categoryId}`]: data.overrides ?? [],
+          [`category:${categoryId}`]: data.overrides as unknown as ChannelOverride[],
         },
         overrideCatalog: withCatalog(state.overrideCatalog, `category:${categoryId}`, data),
         overrideCapabilities: withOverrideCapabilities(
@@ -1140,8 +1225,18 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           data
         ),
       }));
-    } catch {
-      // Network error
+    } catch (error) {
+      if (!isSameAuthLifecycle(lifecycle) || !apiRequestContextIsCurrent(context)) return;
+      if (readSequence(scopeKey).next !== ticket) return;
+      set((state) => ({
+        overrideReadStates: {
+          ...state.overrideReadStates,
+          [scopeKey]: {
+            status: 'error',
+            retryAfter: error instanceof CollectionPageRequestError ? error.retryAfter : null,
+          },
+        },
+      }));
     }
   },
 
@@ -1174,6 +1269,8 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       if (!isSameAuthLifecycle(lifecycle)) return WRITE_UNKNOWN;
       markWriteConfirmed(`category:${categoryId}`);
       set((state) => withoutOverride(state, `category:${categoryId}`, overrideId));
+      if (overrideWalks.has(`category:${categoryId}`))
+        await get().fetchCategoryOverrides(categoryId);
       return { ok: true } as const;
     }),
 
@@ -1201,7 +1298,9 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     let result: EffectivePermissions;
     try {
       const res = await apiFetch(
-        `/api/v1/${collection}/${scope.id}/overrides/effective?${query.toString()}`
+        apiPath`/api/v1/${collection}/${scope.id}/overrides/effective`,
+        undefined,
+        { query }
       );
       result = res.ok ? parseEffectiveRead(await res.json()) : EFFECTIVE_ERROR;
     } catch {

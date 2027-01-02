@@ -1,3 +1,7 @@
+import {
+  RecoveredOtherKeyError,
+  recoveredAccountFields,
+} from '@/renderer/services/auth/passwordProof';
 import { render, screen, fireEvent, waitFor, act } from '../../../test-utils';
 import { vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
@@ -7,6 +11,12 @@ import MFAChallengeModal from '@/renderer/components/Auth/MFAChallengeModal';
 import { useMFAChallengeStore } from '@/renderer/stores/auth/mfaChallengeStore';
 import { apiUrl } from '@/renderer/services/system/runtimeServerBase';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
+
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/passwordProof', async (original) =>
+  (await import('../../../helpers/fakeAccountKey')).fakePasswordProof(original)
+);
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
 
 // Queue API responses at the HTTP boundary; retain real fetch.
 const mockApiResponse = vi.fn();
@@ -29,14 +39,6 @@ afterAll(() => server.close());
 // Mock crypto utilities
 vi.mock('@/renderer/utils/crypto/crypto', () => ({
   unwrapWithRecoveryKey: vi.fn().mockResolvedValue(new ArrayBuffer(32)),
-  generateRegistrationKeys: vi.fn().mockResolvedValue({
-    wrappedPrivateKey: 'mock-wrapped-key',
-    keyDerivationSalt: 'mock-salt',
-    keyDerivationAlg: 'argon2id',
-    publicKey: {
-      // Minimal mock CryptoKey
-    },
-  }),
   exportPublicKey: vi.fn().mockResolvedValue('mock-base64'),
   rewrapRecoveryAccountKey: vi.fn().mockResolvedValue('mock-base64'),
   arrayBufferToBase64: vi.fn().mockReturnValue('mock-base64'),
@@ -121,11 +123,11 @@ describe('AccountRecovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Verify Code' }));
     await screen.findByRole('dialog', { name: 'Verify Your Identity' });
     expect(useMFAChallengeStore.getState().purpose).toBe('recovery');
-    expect(screen.queryByText('No recovery key found')).not.toBeInTheDocument();
+    expect(screen.queryByText('Reset your account')).not.toBeInTheDocument();
     fireEvent.paste(screen.getByRole('textbox', { name: 'Digit 1' }), {
       clipboardData: { getData: () => '654321' },
     });
-    await screen.findByText('No recovery key found');
+    await screen.findByText('Reset your account');
     expect(proof).toEqual({
       mfa_challenge_token: 'recovery-challenge-test',
       method: 'totp',
@@ -162,7 +164,7 @@ describe('AccountRecovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Send Recovery Code' })).toBeEnabled();
-    expect(screen.queryByText('No recovery key found')).not.toBeInTheDocument();
+    expect(screen.queryByText('Reset your account')).not.toBeInTheDocument();
     expect(onComplete).not.toHaveBeenCalled();
   });
 
@@ -524,7 +526,7 @@ describe('AccountRecovery', () => {
     await screen.findByText('Recovery verification is incomplete. Start again.');
     expect(screen.getByRole('button', { name: 'Send Recovery Code' })).toBeEnabled();
     expect(screen.queryByLabelText('Verification Code')).not.toBeInTheDocument();
-    expect(screen.queryByText('No recovery key found')).not.toBeInTheDocument();
+    expect(screen.queryByText('Reset your account')).not.toBeInTheDocument();
     expect(screen.queryByText('Recover Account')).not.toBeInTheDocument();
   });
 
@@ -696,7 +698,7 @@ describe('AccountRecovery', () => {
     fireEvent.click(screen.getByText('Verify Code'));
 
     await waitFor(() => {
-      expect(screen.getByText('No recovery key found')).toBeInTheDocument();
+      expect(screen.getByText('Reset your account')).toBeInTheDocument();
     });
   });
 
@@ -807,7 +809,7 @@ describe('AccountRecovery', () => {
   it('navigates to reset-warning when "I don\'t have my recovery key" is clicked', async () => {
     await advanceToRecoveryKeyStep();
     fireEvent.click(screen.getByText("I don't have my recovery key"));
-    expect(screen.getByText('No recovery key found')).toBeInTheDocument();
+    expect(screen.getByText('Reset your account')).toBeInTheDocument();
   });
 
   it('shows trusted device recovery option when available', async () => {
@@ -837,7 +839,7 @@ describe('AccountRecovery', () => {
           expect(screen.getByLabelText('Recovery Key')).toBeInTheDocument();
           expect(screen.getByRole('button', { name: 'Recover Account' })).toBeDisabled();
         } else {
-          expect(screen.getByText('No recovery key found')).toBeInTheDocument();
+          expect(screen.getByText('Reset your account')).toBeInTheDocument();
           expect(
             screen.getByRole('checkbox', {
               name: 'I understand that all encrypted message history will be permanently lost',
@@ -968,7 +970,7 @@ describe('AccountRecovery', () => {
 
     // Navigate to reset warning
     fireEvent.click(screen.getByText("I don't have my recovery key"));
-    expect(screen.getByText('No recovery key found')).toBeInTheDocument();
+    expect(screen.getByText('Reset your account')).toBeInTheDocument();
   }
 
   it('shows permanent data loss warning', async () => {
@@ -1124,7 +1126,7 @@ describe('AccountRecovery', () => {
     fireEvent.click(screen.getByText('Reset Password'));
 
     await waitFor(() => {
-      expect(screen.getByText('Password must be at least 12 characters')).toBeInTheDocument();
+      expect(screen.getByText('Must be at least 12 characters')).toBeInTheDocument();
     });
   });
 
@@ -1196,6 +1198,23 @@ describe('AccountRecovery', () => {
     expect(onComplete).toHaveBeenCalled();
   });
 
+  it('sends no password when the server needs a newer app', async () => {
+    await advanceToNewPasswordStep();
+    mockApiResponse.mockClear();
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    fireEvent.change(screen.getByPlaceholderText('At least 12 characters'), {
+      target: { value: 'MyNewPassword123!' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Confirm your new password'), {
+      target: { value: 'MyNewPassword123!' },
+    });
+    fireEvent.click(screen.getByText('Reset Password'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockApiResponse).not.toHaveBeenCalled();
+  });
+
   it('shows error when password reset API fails', async () => {
     await advanceToNewPasswordStep();
 
@@ -1215,6 +1234,23 @@ describe('AccountRecovery', () => {
     await waitFor(() => {
       expect(screen.getByText('Token expired')).toBeInTheDocument();
     });
+  });
+
+  it('leads to the account reset when the recovered key is not the one of the account', async () => {
+    await advanceToNewPasswordStep();
+    vi.mocked(recoveredAccountFields).mockRejectedValueOnce(new RecoveredOtherKeyError());
+    const calls = mockApiResponse.mock.calls.length;
+
+    for (const field of ['At least 12 characters', 'Confirm your new password']) {
+      fireEvent.change(screen.getByPlaceholderText(field), {
+        target: { value: 'MyNewPassword123!' },
+      });
+    }
+    fireEvent.click(screen.getByText('Reset Password'));
+
+    expect(await screen.findByText(/does not belong to this account/)).toBeInTheDocument();
+    expect(screen.getByText('Continue with Account Reset')).toBeInTheDocument();
+    expect(mockApiResponse).toHaveBeenCalledTimes(calls);
   });
 
   it('shows Resetting... text during password reset', async () => {
@@ -1267,7 +1303,7 @@ describe('AccountRecovery', () => {
     });
     fireEvent.click(screen.getByText('Verify Code'));
     await waitFor(() => {
-      expect(screen.getByText('No recovery key found')).toBeInTheDocument();
+      expect(screen.getByText('Reset your account')).toBeInTheDocument();
     });
 
     // reset-warning -> new-password

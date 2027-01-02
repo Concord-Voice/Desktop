@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { ServerWithRole } from '../../types/server';
+import { ServerRoleSchema } from '../../types/ws-events';
 import { apiFetch } from '../../services/system/apiClient';
 import {
   isHydrationLifecycleCurrent,
@@ -10,6 +11,8 @@ import {
 import { useChannelStore } from './channelStore';
 import { useUnreadStore } from './unreadStore';
 import { useVoiceStore } from '../voice/voiceStore';
+import { evictAuthenticatedMediaUrl } from '../../hooks/ui/useAuthenticatedMediaUrl';
+import { isValidUUID } from '../../utils/runtime/uuid';
 
 interface ServerState {
   servers: ServerWithRole[];
@@ -71,6 +74,8 @@ function purgeMissingServerState(
   const fetchedServerIds = new Set(fetchedServers.map((server) => server.id));
   for (const server of currentServers) {
     if (fetchedServerIds.has(server.id)) continue;
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${server.id}`);
+    evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${server.id}`);
     useChannelStore.getState().removeServerChannels(server.id);
     useVoiceStore.getState().pruneServerVoiceState(server.id);
     useUnreadStore.getState().clearServerUnread(server.id);
@@ -142,9 +147,10 @@ const serverStore = create<ServerState>()(
             // (#2358, Gitar). `finally` still runs its journal/isLoading cleanup.
             if (!isAuthoritativeServerFetch(journal, guard, mySeq)) return;
 
-            const fetchedServers: ServerWithRole[] = (data.servers || []).filter(
-              (server: ServerWithRole) => !journal.removedIds.has(server.id)
-            );
+            // Components use the role as a CSS class, so only a known value may pass.
+            const fetchedServers = ((data.servers || []) as ServerWithRole[])
+              .filter((server) => !journal.removedIds.has(server.id))
+              .map((server) => ({ ...server, role: ServerRoleSchema.parse(server.role) }));
             // Re-attach rows added while this read was in flight and absent from
             // its response. Read from the CURRENT store rather than a copy taken
             // at add time, so the row carries any later merge; the replace below
@@ -262,6 +268,8 @@ const serverStore = create<ServerState>()(
 
         removeServer: (serverId: string) => {
           for (const journal of serverFetchJournals) journal.removedIds.add(serverId);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-icons/${serverId}`);
+          evictAuthenticatedMediaUrl(`/api/v1/media/server-banners/${serverId}`);
           const { activeServerId } = get();
           useChannelStore.getState().removeServerChannels(serverId);
           useVoiceStore.getState().pruneServerVoiceState(serverId);
@@ -291,6 +299,14 @@ const serverStore = create<ServerState>()(
       {
         name: 'concord-servers',
         partialize: (state) => ({ activeServerId: state.activeServerId }),
+        merge: (persistedState, currentState) => {
+          const persisted = (persistedState ?? {}) as Partial<ServerState>;
+          const activeServerId =
+            typeof persisted.activeServerId === 'string' && isValidUUID(persisted.activeServerId)
+              ? persisted.activeServerId
+              : null;
+          return { ...currentState, activeServerId };
+        },
       }
     ),
     { name: 'ServerStore' }

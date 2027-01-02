@@ -1007,4 +1007,41 @@ describe('DeleteRefusalModal', () => {
       expect(css).not.toMatch(/danger/i);
     });
   });
+
+  describe('edit refusal copy', () => {
+    it('renders edit-specific titles and body copy when action is edit', () => {
+      render(ui({ refusal: { ...slot(CONFIRM), action: 'edit', purpose: 'messages.edit' } }));
+      expect(
+        screen.getByText(
+          "You've edited or deleted several messages quickly. Confirm it's you to keep going."
+        )
+      ).toBeInTheDocument();
+
+      const { unmount } = render(
+        ui({
+          refusal: {
+            ...slot({ view: 'wait', reason: 'requests', retryAfterSeconds: 5 }),
+            action: 'edit',
+            purpose: 'dm.message_edit',
+          },
+        })
+      );
+      expect(screen.getByText('Editing too quickly')).toBeInTheDocument();
+      unmount();
+
+      render(
+        ui({
+          refusal: {
+            ...slot({ view: 'unavailable' }),
+            action: 'edit',
+            purpose: 'messages.edit',
+          },
+        })
+      );
+      expect(screen.getByText("Can't edit right now")).toBeInTheDocument();
+      expect(
+        screen.getByText('Editing messages is temporarily unavailable. Try again in a moment.')
+      ).toBeInTheDocument();
+    });
+  });
 });

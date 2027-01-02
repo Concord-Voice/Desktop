@@ -12,6 +12,8 @@ import {
   reachedAt,
   decryptBulkMessage,
   DEFAULT_RETRY_AFTER_MS,
+  MAX_PENDING_SEARCH_WALKS,
+  resetSearchPendingRetries,
 } from '@/renderer/services/messaging/searchChunk';
 import {
   beginSearchBackfill,
@@ -126,6 +128,7 @@ afterEach(() => {
 beforeEach(async () => {
   resetAllStores();
   clearIndex();
+  resetSearchPendingRetries();
   e2ee.initialized = true;
   useAuthStore.getState().setAccessToken('test-token-123');
   // Drain any queued *Once implementation (tests.md: the queue outlives the test).
@@ -551,6 +554,26 @@ describe('runChunk', () => {
       const { d, hits } = deps(['ch']);
       await expect(runChunk(d)).resolves.toEqual({ kind: 'done' });
       expect(hits.sort()).toEqual(['a', 'c']);
+    });
+
+    it('advances past a persistently retryable row after MAX_PENDING_SEARCH_WALKS attempts', async () => {
+      await decryptFailsFor('msg s1', new E2EEKeyUnavailableError('NO_KEY_YET', true));
+      serveChannel('ch', [row('s1', 1), row('s2', 2)], []);
+
+      for (let attempt = 1; attempt < MAX_PENDING_SEARCH_WALKS; attempt++) {
+        await expect(runChunk(deps(['ch']).d)).resolves.toEqual({ kind: 'failed' });
+      }
+      const final = deps(['ch']);
+      await expect(runChunk(final.d)).resolves.toEqual({ kind: 'done' });
+      expect(final.hits).toEqual(['s2']);
+    });
+
+    it('does not burn retry budget while E2EE is uninitialized', async () => {
+      e2ee.initialized = false;
+      serveChannel('ch', [row('locked', 1)], []);
+      for (let attempt = 0; attempt < MAX_PENDING_SEARCH_WALKS + 1; attempt++) {
+        await expect(runChunk(deps(['ch']).d)).resolves.toEqual({ kind: 'failed' });
+      }
     });
   });
 

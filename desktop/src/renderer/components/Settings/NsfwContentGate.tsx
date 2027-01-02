@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { submitSignedAgeClaim } from '../../services/system/ageClaim/ageClaimService';
+import { toAgeStatusMetadata } from '../../services/system/ageClaim/ageClaimResultHelpers';
 import { type AgeSignal } from '../../services/system/ageClaim/evaluateAge';
 import { useAgeStatus } from '../../hooks/ui/useAgeStatus';
 import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
+import { useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
 import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
@@ -28,6 +30,7 @@ const ERROR_COPY: Record<string, string> = {
   unavailable: "Couldn't reach the server. Check your connection and try again.",
   invalid_signature: 'Your device key may have changed. Please sign in again and retry.',
   stale_key_version: 'Your device key just rotated. Please try again.',
+  age_policy_disabled: 'Age verification is disabled on this self-hosted server.',
 };
 
 function errorCopyFor(code: string): string {
@@ -83,6 +86,7 @@ const GATE_COPY: Record<GateOutcome, { status: string; reason?: string }> = {
 };
 
 const NsfwContentGate = () => {
+  const { agePolicy } = useRegistrationPolicy();
   const status = useAgeStatus();
   const privacyLoaded = usePrivacyStore((state) => state.loaded);
   const nsfwAccessEnabled = usePrivacyStore((state) => state.settings.nsfwAccessEnabled);
@@ -138,7 +142,9 @@ const NsfwContentGate = () => {
       // enforces the disable on — never a second client recompute that could disagree at a
       // birthday boundary across the round-trip (#1625).
       if (result.validAge) {
-        useAgeStatusStore.getState().applyVerifiedClaim(true, result.nsfwAuth);
+        useAgeStatusStore
+          .getState()
+          .applyVerifiedClaim(true, result.nsfwAuth, toAgeStatusMetadata(result));
         setPhase({ kind: result.nsfwAuth ? 'unlocked' : 'verifiedLocked' });
       } else {
         useAgeStatusStore.getState().applyVerifiedClaim(false, false);
@@ -215,7 +221,9 @@ const NsfwContentGate = () => {
   const reasonCopy = GATE_COPY[outcome].reason ?? '';
 
   const showDobForm =
-    status.state === 'unverified' && (phase.kind === 'form' || phase.kind === 'error');
+    agePolicy !== 'disabled' &&
+    status.state === 'unverified' &&
+    (phase.kind === 'form' || phase.kind === 'error');
 
   return (
     <div className="nsfw-gate">
@@ -259,6 +267,12 @@ const NsfwContentGate = () => {
         <p className="nsfw-gate__error" role="alert">
           {toggleError}
         </p>
+      )}
+
+      {agePolicy === 'disabled' && (
+        <output className="settings-section-description">
+          Age verification is disabled on this self-hosted server.
+        </output>
       )}
 
       {showDobForm && (

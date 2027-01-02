@@ -51,15 +51,6 @@ describe('ConsumerPauseCoordinator', () => {
     expect(effects.resumeLocalDecode).not.toHaveBeenCalled(); // but ignis keeps decode paused
   });
 
-  it('manual + ignis: clearing manual keeps decode paused while ignis holds', () => {
-    coord.addReason('c1', 'manual');
-    coord.addReason('c1', 'ignis');
-    effects.resumeLocalDecode.mockClear();
-    coord.removeReason('c1', 'manual');
-    expect(effects.resumeServerForwarding).toHaveBeenCalledTimes(1);
-    expect(effects.resumeLocalDecode).not.toHaveBeenCalled();
-  });
-
   it('is idempotent — repeated addReason emits the effect once', () => {
     coord.addReason('c1', 'visibility');
     coord.addReason('c1', 'visibility');

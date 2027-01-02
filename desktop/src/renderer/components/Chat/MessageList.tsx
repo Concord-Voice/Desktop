@@ -11,6 +11,7 @@ import { MessageWithStatus, type ChatContextType } from '../../types/chat';
 import Message from './Message';
 import { CallEventMessage } from '../DirectMessages/CallEventMessage';
 import MessageExpirationEventMessage from './MessageExpirationEventMessage';
+import { isLiveCallStatus } from '../../utils/messaging/liveCall';
 import type { ExpirationWindowSeconds } from '../../services/messaging/expirationPolicyApi';
 import { useChannelScrollStore, type ScrollAnchor } from '../../stores/chat/channelScrollStore';
 import { useDMStore } from '../../stores/chat/dmStore';
@@ -33,6 +34,8 @@ export interface MessageListProps {
   onEditMessage?: (messageId: string, newContent: string) => void | Promise<boolean | void>;
   onDeleteMessage?: (messageId: string) => void;
   onUnseenOnLeave?: (count: number) => void;
+  /** Changes when the whole server is marked read, which covers unseen arrivals too. */
+  readVersion?: symbol;
   /**
    * Called when the user has demonstrably seen the latest message: another
    * user's message arrives while already at the bottom with the tab visible,
@@ -145,14 +148,19 @@ function unreadBelow(
   unread: number
 ): number {
   if (unread <= 0) return 0;
-  const own = new Set(rows.filter((m) => m.user_id === currentUserId).map((m) => m.id));
+  // Neither the user's own rows nor a live call's row is unread.
+  const notUnread = new Set(
+    rows
+      .filter((m) => m.user_id === currentUserId || isLiveCallStatus(m.call_event_payload?.status))
+      .map((m) => m.id)
+  );
   const listBottom = list.getBoundingClientRect().bottom;
   const domRows = list.querySelectorAll<HTMLElement>('[data-message-id]');
   let below = 0;
   for (let i = domRows.length - 1; i >= 0 && below < unread; i--) {
     const row = domRows[i];
     if (row.getBoundingClientRect().bottom <= listBottom) break;
-    if (!own.has(row.dataset.messageId ?? '')) below++;
+    if (!notUnread.has(row.dataset.messageId ?? '')) below++;
   }
   return below;
 }
@@ -208,16 +216,24 @@ function resolveMountedLandingTarget(
   return resolveLandingTarget(list, rows, unreadOnOpen, currentUserId);
 }
 
+/** A live call and its stored row share an ID, but only the stored row is a new
+ *  message to the server's unread count, so the two are held as different rows (#98). */
+function heldRowKey(message: MessageWithStatus): string {
+  return isLiveCallStatus(message.call_event_payload?.status) ? `live:${message.id}` : message.id;
+}
+
 function collectAppendedMessages(
   messages: MessageWithStatus[],
   previousIds: Set<string>,
   dismissedAnchor: string | null
 ): { appended: MessageWithStatus[]; dismissedAnchorPresent: boolean } {
-  const previousFirstIndex = messages.findIndex((message) => previousIds.has(message.id));
+  const previousFirstIndex = messages.findIndex((message) => previousIds.has(heldRowKey(message)));
   return {
     appended: messages.filter(
       (message, index) =>
-        !previousIds.has(message.id) && index > previousFirstIndex && message.id !== dismissedAnchor
+        !previousIds.has(heldRowKey(message)) &&
+        index > previousFirstIndex &&
+        message.id !== dismissedAnchor
     ),
     dismissedAnchorPresent: Boolean(
       dismissedAnchor && messages.some((message) => message.id === dismissedAnchor)
@@ -259,6 +275,8 @@ function resolveLandingTarget(
   let remaining = unreadOnOpen;
   for (let i = rows.length - 1; i >= 0 && remaining > 0; i--) {
     if (rows[i].user_id === currentUserId) continue;
+    // Nor does it include a live call, which has no stored row yet (#98).
+    if (isLiveCallStatus(rows[i].call_event_payload?.status)) continue;
     firstUnread = rows[i];
     remaining--;
   }
@@ -328,6 +346,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       onEditMessage,
       onDeleteMessage,
       onUnseenOnLeave,
+      readVersion,
       onLatestSeen,
       onLatestLeft,
       onReply,
@@ -380,6 +399,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
     // the first one's row is where a burst that no longer fits is landed on.
     const unseenAtBottomRef = useRef(0);
     const firstUnseenIdRef = useRef<string | null>(null);
+    useEffect(() => {
+      arrivedWhileAwayRef.current = 0;
+      unseenAtBottomRef.current = 0;
+    }, [readVersion]);
     // A thread whose fetch ended with no rows: its first live message is an
     // arrival, not hydration. Set only when a loading cycle ends on an empty
     // list, so a mount's initial `[]` (loading not yet begun) and the rows a
@@ -870,7 +893,11 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       }
       const arrived = appended.length > 0 && isArrival(prevId);
       const prevLast = arrived && list && prevId !== null ? findRow(list, prevId) : null;
-      const others = arrived ? appended.filter((m) => m.user_id !== currentUserId) : [];
+      const others = arrived
+        ? appended.filter(
+            (m) => m.user_id !== currentUserId && !isLiveCallStatus(m.call_event_payload?.status)
+          )
+        : [];
 
       // Follow the latest row, or start following when a message lands while
       // the bottom was already in view: a restored anchor can sit inside the
@@ -894,7 +921,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       );
 
       prevLastMessageIdRef.current = lastId;
-      prevIdsRef.current = new Set(messages.map((m) => m.id));
+      prevIdsRef.current = new Set(messages.map(heldRowKey));
       if (!isLoading && prevLoadingRef.current) hydratedRef.current = true;
       prevLoadingRef.current = isLoading;
       emptyAfterLoadRef.current = false;

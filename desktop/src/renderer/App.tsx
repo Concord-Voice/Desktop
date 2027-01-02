@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, Outlet, useNavigate } from 'react-router';
 import { Titlebar } from './components/Titlebar/Titlebar';
 import AuthFlow from './components/Auth/AuthFlow';
@@ -11,40 +11,58 @@ import ConnectionLostOverlay from './components/ui/ConnectionLostOverlay';
 import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
 import { SpaFallbackOverlay } from './components/SpaFallbackOverlay/SpaFallbackOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
-const PipWindow = lazy(() => import('./components/Voice/PipWindow'));
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
-import UpdateBanner from './components/ui/UpdateBanner';
+import ServerSettingsNotice from './components/ui/ServerSettingsNotice';
 import CaptureMovedBanner from './components/Voice/CaptureMovedBanner';
 import CaptureLeaseAnnouncer from './components/Voice/CaptureLeaseAnnouncer';
 import { UpdateSecurityBanner } from './components/Updates/UpdateSecurityBanner';
+import UpdateModal from './components/Updates/UpdateModal';
+import VoiceRestartConfirmDialog from './components/Updates/VoiceRestartConfirmDialog';
 import MediaPolicyDialog from './components/Voice/MediaPolicyDialog';
 import VoiceJoinErrorNotice from './components/Voice/VoiceJoinErrorNotice';
 import VoiceRejoinPrompt from './components/Voice/VoiceRejoinPrompt';
 import { IncomingCallBanner } from './components/Voice/IncomingCallBanner';
 import { OutgoingCallModal } from './components/Voice/OutgoingCallModal';
 import { AudioOutputs } from './components/Voice/ParticipantGrid';
+import PopoutHost from './components/Voice/PopoutHost';
 import { useUpdateErrorListener } from './hooks/ui/useUpdateErrorListener';
+import { useUpdateLifecycleListener } from './hooks/ui/useUpdateLifecycleListener';
+import {
+  captureAuthLifecycle,
+  isSameAuthLifecycle,
+} from './services/system/postLoginHydrationLifecycle';
 import MFAChallengeModal from './components/Auth/MFAChallengeModal';
 import AttestationFailedModalHost from './components/AttestationFailedModal';
 import ChangelogModalHost from './components/ChangelogModal/ChangelogModal';
 import JoinServerModal from './components/Servers/JoinServerModal';
+import CreateServerModal from './components/Servers/CreateServerModal';
+import CommunityEntryPage from './components/Servers/CommunityEntryPage';
 import AddFriendModal from './components/DirectMessages/AddFriendModal';
+import { usePresentationStore } from './stores/ui/presentationStore';
 import SSOEagerUnlock from './components/Auth/SSOEagerUnlock';
 import { useAuthStore } from './stores/auth/authStore';
+import { useAccountRecoveryStore } from './stores/auth/accountRecoveryStore';
+const AccountRecoveryModeView = lazy(() => import('./components/Auth/AccountRecoveryModeView'));
+import { useSettingsNavStore } from './stores/ui/settingsNavStore';
+import { useSettingsOverlayStore } from './stores/ui/settingsOverlayStore';
+import { apiFetch } from './services/system/apiClient';
 import { useE2EEStore } from './stores/auth/e2eeStore';
 import { useUserStore } from './stores/auth/userStore';
 import { errorMessage } from './utils/runtime/redactError';
-import { runRecoveryModule } from './utils/runtime/runRecoveryModule';
+import { runStartupSessionRestore } from './utils/auth/sessionRestore';
 import { useVideoSettingsStore, type GpuReadOutcome } from './stores/voice/videoSettingsStore';
 import { useOsPermissionStore, type OsPermissionType } from './stores/voice/osPermissionStore';
 import { useWebSocket } from './hooks/messaging/useWebSocket';
+import { useVoiceShortcuts } from './hooks/ui/useKeyboardShortcuts';
 import { useLaunchReset } from './hooks/ui/useLaunchReset';
 import SubscriptionResetModal from './components/Settings/SubscriptionResetModal';
-import { e2eeService } from './services/e2ee/e2eeService';
-import { E2EEInitTeardownError } from './services/e2ee/e2eeErrors';
-import { hydratePostLogin } from './services/system/postLoginHydration';
+import {
+  hydratePostLogin,
+  maybeSeedUpdateRecoveryPrompt,
+} from './services/system/postLoginHydration';
 import { usePrivacyStore } from './stores/ui/privacyStore';
 import { useAgeStatusStore } from './stores/auth/ageStatusStore';
+import { useJurisdictionGateStore } from './stores/auth/jurisdictionGateStore';
 import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 // Side-effect import: this module owns the KLIPY personalization wiring —
 // it applies the privacy preference to the provider singleton and keeps it
@@ -55,7 +73,11 @@ import { useCanAccessNsfw } from './hooks/ui/useCanAccessNsfw';
 import './services/messaging/gifProvider';
 import { clientConfigService } from './services/system/clientConfigService';
 import { detectCodecCapabilities, prewarmWebRTC } from './services/voice/mediaCapabilities';
-import { useNotificationNavigationStore } from './stores/ui/notificationNavigationStore';
+import {
+  useNotificationNavigationStore,
+  type PendingNavigation,
+} from './stores/ui/notificationNavigationStore';
+import { usePresentationSync } from './hooks/ui/usePresentationSync';
 import { useServerStore } from './stores/chat/serverStore';
 import { useChannelStore } from './stores/chat/channelStore';
 import { useDMStore } from './stores/chat/dmStore';
@@ -64,6 +86,8 @@ import { startBadgeSync } from './services/system/badgeSync';
 import { startTraySync } from './services/system/traySync';
 import { startTrayActionDispatcher } from './services/system/trayActionDispatcher';
 import { installCaptureRevocationHandler } from './services/voice/captureRevocation';
+import { getApiBase } from './services/system/runtimeServerBase';
+import { bootConnection } from './services/system/bootConnection';
 import { usePendingRegistrationStore } from './stores/auth/pendingRegistrationStore';
 // resetService is eagerly registered by main.tsx; local dynamic imports resolve
 // from that loaded module while avoiding direct feature-module cycles.
@@ -99,15 +123,6 @@ export function SettingsFallback() {
   );
 }
 
-export function PipFallback() {
-  return (
-    <div className="error-boundary-fallback">
-      <h2>Voice UI crashed</h2>
-      <p>Your call is still active. Close this window and rejoin from the main app.</p>
-    </div>
-  );
-}
-
 export function AuthFallback() {
   return (
     <div className="error-boundary-fallback">
@@ -133,78 +148,6 @@ export function handleAppRootError() {
     });
 }
 
-/**
- * Log an E2EE session-restore failure, distinguishing a benign superseded/
- * torn-down restore from a genuine key failure (Gitar quality note, PR #2337).
- * Module-level (not inlined in the restore catch) so its branch does not add
- * to App()'s cognitive complexity at the deep useEffect nesting depth (S3776).
- */
-function logE2EERestoreError(err: unknown): void {
-  if (err instanceof E2EEInitTeardownError) {
-    // Superseded or torn-down restore — expected when a fresh login raced the
-    // restore (the newer attempt owns the E2EE singleton) or a teardown landed
-    // mid-restore. Benign; not a key failure.
-    console.debug('E2EE restore superseded/torn down (benign):', errorMessage(err));
-    return;
-  }
-  console.warn(
-    'Failed to restore E2EE keys — E2EE features will require re-login:',
-    errorMessage(err)
-  );
-}
-
-/**
- * Clear a restored credential that arrived without a valid owner id, then reset
- * to a clean logged-out state. Extracted verbatim from App()'s session-restore
- * effect so the ownerless-credential rejection does not add to its cognitive
- * complexity (S3776) at the deep useEffect nesting depth. `electron` is the
- * caller's already-narrowed non-null handle, so the receiver is unchanged.
- */
-async function clearOwnerlessRestoredCredential(
-  electron: NonNullable<typeof globalThis.electron>
-): Promise<void> {
-  console.warn('[App] Session restore rejected: missing credential owner');
-  // Login-side: the user lands logged out at cold start and signs in next, so
-  // a deep link queued before any window existed must survive (#2363).
-  await (electron.clearTokens?.({ keepDeepLinks: true }) ?? Promise.resolve()).catch((err) => {
-    console.warn('Failed to clear ownerless restored credential:', errorMessage(err));
-  });
-  await runRecoveryModule(
-    () => import('./services/system/resetService'),
-    (m) => m.gracefulReset(),
-    'gracefulReset'
-  );
-}
-
-/**
- * Restore the E2EE service from owner-bound stored session keys, returning
- * whether the credential must still enter the eager-unlock gate
- * (`pendingE2EEUnlock`). Extracted verbatim from App()'s session-restore effect
- * to keep its cognitive complexity under the S3776 threshold. This does NOT
- * touch beginAuthLifecycle / needsSSOUnlock ordering — the caller still
- * sequences those after this resolves.
- */
-async function restoreStoredE2EEKeys(result: {
-  pendingE2EEUnlock?: boolean;
-  e2eeKeys?: {
-    wrappingKeyBase64: string;
-    preferencesKeyBase64: string;
-    wrappedPrivateKeyBase64: string;
-  } | null;
-}): Promise<boolean> {
-  let pendingE2EEUnlock = result.pendingE2EEUnlock === true || !result.e2eeKeys;
-  if (!pendingE2EEUnlock && result.e2eeKeys) {
-    try {
-      await e2eeService.initializeFromStoredKeys(result.e2eeKeys);
-      console.debug('E2EE service restored from stored session keys');
-    } catch (err) {
-      logE2EERestoreError(err);
-      pendingE2EEUnlock = true;
-    }
-  }
-  return pendingE2EEUnlock;
-}
-
 // ─── Launch-reset host (#1301) ─────────────────────────────────────────
 // Runs the once-per-session free-tier settings clamp after entitlements are
 // known (hydrated by hydratePostLogin) and surfaces the one-time explainer.
@@ -214,17 +157,91 @@ function LaunchResetHost() {
   return <SubscriptionResetModal open={showResetModal} onAcknowledge={acknowledge} />;
 }
 
+export function applyPendingNotificationNavigation(
+  nav: PendingNavigation,
+  navigate: (to: string) => void
+): void {
+  if (nav.type === 'channel' && nav.serverId) {
+    const serverStore = useServerStore.getState();
+    if (serverStore.activeServerId !== nav.serverId) {
+      serverStore.setActiveServer(nav.serverId);
+    }
+    if (nav.targetId) {
+      useChannelStore.getState().setActiveChannelForServer(nav.serverId, nav.targetId);
+    }
+    navigate('/app');
+  } else if (nav.type === 'dm') {
+    useDMStore.getState().setActiveConversation(nav.targetId);
+    navigate('/app/dms');
+  }
+}
+
 // ─── Authenticated Layout ──────────────────────────────────────────────
 
 function AuthenticatedLayout() {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const authGeneration = useAuthStore((state) => state.authGeneration);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
+  const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
+  const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
+  const hasMfaEnabled = useAuthStore((state) => state.hasMfaEnabled);
+  const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
+  const e2eeReady = useE2EEStore((s) => s.ready);
+  const [mfaPromptDismissed, setMfaPromptDismissed] = useState<boolean>(() => {
+    try {
+      return globalThis.sessionStorage?.getItem('concord_no_mfa_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (
+      !accessToken ||
+      !emailVerified ||
+      mfaSetupRequired ||
+      signupMfaPromptPending ||
+      needsSSOUnlock
+    ) {
+      return;
+    }
+    let active = true;
+    void apiFetch('/api/v1/mfa/status')
+      .then(async (res) => {
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          mfa_enabled?: boolean;
+          methods?: string[];
+          totp_enabled?: boolean;
+          totp_confirmed?: boolean;
+          webauthn_credentials?: number;
+          email_mfa_enabled?: boolean;
+          sms_mfa_enabled?: boolean;
+        };
+        if (!active) return;
+        const methods = Array.isArray(data.methods) ? data.methods : [];
+        const enabled =
+          data.mfa_enabled === true ||
+          methods.length > 0 ||
+          (data.totp_enabled === true && data.totp_confirmed === true) ||
+          (data.webauthn_credentials ?? 0) > 0 ||
+          data.email_mfa_enabled === true ||
+          data.sms_mfa_enabled === true;
+        useAuthStore.getState().setHasMfaEnabled?.(enabled);
+      })
+      .catch(() => {
+        /* non-fatal status probe */
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, emailVerified, mfaSetupRequired, signupMfaPromptPending, needsSSOUnlock]);
   const user = useUserStore((state) => state.user);
   const fetchUser = useUserStore((state) => state.fetchUser);
-  // SSO eager-unlock gate (#270 Task 21b). Selectively subscribed so the
+  // SSO eager-unlock gate (#270 Task 21b). Selectively subscribed above so the
   // layout re-renders the moment e2eeService.initialize flips `ready=true`,
   // letting us fall through to <Outlet /> on the next render.
-  const needsSSOUnlock = useE2EEStore((s) => s.needsSSOUnlock);
+  const lastAssuranceAuthGenRef = useRef<number | null>(null);
   const voiceActiveChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceConnectionState = useVoiceStore((s) => s.connectionState);
   const isInVoice =
@@ -234,6 +251,18 @@ function AuthenticatedLayout() {
 
   // Single WebSocket connection that persists across all authenticated routes
   useWebSocket();
+  useVoiceShortcuts();
+  usePresentationSync();
+
+  // Seed post-update voice recovery once user.id is populated (covers session
+  // restore, password/MFA login, and SSO where hydratePostLogin runs before fetchUser).
+  useEffect(() => {
+    if (!user?.id || needsSSOUnlock) return;
+    const authSnapshot = captureAuthLifecycle();
+    void maybeSeedUpdateRecoveryPrompt({
+      isCurrent: () => isSameAuthLifecycle(authSnapshot),
+    });
+  }, [user?.id, needsSSOUnlock]);
 
   // Handle notification click navigation (#175) — must live here (not MainView)
   // so it works regardless of which authenticated route is active.
@@ -242,18 +271,7 @@ function AuthenticatedLayout() {
       const nav = state.pendingNavigation;
       if (!nav) return;
 
-      if (nav.type === 'channel' && nav.serverId) {
-        const serverStore = useServerStore.getState();
-        if (serverStore.activeServerId !== nav.serverId) {
-          serverStore.setActiveServer(nav.serverId);
-        }
-        useChannelStore.getState().setActiveChannel(nav.targetId);
-        navigate('/app');
-      } else if (nav.type === 'dm') {
-        useDMStore.getState().setActiveConversation(nav.targetId);
-        navigate('/app/dms');
-      }
-
+      applyPendingNotificationNavigation(nav, navigate);
       useNotificationNavigationStore.getState().clearPendingNavigation();
     });
 
@@ -262,10 +280,10 @@ function AuthenticatedLayout() {
 
   // Eagerly fetch user profile when authenticated (before child routes mount)
   useEffect(() => {
-    if (accessToken && !user) {
+    if (hasSession && !user) {
       fetchUser();
     }
-  }, [accessToken, user, fetchUser]);
+  }, [hasSession, authGeneration, user, fetchUser]);
 
   // Pre-warm WebRTC engine + voice chunk so first voice join is fast (~200ms vs ~2s)
   useEffect(() => {
@@ -276,10 +294,48 @@ function AuthenticatedLayout() {
   // applied by services/messaging/gifProvider (side-effect import above), which owns that
   // wiring and stays subscribed to the privacy store.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!accessToken || needsSSOUnlock) return;
     usePrivacyStore.getState().fetchPrivacy();
     void useAgeStatusStore.getState().fetchAgeStatus();
-  }, [accessToken]);
+  }, [accessToken, needsSSOUnlock]);
+
+  // Desktop#50: consume any pending SSO age assurance once per authGeneration
+  // after E2EE is unlocked and user.id has loaded (closes the async user-fetch race).
+  useEffect(() => {
+    if (
+      !accessToken ||
+      !emailVerified ||
+      mfaSetupRequired ||
+      signupMfaPromptPending ||
+      !e2eeReady ||
+      needsSSOUnlock ||
+      !user?.id
+    ) {
+      return;
+    }
+    if (lastAssuranceAuthGenRef.current === authGeneration) return;
+    lastAssuranceAuthGenRef.current = authGeneration;
+    if (typeof globalThis.electron?.sso?.consumePendingAgeAssurance !== 'function') return;
+    void import('./services/system/ageClaim/ssoAgeAssuranceService').then(
+      ({ submitPendingSSOAgeAssurance }) =>
+        submitPendingSSOAgeAssurance({
+          jurisdictionObligation: useJurisdictionGateStore.getState().obligationLevel,
+        }).then((outcome) => {
+          if (outcome === 'verified') {
+            useJurisdictionGateStore.getState().clearLevel1Gate();
+          }
+        })
+    );
+  }, [
+    accessToken,
+    emailVerified,
+    mfaSetupRequired,
+    signupMfaPromptPending,
+    e2eeReady,
+    needsSSOUnlock,
+    user?.id,
+    authGeneration,
+  ]);
 
   const activeVoiceChannelId = useVoiceStore((s) => s.activeChannelId);
   const voiceIsDMCall = useVoiceStore((s) => s.isDMCall);
@@ -299,7 +355,9 @@ function AuthenticatedLayout() {
     ) {
       void import('./services/voice/voiceService')
         .then(({ voiceService }) => voiceService.leaveChannel())
-        .catch(() => {});
+        .catch((err: unknown) => {
+          console.error('[App] Failed to leave an age-restricted channel:', errorMessage(err));
+        });
     }
   }, [voiceConnectionState, voiceIsDMCall, activeVoiceChannelIsNsfw, canAccessNsfw]);
 
@@ -330,8 +388,8 @@ function AuthenticatedLayout() {
     return <Navigate to="/" replace />;
   }
 
-  // Redirect unverified users back to auth flow (which will show email verification)
-  if (!emailVerified) {
+  // Redirect unverified or setup-incomplete users back to auth flow
+  if (!emailVerified || mfaSetupRequired || signupMfaPromptPending) {
     return <Navigate to="/" replace />;
   }
 
@@ -355,14 +413,22 @@ function AuthenticatedLayout() {
       });
     };
     const handleSocialRecovery = () => {
-      // Drop the access token + reset E2EE state to return the user to the
-      // auth flow, where they can choose "Forgot password?" from Login.
+      // Return the user to the auth flow, where they can choose "Forgot password?" from Login.
       // We don't have a direct route from inside the post-auth gate to
       // AuthFlow's `forgot-password` step (it's an internal AuthStep), and
       // the IR playbook for first-device recovery passes through password
       // recovery anyway, so this redirect is the canonical entry.
-      useE2EEStore.getState().reset();
-      useAuthStore.getState().clearAccessToken();
+      // This ends the session, so it takes the full reset, not only the token.
+      import('./services/system/resetService')
+        .then((m) => m.nuclearReset())
+        .catch((err: unknown) => {
+          console.error('[App] Failed to return to sign-in:', errorMessage(err));
+          // Never leave a half-reset session signed in.
+          useAuthStore.getState().clearAccessToken();
+          useE2EEStore.getState().reset();
+          // The next account must not be remembered under the names of this one.
+          useUserStore.getState().clearUser();
+        });
     };
     return (
       <ErrorBoundary fallback={<AuthenticatedViewFallback />}>
@@ -373,9 +439,51 @@ function AuthenticatedLayout() {
 
   return (
     <>
+      {hasMfaEnabled === false && !mfaPromptDismissed && (
+        <section className="no-mfa-prompt-banner" aria-label="Security recommendation">
+          <div className="no-mfa-prompt-banner__content">
+            <strong>Protect your account with two-factor authentication.</strong>
+            <span>
+              Your account does not have two-factor authentication enabled yet. Add an authenticator
+              app, passkey, or security key in Settings.
+            </span>
+          </div>
+          <div className="no-mfa-prompt-banner__actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                useSettingsNavStore.getState().requestFocus('security', 'section-mfa');
+                useSettingsOverlayStore.getState().openSettings('app');
+              }}
+            >
+              Set Up Two-Factor Authentication
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setMfaPromptDismissed(true);
+                try {
+                  globalThis.sessionStorage?.setItem('concord_no_mfa_prompt_dismissed', '1');
+                } catch {
+                  /* ignore storage errors */
+                }
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </section>
+      )}
       {isInVoice && (
         <ErrorBoundary fallback={null}>
           <AudioOutputs />
+        </ErrorBoundary>
+      )}
+      {isInVoice && (
+        <ErrorBoundary fallback={null}>
+          <PopoutHost />
         </ErrorBoundary>
       )}
       <ErrorBoundary fallback={<AuthenticatedViewFallback />}>
@@ -399,16 +507,17 @@ export function __resetRestoreSessionCalledForTesting(): void {
 }
 
 function App() {
-  // PiP windows don't need auth — they communicate via BroadcastChannel.
-  // Skip session restore entirely to avoid unnecessary token rotations.
-  const isPipWindow = globalThis.location.hash.startsWith('#/pip/');
-  const [isRestoring, setIsRestoring] = useState(!isPipWindow);
+  const [isRestoring, setIsRestoring] = useState(true);
   const [deepLinkInviteCode, setDeepLinkInviteCode] = useState<string | null>(null);
   const [isDeepLinkInviteOpen, setIsDeepLinkInviteOpen] = useState(false);
   const [deepLinkFriendCode, setDeepLinkFriendCode] = useState<string | null>(null);
   const [isDeepLinkFriendOpen, setIsDeepLinkFriendOpen] = useState(false);
   const accessToken = useAuthStore((state) => state.accessToken);
+  const hasSession = Boolean(accessToken);
   const emailVerified = useAuthStore((state) => state.emailVerified);
+  const mfaSetupRequired = useAuthStore((state) => state.mfaSetupRequired);
+  const signupMfaPromptPending = useAuthStore((state) => state.signupMfaPromptPending);
+  const communityEntryPending = useAuthStore((state) => state.communityEntryPending);
   const authGeneration = useAuthStore((state) => state.authGeneration);
   const pendingE2EEUnlockGeneration = useAuthStore((state) => state.pendingE2EEUnlockGeneration);
   const needsSSOUnlock = useE2EEStore((state) => state.needsSSOUnlock);
@@ -423,7 +532,13 @@ function App() {
   // past it (a same-session refresh via rotateAuthCredentials preserves it).
   const e2eeUnlockPending = isE2EEUnlockPending(pendingE2EEUnlockGeneration, authGeneration);
   const deepLinkSessionReady =
-    !!accessToken && emailVerified && e2eeReady && !e2eeUnlockPending && !needsSSOUnlock;
+    !!accessToken &&
+    emailVerified &&
+    !mfaSetupRequired &&
+    !signupMfaPromptPending &&
+    e2eeReady &&
+    !e2eeUnlockPending &&
+    !needsSSOUnlock;
   const deepLinkSessionReadyRef = useRef(deepLinkSessionReady);
   deepLinkSessionReadyRef.current = deepLinkSessionReady;
   const navigate = useNavigate();
@@ -431,18 +546,18 @@ function App() {
   // Route cert-pin / publisher-signature failures into useUpdateStatusStore
   // so UpdateSecurityBanner can surface them. #658
   useUpdateErrorListener();
+  useUpdateLifecycleListener();
 
   // Clear any expired pending registration on startup so stale sessionStorage
   // state doesn't route the user to an unreachable verification screen.
   useEffect(() => {
     const pending = usePendingRegistrationStore.getState();
-    if (pending.pendingId && pending.isExpired()) {
+    if (pending.pendingId && (pending.isExpired() || !pending.matchesOrigin(getApiBase()))) {
       pending.clearPending();
     }
   }, []);
 
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const subscribe = globalThis.electron?.onInviteReceived;
     if (typeof subscribe !== 'function') return undefined;
     const unsubscribe = subscribe(({ code }) => {
@@ -453,7 +568,7 @@ function App() {
     });
     globalThis.electron?.inviteRendererReady?.();
     return unsubscribe;
-  }, [isPipWindow]);
+  }, []);
 
   // The replay predicate below is account-blind, so a code held across a session
   // teardown would open for whoever signs in next (#2363). gracefulReset announces
@@ -471,20 +586,21 @@ function App() {
   // populated it outside the DM view — a user who was offline when a DM (e.g. a
   // server invite) arrived saw no badge and no cue to look (#2363).
   //
-  // ponytail: mount + every accessToken rotation (rotateAuthCredentials rewrites
-  // it on each proactive refresh). It lives HERE, above <Routes>, and not on the
-  // ServerBar that renders the badge: `/app` and `/app/dms` each instantiate
-  // their own ServerBar, so a route change remounted it and dmStore QUEUES an
-  // overlapping fetch rather than collapsing it — two sequential full-list GETs
-  // for one navigation (CODEX P2). This component does not remount on
-  // navigation, so the trigger is exactly what it claims to be.
+  // Keyed on [hasSession, authGeneration] so it runs once per session lifecycle
+  // rather than on every proactive accessToken rotation. It lives HERE, above
+  // <Routes>, and not on the ServerBar that renders the badge: `/app` and
+  // `/app/dms` each instantiate their own ServerBar, so a route change
+  // remounted it and dmStore QUEUES an overlapping fetch rather than collapsing
+  // it — two sequential full-list GETs for one navigation (CODEX P2). This
+  // component does not remount on navigation, so the trigger is exactly what it
+  // claims to be.
   //
   // Not a second call site for live updates: useWebSocketMessages already
   // refetches on DM events.
   useEffect(() => {
-    if (isPipWindow || !accessToken) return;
+    if (!hasSession || needsSSOUnlock) return;
     void useDMStore.getState().fetchConversations();
-  }, [isPipWindow, accessToken]);
+  }, [hasSession, authGeneration, needsSSOUnlock]);
 
   // #2403: the badge is DERIVED from unread state, so it is subscribed for the
   // session's lifetime rather than pushed at notification time. Starting it here
@@ -492,29 +608,25 @@ function App() {
   // whatever it was last told, and a reload alone never tells it anything — which
   // is why the stale count survived a reload and died only on a restart.
   useEffect(() => {
-    if (isPipWindow || !accessToken) return;
+    if (!accessToken || needsSSOUnlock) return;
     return startBadgeSync();
-  }, [isPipWindow, accessToken]);
+  }, [accessToken, needsSSOUnlock]);
 
   // Tray icon/menu status. Not gated on accessToken: signed-out is itself a
-  // tray state and the sync must observe the logout to report it. The PiP
-  // window never owns the tray.
+  // tray state and the sync must observe the logout to report it.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const stopSync = startTraySync();
     const stopActions = startTrayActionDispatcher();
     return () => {
       stopSync();
       stopActions();
     };
-  }, [isPipWindow]);
+  }, []);
 
-  // #87: mirror capture-lease pushes into voiceStore and act on revocations. The PiP
-  // window never holds the lease.
+  // #87: mirror capture-lease pushes into voiceStore and act on revocations.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     return installCaptureRevocationHandler();
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     if (deepLinkInviteCode && deepLinkSessionReady) {
@@ -530,7 +642,6 @@ function App() {
   // login-screen notice, since announcing whom the machine is about to friend
   // is a disclosure on a possibly-shared logged-out desktop.
   useEffect(() => {
-    if (isPipWindow) return undefined;
     const subscribe = globalThis.electron?.onFriendCodeReceived;
     if (typeof subscribe !== 'function') return undefined;
     const unsubscribe = subscribe(({ code }) => {
@@ -543,7 +654,7 @@ function App() {
     // readiness channel, and must not throw on the missing method.
     globalThis.electron?.friendRendererReady?.();
     return unsubscribe;
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     if (deepLinkFriendCode && deepLinkSessionReady) {
@@ -585,7 +696,6 @@ function App() {
   // Note: the IPC handler is also deduplicated in main.ts, but we guard
   // here as well to avoid even making a redundant IPC call.
   useEffect(() => {
-    if (isPipWindow) return; // PiP windows skip session restore
     // Already authenticated (login succeeded, or HMR re-mounted the component)
     // — no need to hit restoreSession again.
     if (useAuthStore.getState().accessToken) {
@@ -600,66 +710,23 @@ function App() {
     }
     restoreSessionCalled = true;
 
-    const restore = async () => {
-      if (!globalThis.electron?.restoreSession) {
-        setIsRestoring(false);
-        return;
-      }
-
-      const result = await globalThis.electron.restoreSession();
-      if (result.status === 'restored' && result.accessToken) {
-        const credentialOwner = result.credentialOwner;
-        if (
-          typeof credentialOwner !== 'number' ||
-          !Number.isSafeInteger(credentialOwner) ||
-          credentialOwner <= 0
-        ) {
-          await clearOwnerlessRestoredCredential(globalThis.electron);
-          setIsRestoring(false);
-          return;
-        }
-
-        if (typeof result.rememberMe === 'boolean') {
-          useAuthStore.getState().setRememberMe(result.rememberMe);
-        }
-
-        // Restore keys before publishing auth. A credential whose owner-bound
-        // E2EE blob is pending, missing, malformed, or from a predecessor must
-        // enter the eager-unlock gate and must not hydrate encrypted content.
-        const pendingE2EEUnlock = await restoreStoredE2EEKeys(result);
-
-        useE2EEStore
-          .getState()
-          .setNeedsSSOUnlock(pendingE2EEUnlock, pendingE2EEUnlock ? credentialOwner : undefined);
-        useAuthStore.getState().beginAuthLifecycle(result.accessToken, result.sessionId ?? null);
-
-        // Hydrate only after this credential owner's E2EE keys are ready. A
-        // pending owner remains behind SSOEagerUnlock; that gate hydrates after
-        // passphrase unlock. Session-only soft reloads still hydrate here once
-        // their owner-matched in-memory keys are restored (#1297, #1870).
-        if (!pendingE2EEUnlock) {
-          try {
-            await hydratePostLogin();
-          } catch (err) {
-            console.warn('Post-login hydration failed during session restore:', errorMessage(err));
-          }
-        }
-      } else {
-        // Session cannot be restored — clear content stores but keep disk tokens.
-        // The refresh may have failed due to a transient error (server not ready,
-        // network issue). Preserving disk tokens allows the next launch to retry.
-        // If the user logs in fresh, new tokens overwrite the old files anyway.
-        console.warn('[App] Session restore failed:', result.status);
-        await runRecoveryModule(
-          () => import('./services/system/resetService'),
-          (m) => m.gracefulReset(),
-          'gracefulReset'
-        );
-      }
+    if (!globalThis.electron?.restoreSession && bootConnection().mode !== 'unavailable') {
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- intentional: clears restoring flag synchronously when no restore bridge exists
       setIsRestoring(false);
+      return;
+    }
+
+    const restore = async () => {
+      try {
+        if (globalThis.electron) {
+          await runStartupSessionRestore(globalThis.electron);
+        }
+      } finally {
+        setIsRestoring(false);
+      }
     };
     void restore();
-  }, [isPipWindow]);
+  }, []);
 
   useEffect(() => {
     // Initialize OS permission state (non-blocking) and subscribe to changes (#197)
@@ -685,11 +752,37 @@ function App() {
     return () => clientConfigService.stop();
   }, []);
 
+  const pendingPresentationAction = usePresentationStore((s) => s.pendingAction);
+  const clearPresentationAction = usePresentationStore((s) => s.clearPendingAction);
+  const inRecovery = useAccountRecoveryStore((s) => s.inRecovery);
+  const recoveryApiBase = useAccountRecoveryStore((s) => s.detectedOrigin);
+
+  if (inRecovery) {
+    return (
+      <ErrorBoundary fallback={<AppRootFallback />} onError={handleAppRootError}>
+        <ContextMenuProvider>
+          <div className="app">
+            <Titlebar />
+            <Suspense fallback={null}>
+              <AccountRecoveryModeView
+                apiBase={recoveryApiBase}
+                onReturnToLogin={() => {
+                  useAccountRecoveryStore.getState().clearRecoveryState();
+                  navigate('/', { replace: true });
+                }}
+              />
+            </Suspense>
+          </div>
+        </ContextMenuProvider>
+      </ErrorBoundary>
+    );
+  }
+
   if (isRestoring) {
     return (
       <ContextMenuProvider>
         <div className="app">
-          {!isPipWindow && <Titlebar />}
+          <Titlebar />
           {/* Restore waits on post-login hydration, and a hydration request
               can raise a challenge and wait on it, so it must render here too
               (#3423). */}
@@ -704,13 +797,13 @@ function App() {
       <ContextMenuProvider>
         <SpaFallbackOverlay />
         <div className="app">
-          {!isPipWindow && <Titlebar />}
+          <Titlebar />
           <UpdateSecurityBanner />
           {/* #2153: outlives the voice UI teardown an eviction causes. */}
           <MediaPolicyDialog />
-          {!isPipWindow && <VoiceJoinErrorNotice />}
-          <UpdateBanner />
-          {!isPipWindow && <CaptureMovedBanner />}
+          <VoiceJoinErrorNotice />
+          <ServerSettingsNotice />
+          <CaptureMovedBanner />
           <CaptureLeaseAnnouncer />
           {/* DM voice call ring UI (#1209). IncomingCallBanner: corner banner
               for callee. OutgoingCallModal: bottom-right non-modal prompt for
@@ -719,35 +812,67 @@ function App() {
           <OutgoingCallModal />
 
           <ForceUpdateOverlay />
+          <UpdateModal />
+          <VoiceRestartConfirmDialog />
           <MFAChallengeModal />
           <AttestationFailedModalHost />
           <ChangelogModalHost />
+          <CreateServerModal
+            isOpen={pendingPresentationAction?.action === 'create-server' && deepLinkSessionReady}
+            onClose={() => clearPresentationAction()}
+            onSuccess={(server) => {
+              useServerStore.getState().setActiveServer(server.id);
+              useAuthStore.getState().setCommunityEntryPending(false);
+              clearPresentationAction();
+              navigate('/app');
+            }}
+          />
           <JoinServerModal
-            isOpen={!!deepLinkInviteCode && isDeepLinkInviteOpen && deepLinkSessionReady}
-            initialCode={deepLinkInviteCode}
+            isOpen={
+              ((!!deepLinkInviteCode && isDeepLinkInviteOpen) ||
+                pendingPresentationAction?.action === 'join-server') &&
+              deepLinkSessionReady
+            }
+            initialCode={
+              pendingPresentationAction?.action === 'join-server'
+                ? (pendingPresentationAction.code ?? null)
+                : deepLinkInviteCode
+            }
             onClose={() => {
               setIsDeepLinkInviteOpen(false);
               setDeepLinkInviteCode(null);
+              if (pendingPresentationAction?.action === 'join-server') clearPresentationAction();
             }}
             onSuccess={(server) => {
               useServerStore.getState().setActiveServer(server.id);
+              useAuthStore.getState().setCommunityEntryPending(false);
               setIsDeepLinkInviteOpen(false);
               setDeepLinkInviteCode(null);
+              if (pendingPresentationAction?.action === 'join-server') clearPresentationAction();
               navigate('/app');
             }}
           />
           <AddFriendModal
-            isOpen={!!deepLinkFriendCode && isDeepLinkFriendOpen && deepLinkSessionReady}
-            initialCode={deepLinkFriendCode}
+            isOpen={
+              ((!!deepLinkFriendCode && isDeepLinkFriendOpen) ||
+                pendingPresentationAction?.action === 'add-friend') &&
+              deepLinkSessionReady
+            }
+            initialCode={
+              pendingPresentationAction?.action === 'add-friend'
+                ? (pendingPresentationAction.code ?? null)
+                : deepLinkFriendCode
+            }
             onClose={() => {
               setIsDeepLinkFriendOpen(false);
               // Clearing the code as well as the open flag is load-bearing: the
               // modal's prefill effect keys on [isOpen, initialCode], so a
               // retained code would not re-prefill a field the user had edited.
               setDeepLinkFriendCode(null);
+              if (pendingPresentationAction?.action === 'add-friend') clearPresentationAction();
             }}
           />
-          {!isPipWindow && accessToken && !e2eeUnlockPending && !needsSSOUnlock && (
+          {accessToken && !e2eeUnlockPending && !needsSSOUnlock && (
             <>
               <ErrorBoundary fallback={<SettingsFallback />}>
                 <SettingsOverlayHost key={authGeneration} />
@@ -762,7 +887,11 @@ function App() {
               <Route
                 path="/"
                 element={
-                  accessToken && emailVerified && !e2eeUnlockPending ? (
+                  accessToken &&
+                  emailVerified &&
+                  !mfaSetupRequired &&
+                  !signupMfaPromptPending &&
+                  !e2eeUnlockPending ? (
                     <Navigate to="/app/dms" replace />
                   ) : (
                     <ErrorBoundary fallback={<AuthFallback />}>
@@ -773,18 +902,22 @@ function App() {
               />
               <Route element={<AuthenticatedLayout />}>
                 <Route path="/app" element={<MainView />} />
-                <Route path="/app/dms" element={<DirectMessagesView />} />
+                {/* Every sign-in lands on /app/dms, so this one guard covers each path out
+                    of a first-time registration. The entry page consumes the flag. A held
+                    invite or friend link goes first: the later dialog would cover it. */}
+                <Route
+                  path="/app/dms"
+                  element={
+                    communityEntryPending && !deepLinkInviteCode && !deepLinkFriendCode ? (
+                      <Navigate to="/app/welcome" replace />
+                    ) : (
+                      <DirectMessagesView />
+                    )
+                  }
+                />
+                <Route path="/app/welcome" element={<CommunityEntryPage />} />
                 <Route path="/app/airspace" element={<AirspacePage />} />
               </Route>
-              {/* PiP windows — separate Electron BrowserWindows, state synced via BroadcastChannel */}
-              <Route
-                path="/pip/:pipId"
-                element={
-                  <ErrorBoundary fallback={<PipFallback />}>
-                    <PipWindow />
-                  </ErrorBoundary>
-                }
-              />
             </Routes>
           </Suspense>
         </div>

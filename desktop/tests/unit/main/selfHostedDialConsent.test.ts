@@ -42,6 +42,11 @@ async function startInternalService(body: unknown): Promise<{ port: number; hits
   const srv = http.createServer((req, res) => {
     hits.push(req.url ?? '');
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/v1/service/descriptor') {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'not found' }));
+      return;
+    }
     res.end(JSON.stringify(body));
   });
   servers.push(srv);
@@ -100,7 +105,11 @@ describe('self-hosted dial consent is bounded by the ceremony tier (#2354)', () 
     const result = await probeSelfHostedServer(origin);
 
     expect(result.status).toBe('ok');
-    expect(internal.hits).toEqual(['/api/v1/client/config', '/api/v1/server/capabilities']);
+    expect(internal.hits).toEqual([
+      '/api/v1/service/descriptor',
+      '/api/v1/client/config',
+      '/api/v1/server/capabilities',
+    ]);
   });
 
   it('REGRESSION: a tier-2 consent still permits the hostname path', async () => {
@@ -111,7 +120,11 @@ describe('self-hosted dial consent is bounded by the ceremony tier (#2354)', () 
     const result = await probeSelfHostedServer(origin);
 
     expect(result.status).toBe('ok');
-    expect(internal.hits).toEqual(['/api/v1/client/config', '/api/v1/server/capabilities']);
+    expect(internal.hits).toEqual([
+      '/api/v1/service/descriptor',
+      '/api/v1/client/config',
+      '/api/v1/server/capabilities',
+    ]);
   });
 
   it('an origin with no approval at all is still denied at the same address', async () => {

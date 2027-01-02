@@ -8,6 +8,7 @@ let dir: string;
 vi.mock('electron', () => ({ app: { getPath: () => dir } }));
 
 import {
+  areApprovalsUnusable,
   readApprovalsFile,
   appendApprovalRecord,
   findApprovalRecord,
@@ -30,6 +31,7 @@ describe('selfHostedApprovals', () => {
 
   it('returns the empty set when the file is missing (first run is normal)', () => {
     expect(readApprovalsFile()).toEqual([]);
+    expect(areApprovalsUnusable()).toBe(false);
   });
 
   it('writes 0o600 and round-trips a record', () => {
@@ -42,7 +44,7 @@ describe('selfHostedApprovals', () => {
 
   it.each([
     ['not json', 'xxxxx'],
-    ['wrong version', JSON.stringify({ version: 2, approvals: [] })],
+    ['wrong version', JSON.stringify({ version: 3, approvals: [] })],
     ['non-array approvals', JSON.stringify({ version: 1, approvals: {} })],
     [
       'origin mismatch',
@@ -52,6 +54,7 @@ describe('selfHostedApprovals', () => {
     fs.writeFileSync(path.join(dir, 'self-hosted-approvals.json'), contents);
     _resetApprovalsCacheForTesting();
     expect(readApprovalsFile()).toEqual([]);
+    expect(areApprovalsUnusable()).toBe(true);
   });
 
   it('never salvages the valid half of a partially malformed file', () => {
@@ -132,5 +135,77 @@ describe('selfHostedApprovals', () => {
       spy.mockRestore();
     }
     expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('writes v2 records with advertisedServiceId and displayName while rejecting invalid metadata', () => {
+    const id = '8f3c2b1a-4d5e-4f60-9a1b-2c3d4e5f6071';
+    expect(
+      appendApprovalRecord({
+        ...record('https://homelab.lan'),
+        advertisedServiceId: id,
+        displayName: 'Home Voice',
+      })
+    ).toBe(true);
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(dir, 'self-hosted-approvals.json'), 'utf8')
+    ) as {
+      version: number;
+      approvals: Array<{ advertisedServiceId?: string; displayName?: string }>;
+    };
+    expect(persisted.version).toBe(2);
+    expect(persisted.approvals[0].advertisedServiceId).toBe(id);
+    expect(persisted.approvals[0].displayName).toBe('Home Voice');
+
+    // Invalid UUID fails closed on read.
+    fs.writeFileSync(
+      path.join(dir, 'self-hosted-approvals.json'),
+      JSON.stringify({
+        version: 2,
+        approvals: [{ ...record('https://homelab.lan'), advertisedServiceId: 'not-a-uuid' }],
+      })
+    );
+    _resetApprovalsCacheForTesting();
+    expect(readApprovalsFile()).toEqual([]);
+
+    // Control / bidi chars in displayName fail closed on read.
+    for (const ch of ['\u061c', '\u200e', '\u200f', '\u202e']) {
+      fs.writeFileSync(
+        path.join(dir, 'self-hosted-approvals.json'),
+        JSON.stringify({
+          version: 2,
+          approvals: [{ ...record('https://homelab.lan'), displayName: `bad${ch}name` }],
+        })
+      );
+      _resetApprovalsCacheForTesting();
+      expect(readApprovalsFile()).toEqual([]);
+    }
+  });
+
+  it('compacts superseded records at MAX_RECORDS and refuses beyond 256 distinct origins', () => {
+    const duplicates = Array.from({ length: 256 }, (_, i) => ({
+      ...record(i < 2 ? 'https://dup.example.com' : `https://host-${i}.example.com`),
+      approvedAt: `2026-12-28T00:00:${String(i % 60).padStart(2, '0')}.000Z`,
+    }));
+    fs.writeFileSync(
+      path.join(dir, 'self-hosted-approvals.json'),
+      JSON.stringify({ version: 2, approvals: duplicates })
+    );
+    _resetApprovalsCacheForTesting();
+    expect(
+      appendApprovalRecord({
+        ...record('https://new.example.com'),
+        approvedAt: '2026-12-28T01:00:00.000Z',
+      })
+    ).toBe(true);
+    expect(readApprovalsFile()).toHaveLength(256);
+
+    expect(
+      appendApprovalRecord({
+        ...record('https://overflow.example.com'),
+        approvedAt: '2026-12-28T02:00:00.000Z',
+      })
+    ).toBe(false);
+    expect(readApprovalsFile()).toHaveLength(256);
+    expect(findApprovalRecord('https://overflow.example.com')).toBeUndefined();
   });
 });

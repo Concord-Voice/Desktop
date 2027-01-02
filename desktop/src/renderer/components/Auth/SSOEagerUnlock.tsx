@@ -7,7 +7,10 @@
  * passphrase can), so we block app entry until the user proves possession of
  * the passphrase by unwrapping the private key locally.
  *
- * On success: calls `e2eeService.initialize`, which derives the wrap-key,
+ * A legacy account (ADR-0051) is upgraded first: the user also types the account's
+ * sign-in name, and the upgrade ends the session, so the provider sign-in runs again.
+ *
+ * On success: `unlockCredential` derives the split credential. The service
  * unwraps the private key, and persists session keys in safeStorage through
  * the owner-scoped IPC bridge — the same credential-ownership boundary used
  * by the SSO callback. The `onUnlock` callback signals the parent (Task 21
@@ -15,12 +18,11 @@
  *
  * On 3 wrong attempts: surfaces a Social Recovery offer. Once the lock-out
  * branch renders, it stays rendered for this mount — the user can either
- * accept Social Recovery (parent navigates via `onSocialRecovery`) or reload
+ * accept Social Recovery (parent resets the session via `onSocialRecovery`) or reload
  * the app to retry. We do NOT reset the counter mid-session even after Social
  * Recovery is shown; reverting back to the prompt would defeat the rate-limit.
  *
- * Privacy: the passphrase never leaves this component except into
- * `e2eeService.initialize`, which is the canonical, audited entry point.
+ * Privacy: the passphrase never leaves this component except into those two.
  * Errors are caught generically — we never log the passphrase, key material,
  * or the underlying decrypt error (which can sometimes carry a chunk of
  * ciphertext in the cause chain). The user-facing copy is fixed:
@@ -34,18 +36,37 @@ import {
   revokeAbortedSession,
   captureAuthSession,
 } from '../../services/system/apiClient';
-import { type KeyDerivationAlgorithm } from '../../utils/crypto/crypto';
+import { errorMessage } from '../../utils/runtime/redactError';
+import {
+  SIGN_IN_AGAIN,
+  rememberAccount,
+  unlockCredential,
+  upgradeSignedInAccount,
+  type SignedInUpgrade,
+} from '../../services/auth/credentialSession';
+import { signInName } from '../../services/auth/credentialSettings';
 import { e2eeService, type E2EEInitializationReceipt } from '../../services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '../../services/e2ee/e2eeErrors';
 import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import {
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
+import {
+  adaptDangerousActionRefusal,
+  serverErrorText,
+} from '../../services/system/stepUpRouteAdapters';
+import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useE2EEStore } from '../../stores/auth/e2eeStore';
-import { useUserStore } from '../../stores/auth/userStore';
+import { useUserStore, type UserProfile } from '../../stores/auth/userStore';
+import { useRegistrationPolicy, type EmailPolicy } from '../../stores/ui/clientConfigStore';
 import { persistE2EESessionKeys } from '../../utils/crypto/persistE2EESessionKeys';
 import type { CredentialOwner } from '../../../main/ipcContract';
+import DangerousActionStepUpDialog from './DangerousActionStepUpDialog';
 import LoadingSpinner from './LoadingSpinner';
 import './SSOEagerUnlock.css';
 
@@ -57,12 +78,27 @@ interface Props {
 interface KeysResponse {
   e2ee_keys: {
     wrapped_private_key: string;
-    key_derivation_salt: string;
-    key_derivation_alg?: KeyDerivationAlgorithm;
   };
 }
 
 const MAX_ATTEMPTS = 3;
+const SIGN_IN_AGAIN_ID = 'sso-unlock-sign-in-again';
+
+/** A second factor that the upgrade asked for, and the session that asked. */
+interface UpgradeStepUp {
+  readonly seed: StepUpFactorRefusal;
+  readonly context: ApiRequestContext;
+}
+
+const NO_PROFILE = 'Could not load your account. Please try again.';
+const UPGRADED = 'Your account was updated. Sign in again to finish.';
+
+const codeOf = (body: unknown): unknown => (body as { code?: unknown } | null)?.code;
+
+function describeUpgradeRefusal(status: number, body: unknown): string {
+  if (status === 429) return 'Too many attempts. Try again in a few minutes.';
+  return serverErrorText(body) ?? 'Could not update your account. Please try again.';
+}
 
 /**
  * Whether a 403 is the fresh-sign-in refusal. Other 403s (a suspended account,
@@ -131,6 +167,29 @@ async function describeKeysFetchFailure(
   return { message: "Couldn't load your encrypted keys. Please try again.", reauthRequired: false };
 }
 
+const readKeys = (res: Response): Promise<KeysResponse> =>
+  safeJson<KeysResponse>(res).catch(() => {
+    throw new Error("Couldn't read the server's response. Please try again.");
+  });
+
+/** The profile request at the app start can have failed, and nothing else repeats it here. */
+async function loadProfile(): Promise<UserProfile | null> {
+  if (!useUserStore.getState().user) await useUserStore.getState().fetchUser();
+  return useUserStore.getState().user;
+}
+
+/** The name that the server checks a proof over. Without email addresses it is the username. */
+const nameOf = (profile: UserProfile, emailPolicy: EmailPolicy): string =>
+  (emailPolicy !== 'disabled' && profile.email) || profile.username;
+
+function rememberUnlocked(
+  names: readonly (string | undefined)[],
+  receipt: E2EEInitializationReceipt | null,
+  selection: ReturnType<typeof captureRuntimeServerSelection>
+): void {
+  if (receipt && names.some(Boolean)) void rememberAccount(names, receipt.sessionKeys, selection);
+}
+
 const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
   const [passphrase, setPassphrase] = useState('');
   const [attemptCount, setAttemptCount] = useState(0);
@@ -140,6 +199,95 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
   // wrapped key; only signing out and back in mints a token that can.
   const [reauthRequired, setReauthRequired] = useState(false);
   const ssoCredentialOwner = useE2EEStore((state) => state.ssoCredentialOwner);
+  const ssoExistingAccountFallback = useE2EEStore((state) => state.ssoExistingAccountFallback);
+  // Set once the server says that the account is a legacy one.
+  const [mustUpgrade, setMustUpgrade] = useState(false);
+  const [upgraded, setUpgraded] = useState(false);
+  const [accountName, setAccountName] = useState('');
+  const [upgradeStepUp, setUpgradeStepUp] = useState<UpgradeStepUp | null>(null);
+  const { emailPolicy } = useRegistrationPolicy();
+  const user = useUserStore((state) => state.user);
+
+  const wrongPassphrase = () => {
+    setAttemptCount((n) => n + 1);
+    setError('Incorrect passphrase');
+    setPassphrase('');
+  };
+
+  const sendUpgrade = async (
+    mfaCode: string | undefined,
+    context: ApiRequestContext
+  ): Promise<SignedInUpgrade> => {
+    const profile = await loadProfile();
+    if (!profile) return { kind: 'refused', status: 0, body: { error: NO_PROFILE } };
+    const answer = await upgradeSignedInAccount(
+      accountName,
+      { userId: profile.id, name: signInName(nameOf(profile, emailPolicy), emailPolicy) },
+      passphrase,
+      mfaCode,
+      context
+    );
+    if (answer.kind === 'refused' && codeOf(answer.body) === SIGN_IN_AGAIN) {
+      setUpgradeStepUp(null);
+      setError(describeUpgradeRefusal(answer.status, answer.body));
+      setReauthRequired(true);
+    }
+    return answer;
+  };
+
+  const finishUpgrade = () => {
+    setUpgradeStepUp(null);
+    setPassphrase('');
+    setUpgraded(true);
+    setReauthRequired(true);
+  };
+
+  const upgrade = async (): Promise<void> => {
+    if (!mustUpgrade) {
+      setMustUpgrade(true);
+      return;
+    }
+    const context = captureApiRequestContext();
+    try {
+      const answer = await sendUpgrade(undefined, context);
+      if (answer.kind === 'ok') {
+        finishUpgrade();
+        return;
+      }
+      const { status, body } = answer;
+      const seed = adaptDangerousActionRefusal(status, body);
+      if (seed?.kind === 'mfaRequired' || seed?.kind === 'enrollmentRequired') {
+        setUpgradeStepUp({ seed, context });
+      } else if (codeOf(body) === 'invalid_current_password') {
+        wrongPassphrase();
+      } else {
+        setError(describeUpgradeRefusal(status, body));
+      }
+    } catch {
+      setError("Couldn't reach the server. Check your connection and try again.");
+    }
+  };
+
+  /** The answer with the wrapped key, or null after it showed why there is none. */
+  const fetchKeys = async (): Promise<Response | null> => {
+    if (!(await loadProfile())) {
+      setError(NO_PROFILE);
+      return null;
+    }
+    let res: Response;
+    try {
+      res = await apiFetch('/api/v1/users/me/keys');
+    } catch {
+      // Network failure — not a passphrase problem, do NOT increment counter.
+      setError("Couldn't reach the server. Check your connection and try again.");
+      return null;
+    }
+    if (res.ok) return res;
+    const failure = await describeKeysFetchFailure(res);
+    setError(failure.message);
+    if (failure.reauthRequired) setReauthRequired(true);
+    return null;
+  };
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -182,40 +330,34 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
     //
     // Steps:
     //   1. fetch /users/me/keys (network → 401 → server)
-    //   2. parse JSON
-    //   3. e2eeService.initialize (passphrase decrypt — the ONLY counter-eligible step)
+    //   2. parse JSON, check the server and derive the keys, or upgrade a legacy account
+    //   3. e2eeService.initializeFromDerivedKeys (passphrase decrypt — the ONLY counter-eligible step)
     //   4. (optional) storeE2EEKeys via IPC — failure should not block this session
 
-    let res: Response;
-    try {
-      res = await apiFetch('/api/v1/users/me/keys');
-    } catch {
-      // Network failure — not a passphrase problem, do NOT increment counter.
-      setError("Couldn't reach the server. Check your connection and try again.");
-      setSubmitting(false);
-      return;
-    }
-    if (!res.ok) {
-      const failure = await describeKeysFetchFailure(res);
-      setError(failure.message);
-      if (failure.reauthRequired) setReauthRequired(true);
+    const res = await fetchKeys();
+    if (!res) {
       setSubmitting(false);
       return;
     }
 
+    // A server that this device refuses is not a wrong passphrase either.
     let data: KeysResponse;
+    let credential: Awaited<ReturnType<typeof unlockCredential>>;
+    const user = useUserStore.getState().user;
+    const names = [user?.id, user?.email, user?.username];
     try {
-      data = await safeJson<KeysResponse>(res);
-    } catch {
-      setError("Couldn't read the server's response. Please try again.");
+      data = await readKeys(res);
+      credential = await unlockCredential(data, passphrase, names, requestSelection);
+    } catch (err) {
+      setError(errorMessage(err));
       setSubmitting(false);
       return;
     }
-    const {
-      wrapped_private_key: wrappedPrivateKey,
-      key_derivation_salt: salt,
-      key_derivation_alg: alg = 'argon2id',
-    } = data.e2ee_keys;
+    if (credential === null) {
+      await upgrade();
+      setSubmitting(false);
+      return;
+    }
 
     // Re-capture after the refresh-capable keys fetch (Codex P1, #2337): a
     // 401 that apiFetch recovered installed a rotated token + session ID for
@@ -241,12 +383,11 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       // its guard declined the commit), so the receipt records exactly the keys
       // this call committed — never a successor's ambient state. A later cleanup
       // via clearKeysIfInitializationCurrent therefore cannot clear a successor.
-      flowInitializationReceipt = await e2eeService.initialize(
-        passphrase,
-        wrappedPrivateKey,
-        salt,
-        alg,
-        { signal: new AbortController().signal, isCurrent: requestIsCurrent },
+      const guard = { signal: new AbortController().signal, isCurrent: requestIsCurrent };
+      flowInitializationReceipt = await e2eeService.initializeFromDerivedKeys(
+        credential,
+        data.e2ee_keys.wrapped_private_key,
+        guard,
         teardownEpoch
       );
       if (!requestIsCurrent()) {
@@ -270,9 +411,7 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       // Never log the underlying error — its `cause` chain can carry
       // ciphertext fragments. AES-GCM authentication failure is the
       // intended signal for "wrong passphrase".
-      setAttemptCount((n) => n + 1);
-      setError('Incorrect passphrase');
-      setPassphrase('');
+      wrongPassphrase();
       setSubmitting(false);
       return;
     }
@@ -317,18 +456,18 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
       return;
     }
 
+    rememberUnlocked(names, flowInitializationReceipt, requestSelection);
     onUnlock();
   };
 
-  const handleSocialRecovery = async () => {
+  const handleSocialRecovery = () => {
     if (submitting) return;
     setSubmitting(true);
-    const abortedSession = captureAuthSession();
-    const credentialOwner = ssoCredentialOwner;
-    await Promise.allSettled([
-      clearCredentialsIfOwner(credentialOwner),
-      revokeAbortedSession(abortedSession),
-    ]);
+    // Both calls are bound to this session, so they can finish in the background.
+    // The parent's reset is not bound: waiting for the network before it could
+    // let it reach the next session.
+    void clearCredentialsIfOwner(ssoCredentialOwner);
+    void revokeAbortedSession(captureAuthSession());
     onSocialRecovery();
   };
 
@@ -354,7 +493,7 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
           <button
             type="button"
             className="sso-eager-unlock__submit"
-            onClick={() => void handleSocialRecovery()}
+            onClick={handleSocialRecovery}
             disabled={submitting}
           >
             Use Social Recovery
@@ -365,60 +504,108 @@ const SSOEagerUnlock: React.FC<Props> = ({ onUnlock, onSocialRecovery }) => {
   }
 
   return (
-    <form className="sso-eager-unlock" onSubmit={handleSubmit} noValidate>
-      <h2 className="sso-eager-unlock__title">Unlock your encrypted messages</h2>
-      <p className="sso-eager-unlock__intro">
-        Enter your Concord passphrase to decrypt your messages on this device.
-      </p>
+    <>
+      <form className="sso-eager-unlock" onSubmit={handleSubmit} noValidate>
+        <h2 className="sso-eager-unlock__title">Unlock your encrypted messages</h2>
+        {ssoExistingAccountFallback && (
+          <output className="sso-eager-unlock__intro">
+            You already have an account here. Unlock it with your passphrase.
+          </output>
+        )}
+        <p className="sso-eager-unlock__intro">
+          {mustUpgrade
+            ? 'Your account needs a one-time security update. Enter the sign-in name of this account and your Concord passphrase.'
+            : 'Enter your Concord passphrase to decrypt your messages on this device.'}
+        </p>
 
-      <div className="sso-eager-unlock__field">
-        <label htmlFor="sso-unlock-passphrase" className="sso-eager-unlock__label">
-          Passphrase
-        </label>
-        <input
-          id="sso-unlock-passphrase"
-          type="password"
-          className="sso-eager-unlock__input"
-          value={passphrase}
-          onChange={(ev) => setPassphrase(ev.target.value)}
-          autoComplete="current-password"
-          autoFocus
-          disabled={submitting || reauthRequired}
-        />
-      </div>
+        {mustUpgrade && (
+          <div className="sso-eager-unlock__field">
+            <label htmlFor="sso-unlock-name" className="sso-eager-unlock__label">
+              {user?.email && emailPolicy !== 'disabled' ? 'Email address' : 'Username'}
+            </label>
+            <input
+              id="sso-unlock-name"
+              type="text"
+              className="sso-eager-unlock__input"
+              value={accountName}
+              onChange={(ev) => setAccountName(ev.target.value)}
+              autoComplete="username"
+              autoFocus
+              disabled={submitting || reauthRequired}
+            />
+          </div>
+        )}
 
-      {error && (
-        <div className="sso-eager-unlock__error" role="alert">
-          {error}
+        <div className="sso-eager-unlock__field">
+          <label htmlFor="sso-unlock-passphrase" className="sso-eager-unlock__label">
+            Passphrase
+          </label>
+          <input
+            id="sso-unlock-passphrase"
+            type="password"
+            className="sso-eager-unlock__input"
+            value={passphrase}
+            onChange={(ev) => setPassphrase(ev.target.value)}
+            autoComplete="current-password"
+            autoFocus
+            disabled={submitting || reauthRequired}
+          />
         </div>
-      )}
 
-      {reauthRequired ? (
-        <button
-          type="button"
-          className="sso-eager-unlock__submit"
-          onClick={() => void handleSignInAgain()}
-          disabled={submitting}
-        >
-          Sign in again
-        </button>
-      ) : (
-        <button
-          type="submit"
-          className="sso-eager-unlock__submit"
-          disabled={submitting || passphrase.length === 0}
-        >
-          {submitting ? (
-            <>
-              Unlocking…
-              <LoadingSpinner size="small" inline />
-            </>
-          ) : (
-            'Unlock'
-          )}
-        </button>
-      )}
-    </form>
+        {upgraded && <output className="sso-eager-unlock__intro">{UPGRADED}</output>}
+        {error && (
+          <div className="sso-eager-unlock__error" role="alert">
+            {error}
+          </div>
+        )}
+
+        {reauthRequired ? (
+          <button
+            type="button"
+            id={SIGN_IN_AGAIN_ID}
+            className="sso-eager-unlock__submit"
+            onClick={() => void handleSignInAgain()}
+            disabled={submitting}
+          >
+            Sign in again
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className="sso-eager-unlock__submit"
+            disabled={
+              submitting || passphrase.length === 0 || (mustUpgrade && accountName.trim() === '')
+            }
+          >
+            {submitting ? (
+              <>
+                {mustUpgrade ? 'Updating…' : 'Unlocking…'}
+                <LoadingSpinner size="small" inline />
+              </>
+            ) : (
+              (mustUpgrade && 'Update account') || 'Unlock'
+            )}
+          </button>
+        )}
+      </form>
+      <DangerousActionStepUpDialog
+        isOpen={upgradeStepUp !== null}
+        purpose="account.credential_upgrade"
+        seed={upgradeStepUp?.seed}
+        capture={upgradeStepUp?.context}
+        intro="Confirm the security update of your account."
+        primaryLabel="Update account"
+        busyLabel="Updating…"
+        send={sendUpgrade}
+        describeFailure={describeUpgradeRefusal}
+        onSuccess={finishUpgrade}
+        onClose={() => setUpgradeStepUp(null)}
+        focusFallback={() =>
+          document.getElementById(SIGN_IN_AGAIN_ID) ??
+          document.getElementById('sso-unlock-passphrase')
+        }
+      />
+    </>
   );
 };
 

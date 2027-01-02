@@ -2,13 +2,18 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
+  captureAuthLifecycle,
   isHydrationLifecycleCurrent,
+  isSameAuthLifecycle,
   type HydrationLifecycleGuard,
 } from '../../services/system/postLoginHydrationLifecycle';
 import { errorMessage } from '../../utils/runtime/redactError';
 import type { PresenceStatus } from './memberStore';
 import type { ServerTag } from '../../types/server';
+import { PresenceStatusSchema } from '../../types/ws-events';
+import { parseServiceCode } from '../../../shared/serviceCodes';
 
 // ── API response DTOs (server → client) ────────────────────────────────
 // The control-plane returns snake_case. These types describe what we
@@ -50,6 +55,8 @@ interface ApiFriendRequestDTO {
 interface ApiFriendCodeDTO {
   id: string;
   code: string;
+  structured_code?: string;
+  service_id?: string;
   max_uses: number | null;
   use_count: number;
   expires_at: string | null;
@@ -80,6 +87,7 @@ interface ApiFriendCodePreviewResponse extends ApiErrorBody {
   username?: string;
   display_name?: string;
   avatar_url?: string;
+  service_id?: string;
   valid: boolean;
 }
 
@@ -118,6 +126,8 @@ export interface Friend {
 export interface FriendCode {
   id: string;
   code: string;
+  structuredCode?: string;
+  serviceId?: string;
   maxUses: number | null;
   useCount: number;
   expiresAt: string | null;
@@ -214,6 +224,16 @@ interface FriendState {
   clearFriends: () => void;
 }
 
+export const FRIEND_CODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function assertValidFriendCode(code: string): string {
+  const trimmed = code.trim();
+  const parsed = parseServiceCode(trimmed, 'friend_code');
+  if (parsed.status === 'structured') return parsed.raw;
+  if (parsed.status === 'legacy' || FRIEND_CODE_RE.test(trimmed)) return trimmed;
+  throw new Error('Invalid friend code');
+}
+
 let friendFetchGeneration = 0;
 
 export const useFriendStore = wrapStore(
@@ -231,6 +251,7 @@ export const useFriendStore = wrapStore(
         fetchFriends: async () => {
           if (get().isLoading) return;
           const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
           set({ isLoading: true, error: null });
 
           try {
@@ -241,7 +262,7 @@ export const useFriendStore = wrapStore(
             }
 
             const data = await safeJson<ApiFriendsListResponse>(response);
-            if (generation !== friendFetchGeneration) return;
+            if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
             const currentStatusByUser = new Map(get().friends.map((f) => [f.userId, f.status]));
             const friends: Friend[] = (data.friends || []).map((f) => ({
               id: f.id,
@@ -251,13 +272,17 @@ export const useFriendStore = wrapStore(
               avatarUrl: f.avatar_url,
               colorScheme: f.color_scheme,
               serverTag: f.server_tag ?? undefined,
-              status: f.status ?? currentStatusByUser.get(f.user_id) ?? 'offline',
+              // Components use the status as a CSS class, so only a known value may pass.
+              status:
+                PresenceStatusSchema.safeParse(f.status).data ??
+                currentStatusByUser.get(f.user_id) ??
+                'offline',
               createdAt: f.created_at,
             }));
 
             set({ friends, friendsHydrated: true, isLoading: false });
           } catch (error) {
-            if (generation !== friendFetchGeneration) return;
+            if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
             set({
               error: error instanceof Error ? error.message : 'Failed to load friends',
               isLoading: false,
@@ -266,6 +291,8 @@ export const useFriendStore = wrapStore(
         },
 
         fetchRequests: async (guard?: HydrationLifecycleGuard) => {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
           try {
             const response = await apiFetch('/api/v1/friends/requests');
             if (!response.ok) {
@@ -290,10 +317,15 @@ export const useFriendStore = wrapStore(
               createdAt: r.created_at,
             }));
 
-            // #2329: under a Recovery-A refresh, skip the commit if the session
-            // was superseded mid-fetch (account switch) so stale requests cannot
-            // clobber a newer session.
-            if (!isHydrationLifecycleCurrent(guard)) return;
+            // Skip commit if the session or store generation changed mid-fetch
+            // so stale requests cannot clobber a newer session.
+            if (
+              !isHydrationLifecycleCurrent(guard) ||
+              generation !== friendFetchGeneration ||
+              !isSameAuthLifecycle(lifecycle)
+            ) {
+              return;
+            }
 
             set({ pendingRequests: requests });
           } catch (error) {
@@ -317,11 +349,13 @@ export const useFriendStore = wrapStore(
         },
 
         acceptRequest: async (requestId: string) => {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
           // Grab the pending request data before the API call so we can
           // optimistically add the new friend to the list immediately.
           const pending = get().pendingRequests.find((r) => r.id === requestId);
 
-          const response = await apiFetch(`/api/v1/friends/request/${requestId}`, {
+          const response = await apiFetch(apiPath`/api/v1/friends/request/${requestId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'accept' }),
@@ -331,6 +365,8 @@ export const useFriendStore = wrapStore(
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Failed to accept friend request');
           }
+
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
 
           set((state) => {
             const pendingRequests = state.pendingRequests.filter((r) => r.id !== requestId);
@@ -358,7 +394,9 @@ export const useFriendStore = wrapStore(
         },
 
         declineRequest: async (requestId: string) => {
-          const response = await apiFetch(`/api/v1/friends/request/${requestId}`, {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
+          const response = await apiFetch(apiPath`/api/v1/friends/request/${requestId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'decline' }),
@@ -369,13 +407,17 @@ export const useFriendStore = wrapStore(
             throw new Error(data.error || 'Failed to decline friend request');
           }
 
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
+
           set((state) => ({
             pendingRequests: state.pendingRequests.filter((r) => r.id !== requestId),
           }));
         },
 
         removeFriend: async (userId: string) => {
-          const response = await apiFetch(`/api/v1/friends/${userId}`, {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
+          const response = await apiFetch(apiPath`/api/v1/friends/${userId}`, {
             method: 'DELETE',
           });
 
@@ -384,13 +426,17 @@ export const useFriendStore = wrapStore(
             throw new Error(data.error || 'Failed to remove friend');
           }
 
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
+
           set((state) => ({
             friends: state.friends.filter((f) => f.userId !== userId),
           }));
         },
 
         blockUser: async (userId: string) => {
-          const response = await apiFetch(`/api/v1/friends/${userId}/block`, {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
+          const response = await apiFetch(apiPath`/api/v1/friends/${userId}/block`, {
             method: 'POST',
           });
 
@@ -398,6 +444,8 @@ export const useFriendStore = wrapStore(
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Failed to block user');
           }
+
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
 
           set((state) => ({
             friends: state.friends.filter((f) => f.userId !== userId),
@@ -407,13 +455,18 @@ export const useFriendStore = wrapStore(
 
         // Friend code methods
         fetchFriendCodes: async () => {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
           try {
             const response = await apiFetch('/api/v1/friends/codes');
             if (!response.ok) return;
             const data = await safeJson<ApiFriendCodesResponse>(response);
+            if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
             const codes: FriendCode[] = (data.friend_codes || []).map((fc) => ({
               id: fc.id,
               code: fc.code,
+              structuredCode: fc.structured_code,
+              serviceId: fc.service_id,
               maxUses: fc.max_uses,
               useCount: fc.use_count,
               expiresAt: fc.expires_at,
@@ -428,6 +481,8 @@ export const useFriendStore = wrapStore(
         },
 
         generateFriendCode: async (opts) => {
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
           const body: Record<string, unknown> = {};
           if (opts?.maxUses !== undefined) body.max_uses = opts.maxUses;
           if (opts?.expiresIn !== undefined) body.expires_in = opts.expiresIn;
@@ -449,6 +504,8 @@ export const useFriendStore = wrapStore(
           const code: FriendCode = {
             id: fc.id,
             code: fc.code,
+            structuredCode: fc.structured_code,
+            serviceId: fc.service_id,
             maxUses: fc.max_uses,
             useCount: fc.use_count,
             expiresAt: fc.expires_at,
@@ -457,23 +514,43 @@ export const useFriendStore = wrapStore(
             createdAt: fc.created_at,
           };
 
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) {
+            return code;
+          }
+
           set((state) => ({ friendCodes: [code, ...state.friendCodes] }));
           return code;
         },
 
         revokeFriendCode: async (id: string) => {
-          const response = await apiFetch(`/api/v1/friends/codes/${id}`, { method: 'DELETE' });
+          const generation = friendFetchGeneration;
+          const lifecycle = captureAuthLifecycle();
+          const response = await apiFetch(apiPath`/api/v1/friends/codes/${id}`, {
+            method: 'DELETE',
+          });
           if (!response.ok) {
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Failed to revoke friend code');
           }
+          if (generation !== friendFetchGeneration || !isSameAuthLifecycle(lifecycle)) return;
           set((state) => ({
             friendCodes: state.friendCodes.filter((fc) => fc.id !== id),
           }));
         },
 
         previewFriendCode: async (code: string) => {
-          const response = await apiFetch(`/api/v1/friends/codes/${code}`);
+          const validCode = assertValidFriendCode(code);
+          let response = await apiFetch('/api/v1/friends/codes/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: validCode }),
+          });
+          if (
+            (response.status === 404 || response.status === 405) &&
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
+          ) {
+            response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}`);
+          }
           if (!response.ok) {
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Invalid friend code');
@@ -494,9 +571,20 @@ export const useFriendStore = wrapStore(
         },
 
         claimFriendCode: async (code: string) => {
-          const response = await apiFetch(`/api/v1/friends/codes/${code}/claim`, {
+          const validCode = assertValidFriendCode(code);
+          let response = await apiFetch('/api/v1/friends/codes/claim', {
             method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: validCode }),
           });
+          if (
+            (response.status === 404 || response.status === 405) &&
+            parseServiceCode(validCode, 'friend_code').status === 'legacy'
+          ) {
+            response = await apiFetch(apiPath`/api/v1/friends/codes/${validCode}/claim`, {
+              method: 'POST',
+            });
+          }
           if (!response.ok) {
             const data = await safeJson<ApiErrorBody>(response);
             throw new Error(data.error || 'Failed to claim friend code');
@@ -515,7 +603,9 @@ export const useFriendStore = wrapStore(
         },
 
         searchUsers: async (query: string) => {
-          const response = await apiFetch(`/api/v1/users/search?q=${encodeURIComponent(query)}`);
+          const response = await apiFetch('/api/v1/users/search', undefined, {
+            query: { q: query },
+          });
           if (!response.ok) return [];
           const data = await safeJson<ApiUserSearchResponse>(response);
           return (data.users || []).map((u) => ({

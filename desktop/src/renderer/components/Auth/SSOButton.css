@@ -68,3 +68,17 @@
   background: #1a1a1a;
   border-color: #1a1a1a;
 }
+
+/* CVNet variant — Concord Voice branded button using theme tokens. */
+.sso-button--cvnet {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  border-color: var(--accent-fill);
+  font-family: var(--font-body-stack);
+  border-radius: 8px;
+}
+
+.sso-button--cvnet:hover:not(:disabled) {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}

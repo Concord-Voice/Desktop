@@ -24,6 +24,8 @@ vi.mock('@/renderer/services/system/ssoService', async (importOriginal) => {
   return {
     ...actual,
     startSSOFlow: vi.fn(),
+    startCVNetSSOFlow: vi.fn(),
+    cancelSSOFlow: vi.fn(),
     abandonSSOReservation: vi.fn().mockResolvedValue(true),
   };
 });
@@ -43,6 +45,8 @@ vi.mock('@/renderer/services/system/postLoginHydration', () => ({
 
 import {
   abandonSSOReservation,
+  cancelSSOFlow,
+  startCVNetSSOFlow,
   startSSOFlow,
   type SSOResult,
 } from '@/renderer/services/system/ssoService';
@@ -132,7 +136,7 @@ describe('useSSOFlow', () => {
         await pending;
       });
 
-      expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', getApiBase());
+      expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', getApiBase(), undefined);
       expect(useAuthStore.getState()).toMatchObject({
         accessToken: 'sso-token',
         sessionId: 'sso-session',
@@ -261,7 +265,7 @@ describe('useSSOFlow', () => {
       pending = result.current.begin('google');
     });
     await vi.waitFor(() =>
-      expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', requestApiBase)
+      expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', requestApiBase, undefined)
     );
 
     setRuntimeServerBase('https://origin-b.example');
@@ -308,7 +312,7 @@ describe('useSSOFlow', () => {
     expect(useAuthStore.getState().sessionId).toBe('session-abc');
     expect(useE2EEStore.getState().ssoCredentialOwner).toBe(12);
     expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
-    expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', getApiBase());
+    expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', getApiBase(), undefined);
   });
 
   it('logged_in: defers encrypted post-login hydration until SSO unlock', async () => {
@@ -385,9 +389,10 @@ describe('useSSOFlow', () => {
 
     const { result } = renderHook(() => useSSOFlow());
     await act(async () => {
-      await result.current.begin('google');
+      await result.current.begin('google', 'cvsi1.code');
     });
 
+    expect(mockedStartSSOFlow).toHaveBeenCalledWith('google', getApiBase(), 'cvsi1.code');
     const state = useSSOStore.getState().state;
     expect(state.phase).toBe('register_required');
     if (state.phase === 'register_required') {
@@ -395,6 +400,7 @@ describe('useSSOFlow', () => {
       expect(state.ssoToken).toBe('sso-tok-1');
       expect(state.email).toBe('new@example.test');
       expect(state.name).toBe('New User');
+      expect(state.serviceInviteCode).toBe('cvsi1.code');
     }
     // No access token should be set yet — registration is incomplete.
     expect(useAuthStore.getState().accessToken).toBeNull();
@@ -848,5 +854,79 @@ describe('useSSOFlow', () => {
     if (state.phase === 'error') {
       expect(state.message).toBe('sso_failed');
     }
+  });
+
+  it('beginCVNet propagates existingAccountFallback on direct login and MFA challenge', async () => {
+    vi.mocked(startCVNetSSOFlow).mockResolvedValueOnce({
+      kind: 'logged_in',
+      accessToken: 'cvnet-jwt',
+      sessionId: 'cvnet-sess',
+      credentialOwner: 91,
+      existingAccountFallback: true,
+    });
+
+    const { result } = renderHook(() => useSSOFlow());
+    await act(async () => {
+      await result.current.beginCVNet({ intent: 'create', serviceInviteCode: '  inv-1  ' });
+    });
+
+    expect(startCVNetSSOFlow).toHaveBeenCalledWith(getApiBase(), {
+      intent: 'create',
+      serviceInviteCode: 'inv-1',
+    });
+    expect(useE2EEStore.getState().needsSSOUnlock).toBe(true);
+    expect(useE2EEStore.getState().ssoExistingAccountFallback).toBe(true);
+
+    vi.mocked(startCVNetSSOFlow).mockResolvedValueOnce({
+      kind: 'mfa_required',
+      mfaChallengeToken: 'mfa-cvnet',
+      methods: ['totp'],
+      credentialOwner: 92,
+      existingAccountFallback: true,
+    });
+    await act(async () => {
+      await result.current.beginCVNet({ intent: 'create' });
+    });
+    expect(useMFAChallengeStore.getState().ssoContext).toEqual({
+      provider: 'cvnet',
+      credentialOwner: 92,
+      existingAccountFallback: true,
+    });
+  });
+
+  it('beginCVNet returns to cvnet_consent on invite errors and idle on sso_cancelled', async () => {
+    vi.mocked(startCVNetSSOFlow).mockRejectedValueOnce(new Error('service_invite_required'));
+    const { result } = renderHook(() => useSSOFlow());
+    await act(async () => {
+      await result.current.beginCVNet({ intent: 'create', serviceInviteCode: 'inv-old' });
+    });
+    expect(useSSOStore.getState().state).toEqual({
+      phase: 'cvnet_consent',
+      intent: 'create',
+      serviceInviteCode: 'inv-old',
+      error: 'service_invite_required',
+    });
+
+    vi.mocked(startCVNetSSOFlow).mockRejectedValueOnce(new Error('sso_cancelled'));
+    await act(async () => {
+      await result.current.beginCVNet({ intent: 'sign_in' });
+    });
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
+  });
+
+  it('cancel invokes cancelSSOFlow, abandons reservation, clears MFA challenge, and resets to idle', () => {
+    vi.mocked(startCVNetSSOFlow).mockImplementationOnce(() => new Promise(() => {}));
+    const { result } = renderHook(() => useSSOFlow());
+    act(() => {
+      void result.current.beginCVNet({ intent: 'sign_in' });
+    });
+    expect(useSSOStore.getState().state).toEqual({ phase: 'authenticating', provider: 'cvnet' });
+
+    act(() => {
+      result.current.cancel();
+    });
+    expect(vi.mocked(cancelSSOFlow)).toHaveBeenCalledWith('cvnet');
+    expect(vi.mocked(abandonSSOReservation)).toHaveBeenCalled();
+    expect(useSSOStore.getState().state).toEqual({ phase: 'idle' });
   });
 });

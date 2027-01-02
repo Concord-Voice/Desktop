@@ -2,10 +2,45 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-// Retention: keep the 10 most recent daily log files
+// Retention: keep the 10 most recent daily log files, and none past 45 days.
 const MAX_LOG_FILES = 10;
+const MAX_LOG_AGE_DAYS = 45;
+/** The name of a daily log. Pruning touches no other file in the directory. */
+export const UPDATE_LOG_FILENAME_RE = /^update-\d{4}-\d{2}-\d{2}\.log$/;
 const LOG_FILE_PREFIX = 'update-';
 const LOG_FILE_EXT = '.log';
+export const MAX_LOG_LINE_BYTES = 4096;
+export const MAX_DAILY_LOG_BYTES = 4 * 1024 * 1024;
+const TRUNCATION_SUFFIX = '... [truncated]';
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+/**
+ * Sanitize untrusted text for single-line structured log output:
+ * strips ANSI escapes, escapes CR/LF/tabs and control characters, and
+ * truncates to MAX_LOG_LINE_BYTES UTF-8 bytes.
+ */
+export function sanitizeLogText(input: unknown, maxBytes: number = MAX_LOG_LINE_BYTES): string {
+  const raw = typeof input === 'string' ? input : String(input ?? '');
+  const cleaned = raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replaceAll('\r', '\\r')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\t', '\\t')
+    .replace(CONTROL_CHAR_RE, ' ');
+  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
+  const suffixBytes = Buffer.byteLength(TRUNCATION_SUFFIX, 'utf8');
+  const budget = Math.max(0, maxBytes - suffixBytes);
+  let out = '';
+  let used = 0;
+  for (const ch of cleaned) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes > budget) break;
+    out += ch;
+    used += chBytes;
+  }
+  return `${out}${TRUNCATION_SUFFIX}`;
+}
 
 /**
  * Logger interface compatible with electron-updater's `autoUpdater.logger`.
@@ -48,26 +83,30 @@ export function resolveLogDir(platform: string = process.platform): string {
   }
 }
 
-/** Generate today's log filename: update-YYYY-MM-DD.log */
-function todayLogFilename(): string {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+/** Generate a day's log filename: update-YYYY-MM-DD.log */
+function logFilename(day: Date = new Date()): string {
+  const yyyy = day.getFullYear();
+  const mm = String(day.getMonth() + 1).padStart(2, '0');
+  const dd = String(day.getDate()).padStart(2, '0');
   return `${LOG_FILE_PREFIX}${yyyy}-${mm}-${dd}${LOG_FILE_EXT}`;
 }
 
-/** Prune old log files, keeping only the most recent MAX_LOG_FILES. */
+/** Prune log files at MAX_LOG_AGE_DAYS and all but today's and the most recent others. */
 function pruneOldLogs(logDir: string): void {
   try {
+    // Today's file may not exist yet, so its place is always kept free.
+    const today = logFilename();
     const entries = fs
       .readdirSync(logDir)
-      .filter((f) => f.startsWith(LOG_FILE_PREFIX) && f.endsWith(LOG_FILE_EXT))
+      .filter((f) => UPDATE_LOG_FILENAME_RE.test(f) && f !== today)
       .sort(); // Lexicographic sort on YYYY-MM-DD = chronological order
 
-    if (entries.length <= MAX_LOG_FILES) return;
-
-    const toDelete = entries.slice(0, entries.length - MAX_LOG_FILES);
+    const limit = new Date();
+    limit.setDate(limit.getDate() - MAX_LOG_AGE_DAYS);
+    const oldest = logFilename(limit);
+    const toDelete = entries.filter(
+      (file, i) => file <= oldest || i < entries.length - (MAX_LOG_FILES - 1)
+    );
     for (const file of toDelete) {
       try {
         fs.unlinkSync(path.join(logDir, file));
@@ -80,9 +119,17 @@ function pruneOldLogs(logDir: string): void {
   }
 }
 
-/** Format a log line: [ISO-8601] [LEVEL] message */
+/** Format a sanitized single-line log entry: [ISO-8601] [LEVEL] message */
 function formatLine(level: string, message: string): string {
-  return `[${new Date().toISOString()}] [${level}] ${message}\n`;
+  return `[${new Date().toISOString()}] [${level}] ${sanitizeLogText(message)}\n`;
+}
+
+function readExistingSize(filePath: string): number {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -90,7 +137,7 @@ function formatLine(level: string, message: string): string {
  *
  * - Writes synchronously (appendFileSync) for crash safety
  * - Also writes to console for DevTools/stdout visibility
- * - One file per day, 10-file rotation
+ * - One file per day, 10-file rotation, 45-day limit
  */
 export function createUpdateLogger(): UpdateLogger {
   const logDir = resolveLogDir();
@@ -107,27 +154,57 @@ export function createUpdateLogger(): UpdateLogger {
   // Prune old log files on init
   pruneOldLogs(logDir);
 
+  let trackedFilename = '';
+  let trackedBytes = 0;
+  let capNoticeWritten = false;
+
+  function ensureDailyState(filename: string, filePath: string): void {
+    if (trackedFilename === filename) return;
+    // An app that stays open for weeks prunes at its first line of each day.
+    if (trackedFilename) pruneOldLogs(logDir);
+    trackedFilename = filename;
+    trackedBytes = readExistingSize(filePath);
+    capNoticeWritten = trackedBytes >= MAX_DAILY_LOG_BYTES;
+  }
+
   function writeLog(level: string, message: string): void {
-    const line = formatLine(level, message);
+    const sanitized = sanitizeLogText(message);
+    const line = `[${new Date().toISOString()}] [${level}] ${sanitized}\n`;
+    const lineBytes = Buffer.byteLength(line, 'utf8');
 
     // Always write to console
     switch (level) {
       case 'ERROR':
-        console.error(`[updater] ${message}`);
+        console.error(`[updater] ${sanitized}`);
         break;
       case 'WARN':
-        console.warn(`[updater] ${message}`);
+        console.warn(`[updater] ${sanitized}`);
         break;
       default:
         // eslint-disable-next-line no-console -- updateLogger is the logger module itself; this console.log is the intentional INFO/DEBUG emitter that the module's API is built around (mirrors console.error/.warn branches above)
-        console.log(`[updater] ${message}`);
+        console.log(`[updater] ${sanitized}`);
         break;
     }
 
-    // Write to file (sync for crash safety)
+    // Write to file (sync for crash safety, bounded per day)
     try {
-      const filePath = path.join(logDir, todayLogFilename());
+      const filename = logFilename();
+      const filePath = path.join(logDir, filename);
+      ensureDailyState(filename, filePath);
+      if (trackedBytes + lineBytes > MAX_DAILY_LOG_BYTES) {
+        if (!capNoticeWritten) {
+          const notice = formatLine(
+            'WARN',
+            `Daily update log reached ${MAX_DAILY_LOG_BYTES} byte limit; further file entries suppressed until tomorrow.`
+          );
+          fs.appendFileSync(filePath, notice);
+          trackedBytes += Buffer.byteLength(notice, 'utf8');
+          capNoticeWritten = true;
+        }
+        return;
+      }
       fs.appendFileSync(filePath, line);
+      trackedBytes += lineBytes;
     } catch {
       // File write failed — console output is the fallback
       console.error('[updateLogger] Failed to write to log file');
@@ -142,7 +219,7 @@ export function createUpdateLogger(): UpdateLogger {
     flush: () => {
       // No-op: appendFileSync is already synchronous, nothing to flush
     },
-    getLogPath: () => path.join(logDir, todayLogFilename()),
+    getLogPath: () => path.join(logDir, logFilename()),
     getLogDir: () => logDir,
   };
 }

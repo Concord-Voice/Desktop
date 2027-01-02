@@ -3,8 +3,8 @@
 // One `BaseWindow` is the trusted shell. Each live connection is one `WebContentsView`
 // child on that service's own `Session` (`saas` on `defaultSession`, a self-hosted
 // service on its `fromPath` session). Exactly one view is the foreground: it fills the
-// window's content area and the rest are hidden. This module owns the views, their
-// PiP windows, and the only paths main uses to push into a connection's document.
+// window's content area and the rest are hidden. This module owns the views and the only
+// paths main uses to push into a connection's document.
 //
 // INVARIANTS, and what breaks each one:
 //
@@ -17,10 +17,10 @@
 //
 // 2. REVOCATION LANDS BEFORE TEARDOWN. `disposeConnectionView` runs
 //    `advanceGeneration('disposed')` (inside `disposeConnection`, which also clears the
-//    foreground and the bindings) → destroys the connection's PiPs → `removeChildView`
-//    → `webContents.close()`. A handler resuming after an `await` then finds its ref
-//    stale before any window it might touch has gone. Breaks if a destroy or close
-//    moves above `disposeConnection`.
+//    foreground and the binding) → `removeChildView` → `webContents.close()`. The
+//    connection's call pop-outs are destroyed by that advance (callPopoutWindows.ts). A
+//    handler resuming after an `await` then finds its ref stale before any window it might
+//    touch has gone. Breaks if a destroy or close moves above `disposeConnection`.
 //
 // 3. A PUSH REACHES ONLY THE DOCUMENT IT WAS MEANT FOR. `sendToConnection` delivers only
 //    while the ref's generation equals the record's at send time, so a push computed
@@ -35,10 +35,9 @@
 //    only drops the window reference.
 //
 // 5. R1: NOTHING BUT `saas` RUNS ON `defaultSession`. A view is checked with
-//    `assertDefaultSessionIsSaas` over every live connection's contents (primaries and
-//    PiPs, never the unbound splash) after it is bound and before anything is wired or
-//    loaded. A breach disposes the new connection and closes its view. A PiP is built on
-//    its opener's session, never on a session named by the caller.
+//    `assertDefaultSessionIsSaas` over every live connection's contents (never the
+//    unbound splash, the security-key window or a call pop-out) after it is bound and before
+//    anything is wired or loaded. A breach disposes the new connection and closes its view.
 //
 // 6. A HIDDEN VIEW NEVER PAINTS OVER THE FOREGROUND. `layoutViews` runs after every
 //    geometry change (`resize`, `maximize`, `unmaximize`, `enter-full-screen`,
@@ -70,9 +69,7 @@
 // | :1857 `auth:token-refreshed` send              | connection push   | `sendToConnection(ref of the refreshing service's view)` |
 // | :1888 `audiocap:capability` send               | machine-fact push | `broadcastToPrimaries`                        |
 // | :2310/:2311/:2313/:2314 developer-mode toggle  | app-global-mutate | `foregroundWebContents()`                     |
-// | :3028 PiP spa-cache origin check               | PiP               | the opener's own `webContents.getURL()`       |
-// | :3055 `pip:closed` send                        | PiP push          | `sendToConnection(opener ref at open)`        |
-// | :3062 `pip:opened` send                        | PiP push          | `sendToConnection(opener ref at open)`        |
+// | :3028, :3055, :3062 old pop-out                | removed           | callPopoutWindows.ts                          |
 // | :3114 `invite:renderer-ready` sender check     | saas-only         | `event.sender === saas primary`               |
 // | :3123 `deeplink:renderer-ready` sender check   | saas-only         | `event.sender === saas primary`               |
 //
@@ -84,12 +81,10 @@
 import {
   app,
   BaseWindow,
-  BrowserWindow,
   Menu,
   session,
   WebContentsView,
   type BaseWindowConstructorOptions,
-  type BrowserWindowConstructorOptions,
   type MenuItemConstructorOptions,
   type WebContents,
   type WebPreferences,
@@ -107,7 +102,6 @@ import {
   allServices,
   bindSender,
   bindingFor,
-  boundRecordFor,
   disposeConnection,
   foreground,
   getService,
@@ -116,9 +110,11 @@ import {
   primaries,
   recordFor,
   setForeground,
+  updateServiceDescriptor,
   type ConnectionRecord,
   type ServiceRecord,
 } from './connectionRegistry';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 import { assertDefaultSessionIsSaas } from './connectionSession';
 import { writeConnectionsFile, type ConnectionsFileEntry } from './connectionsFile';
 import { trackMainFrameNavigation } from './ipc/connectionSender';
@@ -171,8 +167,6 @@ interface PendingOpening {
   service: ServiceRecord;
 }
 const pendingOpenings = new Map<ServiceId, PendingOpening>();
-/** PiP windows this module built, by their webContents (record.pips holds only contents). */
-const pipWindows = new Map<WebContents, BrowserWindow>();
 
 function closeQuietly(webContents: WebContents): void {
   try {
@@ -196,10 +190,9 @@ function viewPreferences(d: ShellDeps, service: ServiceRecord): WebPreferences {
   };
 }
 
-/** Invariant 5. Every live connection's contents — primaries and PiPs, nothing unbound. */
+/** Invariant 5. Every live connection's contents, nothing unbound. */
 function defaultSessionStaysSaas(): boolean {
-  const live: WebContents[] = [];
-  for (const record of liveConnections()) live.push(record.webContents, ...record.pips);
+  const live = liveConnections().map((record) => record.webContents);
   try {
     assertDefaultSessionIsSaas(live, bindingFor, recordFor);
     return true;
@@ -428,6 +421,21 @@ export function persistAddedConnections(added: readonly ConnectionsFileEntry[]):
   return writeConnectionsFile(state.root, state.entries);
 }
 
+/** Remove one service from `connections.json` (no-op if not present or not yet seeded). */
+export function removePersistedConnection(serviceId: ServiceId): Promise<void> {
+  const state = persisted;
+  if (!state) return Promise.resolve();
+  const next = state.entries.filter((e) => e.serviceId !== serviceId);
+  if (next.length === state.entries.length) return Promise.resolve();
+  state.entries = next;
+  return writeConnectionsFile(state.root, state.entries);
+}
+
+/** Read-only snapshot of persisted `connections.json` entries (empty if not yet seeded). */
+export function getPersistedConnectionsSnapshot(): readonly ConnectionsFileEntry[] {
+  return persisted ? persisted.entries : [];
+}
+
 /** A valid OS deep link arrived before this window's restore chose a view (#86 C8). */
 let saasForegroundRequested = false;
 /** This window's restore has chosen its first view; reset with every new window. */
@@ -490,10 +498,57 @@ function entryToForeground(entries: readonly ConnectionsFileEntry[]): Connection
  * snapshot would drop them here and then overwrite `connections.json` without them.
  * With no shell window (a quit during the saas load) nothing is opened.
  */
+export type PersistedConnectionGate = (
+  origin: string
+) => Promise<
+  | { readonly status: 'ok'; readonly descriptor?: ServiceDescriptorSnapshot }
+  | { readonly status: 'refused'; readonly reason: string }
+>;
+
+async function restoreSinglePersistedEntry(
+  win: Electron.BaseWindow,
+  entry: ConnectionsFileEntry,
+  url: string,
+  register: (origin: string) => ServiceRecord | null,
+  verifyBeforeRestore: PersistedConnectionGate | undefined,
+  beforeAttach: Promise<void> | undefined,
+  signalAttached: () => void
+): Promise<void> {
+  try {
+    let descriptor: ServiceDescriptorSnapshot | undefined;
+    if (verifyBeforeRestore) {
+      const gate = await verifyBeforeRestore(entry.origin);
+      if (shellWindow() !== win) return;
+      if (gate.status !== 'ok') {
+        console.warn(`[shellWindow] connection not restored (${gate.reason})`);
+        return;
+      }
+      descriptor = gate.descriptor;
+    }
+    const service = register(entry.origin);
+    if (service?.serviceId !== entry.serviceId) return;
+    if (descriptor) updateServiceDescriptor(service.serviceId, descriptor);
+    const result = await openPreparedConnectionView(
+      service.serviceId,
+      url,
+      loadUrl,
+      beforeAttach,
+      signalAttached
+    );
+    if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
+  } catch {
+    // Fixed text: a refusal names no origin. The caller does not await this restore.
+    console.warn('[shellWindow] connection not restored (view could not be opened)');
+  } finally {
+    signalAttached();
+  }
+}
+
 export async function restorePersistedConnections(
   userDataRoot: string,
   startupEntries: readonly ConnectionsFileEntry[],
-  register: (origin: string) => ServiceRecord | null
+  register: (origin: string) => ServiceRecord | null,
+  verifyBeforeRestore?: PersistedConnectionGate
 ): Promise<void> {
   const win = shellWindow();
   if (win === null) return;
@@ -510,8 +565,6 @@ export async function restorePersistedConnections(
     ) {
       continue;
     }
-    const service = register(entry.origin);
-    if (service?.serviceId !== entry.serviceId) continue;
     const beforeAttach = lastAttached;
     let signalAttached!: () => void;
     const attached = new Promise<void>((resolve) => {
@@ -519,15 +572,15 @@ export async function restorePersistedConnections(
     });
     lastAttached = beforeAttach ? beforeAttach.then(() => attached) : attached;
     loads.push(
-      openPreparedConnectionView(service.serviceId, url, loadUrl, beforeAttach, signalAttached)
-        .then((result) => {
-          if (!result.ok) console.warn(`[shellWindow] connection not restored (${result.reason})`);
-        })
-        .catch(() => {
-          // Fixed text: a refusal names no origin. The caller does not await this restore.
-          console.warn('[shellWindow] connection not restored (view could not be opened)');
-        })
-        .finally(signalAttached)
+      restoreSinglePersistedEntry(
+        win,
+        entry,
+        url,
+        register,
+        verifyBeforeRestore,
+        beforeAttach,
+        signalAttached
+      )
     );
   }
   if (lastAttached) await lastAttached;
@@ -538,7 +591,9 @@ export async function restorePersistedConnections(
   if (wantSaas && showConnection(SAAS_SERVICE_ID, false)) {
     recordForeground(SAAS_SERVICE_ID); // the view the link took the user to (C8)
   } else if (!explicitlyActivated && first) {
-    showConnection(first.serviceId, false);
+    if (!showConnection(first.serviceId, false)) {
+      showConnection(SAAS_SERVICE_ID, false);
+    }
   }
   await Promise.all(loads);
 }
@@ -646,34 +701,17 @@ export function broadcastToPrimaries(channel: string, ...args: unknown[]): void 
   for (const contents of primaries()) sendTo(contents, channel, args);
 }
 
-/**
- * Tear down one PiP this module built. Idempotent: the map entry goes first, so a
- * second call finds nothing; Electron then guarantees 'closed' exactly once.
- */
-export function destroyPip(pipContents: WebContents): void {
-  const pip = pipWindows.get(pipContents);
-  pipWindows.delete(pipContents);
-  try {
-    // destroy(), not close(): a PiP's beforeunload guard must not veto (#2207).
-    if (pip && !pip.isDestroyed()) pip.destroy();
-  } catch {
-    // Already gone.
-  }
-}
-
 function teardown(connectionId: ConnectionId, detach: boolean): void {
   const record = recordFor(connectionId);
   if (!record || tearingDown.has(connectionId)) return;
   tearingDown.add(connectionId);
   try {
-    const pips = [...record.pips];
     const view = record.view;
     credentialUnsubscribers.get(connectionId)?.();
     credentialUnsubscribers.delete(connectionId);
     const service = getService(record.serviceId);
     disposeConnection(connectionId); // 'disposed' → foreground cleared → bindings dropped
     if (service) retireConnectionRoute(service);
-    for (const pip of pips) destroyPip(pip);
     const win = shell;
     if (detach && view && win && !win.isDestroyed()) {
       try {
@@ -694,55 +732,6 @@ function teardown(connectionId: ConnectionId, detach: boolean): void {
 /** Invariant 2. A no-op for an id that is not live. */
 export function disposeConnectionView(connectionId: ConnectionId): void {
   teardown(connectionId, true);
-}
-
-/**
- * Build a PiP window for `opener`'s connection (R8): on the opener's own session
- * whatever `options` names, sandboxed, and bound `'pip'` to that connection. Only a
- * bound, live primary may open one; anything else gets `null` and no window.
- * `remoteSpaOrigin` is the origin main will load the PiP from (null: bundled or
- * cached); it is pinned on the binding, and the PiP's own frame is admitted for the
- * remote SPA only while that pin is still the current origin.
- */
-export function createPipWindow(
-  opener: WebContents,
-  options: BrowserWindowConstructorOptions,
-  remoteSpaOrigin: string | null = null
-): BrowserWindow | null {
-  const bound = boundRecordFor(opener);
-  if (bound?.role !== 'primary') return null;
-  const service = getService(bound.record.serviceId);
-  if (!service) return null;
-  const connectionId = bound.record.connectionId;
-  const pip = new BrowserWindow({
-    ...options,
-    webPreferences: {
-      ...options.webPreferences,
-      session: service.session,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  // Captured now: reading `.webContents` off a destroyed window throws.
-  const pipContents = pip.webContents;
-  try {
-    // The remote SPA is saas-only (C7); any other service's PiP pins nothing.
-    bindSender(pipContents, connectionId, 'pip', service.kind === 'saas' ? remoteSpaOrigin : null);
-  } catch {
-    pip.destroy();
-    return null;
-  }
-  // D1: the caller loads the PiP in the tick that creates it, so its preload's whoAmI
-  // can arrive before the commit is recorded. Track before returning, as for a primary.
-  trackMainFrameNavigation(pipContents);
-  pipWindows.set(pipContents, pip);
-  pip.on('closed', () => {
-    pipWindows.delete(pipContents);
-    // A closed PiP stops counting as a member, so its stale binding admits nothing.
-    recordFor(connectionId)?.pips.delete(pipContents);
-  });
-  return pip;
 }
 
 function disposeAll(): void {

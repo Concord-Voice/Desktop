@@ -1113,3 +1113,71 @@ describe('external-link colour rule exempts accent-filled button links', () => {
     }
   );
 });
+
+// #36: the optional atmosphere paints a grain, then an accent glow, over the text. The
+// colours that Atmosphere.css moves toward --text-primary, and the two text colours it
+// leaves alone, must keep every floor they meet without the layer.
+describe('background atmosphere keeps text, link and focus contrast', () => {
+  const read = (path: string) =>
+    readFileSync(resolve(__dirname, '../../../src/renderer', path), 'utf-8');
+  const css = read('styles/index.css');
+  const layerCss = read('components/Layout/Atmosphere.css');
+  const rootBody = extractBlockBody(css, ':root') ?? '';
+  const grain = Number(extractDeclaration(rootBody, '--bg-atmosphere-opacity'));
+  const glow = Number(extractDeclaration(rootBody, '--bg-atmosphere-glow-opacity'));
+
+  const mix = (over: string, under: string, amount: number): string => {
+    const a = parseHex(over);
+    const b = parseHex(under);
+    const channel = (k: 'r' | 'g' | 'b') =>
+      Math.round(a[k] * amount + b[k] * (1 - amount))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${channel('r')}${channel('g')}${channel('b')}`;
+  };
+  /** The share of --text-primary that Atmosphere.css mixes into `token`. */
+  const liftOf = (token: string): number => {
+    const value = extractDeclaration(layerCss, `--atmosphere-${token.slice(2)}`)
+      ?.split(/\s+/)
+      .join(' ')
+      .replace('( ', '(');
+    const prefix = `color-mix(in srgb, var(${token}) `;
+    expect(value?.startsWith(prefix), `${token} is not lifted in Atmosphere.css`).toBe(true);
+    expect(layerCss).toContain(`  ${token}: var(--atmosphere-${token.slice(2)});`);
+    return 1 - Number.parseFloat((value ?? '').slice(prefix.length)) / 100;
+  };
+  const LIFTED = ['--text-muted', '--link-color', '--link-color-hover', '--state-focused'];
+
+  it.each(ALL_32_BLOCKS)('block %s', (block) => {
+    expect(grain).toBeGreaterThan(0);
+    expect(glow).toBeGreaterThan(0);
+    const blockBody = extractBlockBody(css, block) ?? '';
+    const hex = (token: string): string => {
+      const value = extractCascadedDeclaration(blockBody, rootBody, token) ?? '';
+      const resolved = resolveToHex(value, blockBody, rootBody);
+      if (resolved === null) throw new Error(`${token} did not resolve in ${block}`);
+      return resolved;
+    };
+
+    for (const token of ['--text-primary', '--text-secondary', ...LIFTED]) {
+      const lift = LIFTED.includes(token) ? liftOf(token) : 0;
+      const shown = mix(hex('--text-primary'), hex(token), lift);
+      for (const surface of ['--bg-primary', '--bg-secondary', '--bg-tertiary']) {
+        const off = wcagContrast(hex(token), hex(surface));
+        // The glow fades to nothing, so check both its edge and its centre.
+        for (const strength of [0, glow]) {
+          const paint = (colour: string) =>
+            mix(hex('--accent-primary'), mix('#7f7f7f', colour, grain), strength);
+          const on = wcagContrast(paint(shown), paint(hex(surface)));
+          for (const floor of [WCAG_AA_THRESHOLD, WCAG_NON_TEXT_THRESHOLD]) {
+            if (off < floor) continue;
+            expect(
+              on,
+              `${token} on ${surface} in ${block}: ${off.toFixed(2)} off, ${on.toFixed(2)} on`
+            ).toBeGreaterThanOrEqual(floor);
+          }
+        }
+      }
+    }
+  });
+});

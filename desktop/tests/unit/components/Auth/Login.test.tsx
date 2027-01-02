@@ -5,25 +5,35 @@ import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { useSSOStore } from '@/renderer/stores/auth/ssoStore';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
+import {
+  explainRefusal,
+  rememberAccount,
+  requireSplitKeys,
+  upgradeAccount,
+} from '@/renderer/services/auth/credentialSession';
+import { newKeyReplacement } from '@/renderer/services/auth/passwordProof';
 import { resetAllStores } from '../../../helpers/store-helpers';
+import { fakeAttempt, wrongKey } from '../../../helpers/signInAttempt';
 import {
   getApiBase,
   resetRuntimeServerBase,
   setRuntimeServerBase,
 } from '@/renderer/services/system/runtimeServerBase';
 
+const requireSupportedVersion = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/renderer/services/auth/credentialSession', async () =>
+  (await import('../../../helpers/signInAttempt')).mockCredentialSession()
+);
+vi.mock('@/renderer/services/auth/passwordProof', async () =>
+  (await import('../../../helpers/signInAttempt')).mockPasswordProof()
+);
+vi.mock('@/renderer/services/system/signInVersionCheck', () => ({ requireSupportedVersion }));
+
 // Mock global fetch
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
 // Get references to mocked functions for assertions
-const mockUnwrapLoginKeys = vi.fn().mockResolvedValue(undefined);
-const mockGenerateRegistrationKeys = vi.fn().mockResolvedValue({
-  wrappedPrivateKey: 'mock',
-  keyDerivationSalt: 'mock',
-  keyDerivationAlg: 'argon2id',
-  publicKey: {},
-});
 const { mockE2EESessionKeys, mockE2EEInitializationReceipt, mockE2EEClearKeys } = vi.hoisted(() => {
   const sessionKeys = {
     wrappingKeyBase64: 'mock-wrapping-key',
@@ -38,15 +48,9 @@ const { mockE2EESessionKeys, mockE2EEInitializationReceipt, mockE2EEClearKeys } 
 });
 
 // Mock crypto and services to avoid real key operations
-vi.mock('@/renderer/utils/crypto/crypto', () => ({
-  unwrapLoginKeys: (...args: unknown[]) => mockUnwrapLoginKeys(...args),
-  generateRegistrationKeys: (...args: unknown[]) => mockGenerateRegistrationKeys(...args),
-  exportPublicKey: vi.fn().mockResolvedValue('mock-public-key'),
-}));
-
 vi.mock('@/renderer/services/e2ee/e2eeService', () => ({
   e2eeService: {
-    initialize: vi.fn().mockResolvedValue(mockE2EEInitializationReceipt),
+    initializeFromDerivedKeys: vi.fn().mockResolvedValue(mockE2EEInitializationReceipt),
     clearKeys: mockE2EEClearKeys,
     captureTeardownEpoch: vi.fn().mockReturnValue(0),
     wasTornDownSince: vi.fn().mockReturnValue(false),
@@ -88,7 +92,7 @@ function makeLoginResponse(overrides = {}) {
     e2ee_keys: {
       wrapped_private_key: 'mock-wrapped',
       key_derivation_salt: 'mock-salt',
-      key_derivation_alg: 'pbkdf2',
+      key_derivation_alg: 'split-auth-wrap-v1',
     },
     ...overrides,
   };
@@ -104,6 +108,8 @@ function makeMFAResponse(methods: string[] = ['totp'], overrides = {}) {
     ...overrides,
   };
 }
+
+const mockOpenKeys = () => vi.mocked(e2eeService.initializeFromDerivedKeys);
 
 describe('Login', () => {
   const onBack = vi.fn();
@@ -134,6 +140,7 @@ describe('Login', () => {
     vi.mocked(e2eeService.wasTornDownSince).mockReturnValue(false);
     useClientConfigStore.getState().setServerCapabilities({
       auth: { oauthProviders: ['google', 'apple'] },
+      features: {},
     });
   });
 
@@ -354,6 +361,19 @@ describe('Login', () => {
 
   // ── Successful Login ───────────────────────────────────────────────────
 
+  it('sends no password when the server needs a newer app', async () => {
+    requireSupportedVersion.mockRejectedValueOnce(new Error('Update the app'));
+
+    const user = userEvent.setup();
+    render(<Login {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+    await user.type(screen.getByPlaceholderText('Enter your password'), 'MySecurePassword123!');
+    await user.click(screen.getByText('Sign In'));
+
+    expect(await screen.findByText('Update the app')).toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('submits login and calls onSuccess', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -382,7 +402,9 @@ describe('Login', () => {
     // teardown into the consented key-reset prompt.
     const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
     const { E2EEInitTeardownError } = await import('@/renderer/services/e2ee/e2eeErrors');
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new E2EEInitTeardownError());
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(
+      new E2EEInitTeardownError()
+    );
     const storeRefreshToken = vi.fn().mockResolvedValue(41);
     Object.defineProperty(globalThis, 'electron', {
       value: { ...globalThis.electron, storeRefreshToken },
@@ -402,7 +424,7 @@ describe('Login', () => {
     // The typed error surfaces as a login error (outer catch), not the
     // key-recovery consent modal.
     await vi.waitFor(() => {
-      expect(e2eeService.initialize).toHaveBeenCalled();
+      expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalled();
     });
     expect(onSuccess).not.toHaveBeenCalled();
     expect(storeRefreshToken).not.toHaveBeenCalled();
@@ -421,7 +443,7 @@ describe('Login', () => {
     let finishUnwrap: () => void = () => {
       throw new Error('Unwrap resolver was not initialized.');
     };
-    mockUnwrapLoginKeys.mockReturnValueOnce(
+    mockOpenKeys().mockReturnValueOnce(
       new Promise<void>((resolve) => {
         finishUnwrap = resolve;
       })
@@ -441,7 +463,7 @@ describe('Login', () => {
     await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
     await user.type(screen.getByPlaceholderText('Enter your password'), 'MySecurePassword123!');
     await user.click(screen.getByText('Sign In'));
-    await vi.waitFor(() => expect(mockUnwrapLoginKeys).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mockOpenKeys()).toHaveBeenCalled());
 
     setRuntimeServerBase('https://successor-origin.example');
     finishUnwrap();
@@ -457,7 +479,6 @@ describe('Login', () => {
       );
     });
     expect(e2eeService.clearKeys).toHaveBeenCalledOnce();
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
     expect(preferencesSyncService.init).not.toHaveBeenCalled();
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(useAuthStore.getState().accessToken).toBeNull();
@@ -718,7 +739,7 @@ describe('Login', () => {
     let finishUnwrap: () => void = () => {
       throw new Error('Unwrap resolver was not initialized.');
     };
-    mockUnwrapLoginKeys.mockReturnValueOnce(
+    mockOpenKeys().mockReturnValueOnce(
       new Promise<void>((resolve) => {
         finishUnwrap = resolve;
       })
@@ -745,7 +766,7 @@ describe('Login', () => {
     await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
     await user.type(screen.getByPlaceholderText('Enter your password'), 'MySecurePassword123!');
     await user.click(screen.getByText('Sign In'));
-    await vi.waitFor(() => expect(mockUnwrapLoginKeys).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mockOpenKeys()).toHaveBeenCalled());
 
     useAuthStore.getState().beginAuthLifecycle('sso-successor-token', null);
     finishUnwrap();
@@ -759,7 +780,6 @@ describe('Login', () => {
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(storeE2EEKeys).not.toHaveBeenCalled();
     expect(clearTokensIfOwner).not.toHaveBeenCalled();
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
     expect(preferencesSyncService.init).not.toHaveBeenCalled();
   });
 
@@ -771,8 +791,10 @@ describe('Login', () => {
     const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
     const { E2EEInitTeardownError } = await import('@/renderer/services/e2ee/e2eeErrors');
     const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('unwrap failed'));
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new E2EEInitTeardownError());
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(
+      new E2EEInitTeardownError()
+    );
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => makeLoginResponse(),
@@ -835,7 +857,9 @@ describe('Login', () => {
     const { e2eeService } = await import('@/renderer/services/e2ee/e2eeService');
     const { E2EEInitTeardownError } = await import('@/renderer/services/e2ee/e2eeErrors');
     const notice = 'Your session ended before sign-in could finish. Please sign in again.';
-    vi.mocked(e2eeService.initialize).mockRejectedValueOnce(new E2EEInitTeardownError());
+    vi.mocked(e2eeService.initializeFromDerivedKeys).mockRejectedValueOnce(
+      new E2EEInitTeardownError()
+    );
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => makeLoginResponse(),
@@ -898,7 +922,7 @@ describe('Login', () => {
     });
   });
 
-  it('passes key_derivation_alg to unwrapLoginKeys', async () => {
+  it('opens the private key with the keys of this sign-in, not with the password', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () =>
@@ -906,7 +930,7 @@ describe('Login', () => {
           e2ee_keys: {
             wrapped_private_key: 'mock-wrapped',
             key_derivation_salt: 'mock-salt',
-            key_derivation_alg: 'argon2id',
+            key_derivation_alg: 'split-auth-wrap-v1',
           },
         }),
     });
@@ -918,41 +942,13 @@ describe('Login', () => {
     await user.click(screen.getByText('Sign In'));
 
     await vi.waitFor(() => {
-      expect(mockUnwrapLoginKeys).toHaveBeenCalledWith(
-        'MySecurePassword123!',
+      expect(mockOpenKeys()).toHaveBeenCalledWith(
+        expect.objectContaining({ descriptor: 'mock-descriptor' }),
         'mock-wrapped',
-        'mock-salt',
-        'argon2id'
+        expect.objectContaining({ isCurrent: expect.any(Function) }),
+        expect.anything()
       );
-    });
-  });
-
-  it('defaults key_derivation_alg to pbkdf2 when not provided', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () =>
-        makeLoginResponse({
-          e2ee_keys: {
-            wrapped_private_key: 'mock-wrapped',
-            key_derivation_salt: 'mock-salt',
-            // no key_derivation_alg
-          },
-        }),
-    });
-
-    const user = userEvent.setup();
-    render(<Login {...defaultProps} />);
-    await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
-    await user.type(screen.getByPlaceholderText('Enter your password'), 'MySecurePassword123!');
-    await user.click(screen.getByText('Sign In'));
-
-    await vi.waitFor(() => {
-      expect(mockUnwrapLoginKeys).toHaveBeenCalledWith(
-        'MySecurePassword123!',
-        'mock-wrapped',
-        'mock-salt',
-        'pbkdf2'
-      );
+      expect(JSON.stringify(mockOpenKeys().mock.calls)).not.toContain('MySecurePassword123!');
     });
   });
 
@@ -997,7 +993,7 @@ describe('Login', () => {
       await screen.findByText('Server returned an invalid login response.')
     ).toBeInTheDocument();
     expect(useAuthStore.getState().accessToken).toBeNull();
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    expect(e2eeService.initializeFromDerivedKeys).not.toHaveBeenCalled();
     expect(defaultProps.onSuccess).not.toHaveBeenCalled();
     expect(revokeAbortedSession).toHaveBeenCalledWith({
       accessToken: 'mock-access',
@@ -1319,7 +1315,7 @@ describe('Login', () => {
   // ── E2EE Key Regeneration Fallback ─────────────────────────────────────
 
   it('shows the recovery prompt (no silent PUT) when unwrapLoginKeys fails', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     (apiFetch as ReturnType<typeof vi.fn>).mockClear();
 
@@ -1352,15 +1348,15 @@ describe('Login', () => {
     });
     // Critical: no silent key-replacement PUT happened before the user decided.
     expect(apiFetch).not.toHaveBeenCalledWith('/api/v1/users/me/keys', expect.anything());
-    expect(mockGenerateRegistrationKeys).not.toHaveBeenCalled();
+    expect(newKeyReplacement).not.toHaveBeenCalled();
 
     // Dismiss the prompt so the suspended login flow (the catch awaits this
     // decision) resolves and no dialog leaks into later tests.
     await user.click(screen.getByRole('button', { name: /cancel/i }));
   });
 
-  it('resets keys with public_key + acknowledge_data_loss when the user confirms', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+  it('resets keys with acknowledge_data_loss when the user confirms', async () => {
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     (apiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
@@ -1404,13 +1400,13 @@ describe('Login', () => {
     const putCall = (apiFetch as ReturnType<typeof vi.fn>).mock.calls.find(
       (c) => c[0] === '/api/v1/users/me/keys'
     );
-    expect(putCall?.[1]?.body).toContain('"public_key"');
-    // Step-up auth: the destructive reset must carry the current password.
-    expect(putCall?.[1]?.body).toContain('"current_password":"Password123!"');
+    // Step-up auth: the reset proves the password without carrying it.
+    expect(putCall?.[1]?.body).toContain('"current_password":"mock-auth"'); // pragma: allowlist secret
+    expect(putCall?.[1]?.body).not.toContain('Password123!');
   });
 
   it('prompts for an MFA code when the reset requires it, then resets with the code', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     // First reset attempt (no code) → 403 mfa_required; retry (with code) → ok.
     (apiFetch as ReturnType<typeof vi.fn>)
@@ -1469,7 +1465,7 @@ describe('Login', () => {
   // which case it was.
   describe('key reset refusal copy', () => {
     const runResetWithCode = async (retryReply: { status: number; body: unknown }) => {
-      mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+      mockOpenKeys().mockRejectedValueOnce(wrongKey());
       const { apiFetch } = await import('@/renderer/services/system/apiClient');
       (apiFetch as ReturnType<typeof vi.fn>)
         .mockResolvedValueOnce({
@@ -1526,7 +1522,7 @@ describe('Login', () => {
     });
 
     it('a refused code on the first request is read once, not re-read', async () => {
-      mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+      mockOpenKeys().mockRejectedValueOnce(wrongKey());
       const { apiFetch } = await import('@/renderer/services/system/apiClient');
       // A real body reads once: a second json() rejects, as fetch's does.
       let read = false;
@@ -1578,7 +1574,7 @@ describe('Login', () => {
   });
 
   it('does not reset keys when the user cancels recovery', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     (apiFetch as ReturnType<typeof vi.fn>).mockClear();
 
@@ -1612,7 +1608,7 @@ describe('Login', () => {
   });
 
   it('clears the access token when the reset PUT fails (no half-authenticated state)', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     // The reset PUT fails — the early-set token must NOT survive.
     (apiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -1652,7 +1648,7 @@ describe('Login', () => {
   // ── #2415 Continuation-pair adoption after a consented key reset ────────
 
   it('persists the CONTINUATION refresh token after key recovery, never the revoked login token', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     // The reset PUT's 2xx body carries the continuation pair. ReplaceMyKeys
     // revoked every refresh token for this user — including the one this login
@@ -1714,7 +1710,7 @@ describe('Login', () => {
     // still holding the login response's already-revoked tokens means a
     // post-reset abort revokes NOTHING and leaves the continuation session
     // authenticated on the server.
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch, revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     (apiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
@@ -1771,7 +1767,7 @@ describe('Login', () => {
   // (CWE-613). This asserts the SECURE behaviour: the revoke must carry the
   // continuation credentials and must never carry the dead login pair.
   it('revokes the CONTINUATION session when an abort lands before adoption used to complete', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch, revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
     const loginApiBase = getApiBase();
     (apiFetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -1833,15 +1829,16 @@ describe('Login', () => {
     // Exactly one revoke — the origin abort's, not a second from the rethrow.
     expect(revokeAbortedSession).toHaveBeenCalledTimes(1);
     // The abort landed before the recovery reinit, so no keyset was committed
-    // and nothing was persisted for a session that is now revoked.
-    expect(e2eeService.initialize).not.toHaveBeenCalled();
+    // and nothing was persisted for a session that is now revoked. The one
+    // call is the sign-in's own, which failed to open the key.
+    expect(e2eeService.initializeFromDerivedKeys).toHaveBeenCalledTimes(1);
     expect(storeRefreshToken).not.toHaveBeenCalled();
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
   it('fails closed with an explanation when the reset commits without a continuation pair', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     const { apiFetch } = await import('@/renderer/services/system/apiClient');
     // A 2xx carrying no continuation fields is a DELIBERATE server outcome (a
     // concurrent destructive flow advanced the credential epoch), never a
@@ -2037,7 +2034,7 @@ describe('Login', () => {
   // mount only on the password page, so an MFA account whose keys would not
   // unwrap waited on a prompt that never appeared.
   it('offers the key reset when an MFA sign-in cannot unwrap the keys', async () => {
-    mockUnwrapLoginKeys.mockRejectedValueOnce(new Error('corrupt key'));
+    mockOpenKeys().mockRejectedValueOnce(wrongKey());
     Object.defineProperty(globalThis, 'electron', {
       value: {
         ...globalThis.electron,
@@ -2067,7 +2064,7 @@ describe('Login', () => {
     }
 
     // Positive control: the sign-in reached the key unwrap.
-    await vi.waitFor(() => expect(mockUnwrapLoginKeys).toHaveBeenCalled());
+    await vi.waitFor(() => expect(mockOpenKeys()).toHaveBeenCalled());
     expect(
       await screen.findByRole('button', { name: /reset and continue/i }, { timeout: 3000 })
     ).toBeInTheDocument();
@@ -2712,5 +2709,131 @@ describe('Login', () => {
     // The password input must remain (the user might switch to a different
     // account; we don't swap to the SSO-only view since there are no providers).
     expect(screen.getByPlaceholderText('Enter your password')).toBeInTheDocument();
+  });
+
+  describe('split sign-in', () => {
+    const OFFER = { credential_upgrade: { ticket: 't' } };
+    const answer = (body: unknown, status = 200) => Response.json(body, { status });
+    const signIn = async () => {
+      const user = userEvent.setup();
+      render(<Login {...defaultProps} />);
+      await user.type(screen.getByPlaceholderText('you@example.com'), 'test@example.com');
+      await user.type(screen.getByPlaceholderText('Enter your password'), 'Password123!');
+      await user.click(screen.getByText('Sign In'));
+      return user;
+    };
+    const typeCode = async (user: ReturnType<typeof userEvent.setup>) => {
+      await screen.findByText('Two-Factor Authentication');
+      for (let digit = 1; digit <= 6; digit += 1) {
+        await user.type(screen.getByLabelText(`Digit ${digit}`), String(digit));
+      }
+    };
+    const nextAttempt = (auth: string, upgraded = true) => ({
+      ...fakeAttempt({ email: 'test@example.com' }, 'Password123!', {
+        apiBase: getApiBase(),
+        generation: 0,
+      } as never),
+      credential: { auth } as never,
+      upgraded,
+    });
+    const upgradeTo = (auth: string, upgraded = true) =>
+      vi.mocked(upgradeAccount).mockImplementationOnce(async (_body, attempt) => ({
+        ...nextAttempt(auth, upgraded),
+        selection: attempt.selection,
+      }));
+    const bodies = () => mockFetch.mock.calls.map((c) => String(c[1]?.body));
+
+    it('never puts the password in a request', async () => {
+      mockFetch.mockResolvedValueOnce(answer(makeLoginResponse()));
+      await signIn();
+      await vi.waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(JSON.parse(bodies()[0])).toMatchObject({ auth: 'mock-auth', nonce: 'mock-nonce' });
+      expect(bodies().join()).not.toContain('Password123!');
+      expect(rememberAccount).toHaveBeenCalledWith(
+        expect.arrayContaining(['user-1', 'test@example.com', 'testuser']),
+        expect.anything(),
+        expect.objectContaining({ apiBase: getApiBase() })
+      );
+    });
+
+    it('upgrades a legacy account and signs in again with the new credential', async () => {
+      upgradeTo('upgraded-auth');
+      mockFetch
+        .mockResolvedValueOnce(answer(OFFER))
+        .mockResolvedValueOnce(answer(makeLoginResponse()));
+      await signIn();
+      await vi.waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(upgradeAccount).toHaveBeenCalledWith(OFFER, expect.anything());
+      expect(JSON.parse(bodies()[1]).auth).toBe('upgraded-auth');
+    });
+
+    it('upgrades after MFA, asks for MFA once more, and says why', async () => {
+      upgradeTo('upgraded-auth');
+      mockFetch
+        .mockResolvedValueOnce(answer(makeMFAResponse(['totp'])))
+        .mockResolvedValueOnce(answer(OFFER))
+        .mockResolvedValueOnce(answer(makeMFAResponse(['totp'])))
+        .mockResolvedValueOnce(answer(makeLoginResponse()));
+      const user = await signIn();
+      await screen.findByText('Two-Factor Authentication');
+      expect(screen.queryByText(/Verify once more/)).not.toBeInTheDocument();
+      await typeCode(user);
+      await screen.findByText(/Verify once more/);
+      await typeCode(user);
+      await vi.waitFor(() => expect(onSuccess).toHaveBeenCalled());
+      expect(mockOpenKeys()).toHaveBeenCalledWith(
+        expect.objectContaining({ auth: 'upgraded-auth' }),
+        'mock-wrapped',
+        expect.anything(),
+        expect.anything()
+      );
+    });
+
+    it('stops when the account changes again and again', async () => {
+      upgradeTo('second', false);
+      upgradeTo('third', false);
+      mockFetch.mockImplementation(async () => answer(OFFER));
+      await signIn();
+      await screen.findByText(/Your account changed while the app updated it/);
+      expect(upgradeAccount).toHaveBeenCalledTimes(2);
+      expect(onSuccess).not.toHaveBeenCalled();
+      mockFetch.mockReset();
+    });
+
+    it.each([false, true])(
+      'revokes a session with keys of another credential, without the reset (MFA: %s)',
+      async (mfa) => {
+        const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
+        vi.mocked(requireSplitKeys).mockImplementationOnce(() => {
+          throw new Error('This server sent sign-in details that this app cannot use.');
+        });
+        if (mfa) mockFetch.mockResolvedValueOnce(answer(makeMFAResponse(['totp'])));
+        mockFetch.mockResolvedValueOnce(answer(makeLoginResponse()));
+        const user = await signIn();
+        if (mfa) await typeCode(user);
+        await screen.findByText(/sign-in details that this app cannot use/);
+        expect(revokeAbortedSession).toHaveBeenCalled();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(mockOpenKeys()).not.toHaveBeenCalled();
+        expect(useAuthStore.getState().accessToken).toBeNull();
+      }
+    );
+
+    it('does not offer the reset for a malformed key', async () => {
+      const { revokeAbortedSession } = await import('@/renderer/services/system/apiClient');
+      mockOpenKeys().mockRejectedValueOnce(new DOMException('bad', 'InvalidCharacterError'));
+      mockFetch.mockResolvedValueOnce(answer(makeLoginResponse()));
+      await signIn();
+      await vi.waitFor(() => expect(revokeAbortedSession).toHaveBeenCalled());
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(onSuccess).not.toHaveBeenCalled();
+    });
+
+    it('adds the reason that this device knows to a refusal', async () => {
+      vi.mocked(explainRefusal).mockResolvedValueOnce(' Restart the app.');
+      mockFetch.mockResolvedValueOnce(answer({ error: 'Invalid credentials' }, 401));
+      await signIn();
+      expect(await screen.findByText('Invalid credentials. Restart the app.')).toBeInTheDocument();
+    });
   });
 });

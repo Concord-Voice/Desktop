@@ -5,6 +5,10 @@ import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import { FIXTURE_PW, MINT_PATH } from '../../../helpers/stepUpTokenWire';
 import PurgeMessagesModal from '@/renderer/components/Purge/PurgeMessagesModal';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // Codex on #3509 (P2): when a retry changes the soft-lock challenge from the
 // password field to a security key, the focused field unmounts. Focus must

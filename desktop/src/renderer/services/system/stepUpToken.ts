@@ -7,13 +7,14 @@
  * `POST /api/v1/auth/step-up/password`, which answers a single-use token bound
  * to the one route's purpose for 60 seconds; the caller then retries that
  * route with `{ step_up_token }`. This module is the only place the renderer
- * sends a password to an own-rule purpose, and the only place a mint refusal
+ * proves a password for an own-rule purpose, and the only place a mint refusal
  * is read, so every flow puts the same words on its password field.
  *
  * The password is never logged, stored, or kept past the request.
  */
 
-import { apiFetchInContext, isAbortError, type ApiRequestContext } from './requestContext';
+import { fetchWithPassword, stoppedMessage } from '../auth/confirmPassword';
+import { isAbortError, type ApiRequestContext } from './requestContext';
 import type { PasswordStepUpPurpose } from '../../components/Auth/stepUpPurpose';
 
 export const STEP_UP_PASSWORD_PATH = '/api/v1/auth/step-up/password';
@@ -48,6 +49,8 @@ export type PasswordStepUpMint =
        * discards the attempt instead of blaming the password.
        */
       unsent?: true;
+      /** On `failed`: why the app did not send the exchange, for the user. */
+      message?: string;
     };
 
 /** The exact refusal body `stepup.ErrMsgInvalidPassword` sends. */
@@ -93,13 +96,12 @@ export async function mintPasswordStepUpToken(
 ): Promise<PasswordStepUpMint> {
   let res: Response;
   try {
-    res = await apiFetchInContext(
+    res = await fetchWithPassword(
       STEP_UP_PASSWORD_PATH,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_password: password, purpose }),
-      },
+      'POST',
+      { purpose },
+      'current_password',
+      password,
       context
     );
   } catch (err) {
@@ -109,6 +111,8 @@ export async function mintPasswordStepUpToken(
       ? { kind: 'refused', reason: 'failed', unsent: true }
       : { kind: 'refused', reason: 'failed' };
   }
+  const message = stoppedMessage(res);
+  if (message !== undefined) return { kind: 'refused', reason: 'failed', message };
   // An unreadable body (a proxy's HTML error page) is an empty one.
   const raw: unknown = await res.json().catch((): unknown => ({}));
   const body = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -155,6 +159,6 @@ export function passwordStepUpRefusalMessage(
     case 'unsupported':
       return "This server doesn't support this confirmation yet.";
     case 'failed':
-      return "We couldn't check your password. Try again.";
+      return refusal.message ?? "We couldn't check your password. Try again.";
   }
 }

@@ -30,6 +30,7 @@
  */
 
 import { z } from 'zod';
+import { isSafeRelativeMediaPath } from '../services/system/runtimeServerBase';
 
 // ════════════════════════════════════════════════════════════════════════
 // 1. Reusable primitive schemas
@@ -37,6 +38,8 @@ import { z } from 'zod';
 
 export const UUID = z.string().uuid();
 export const ISOTimestamp = z.string().datetime({ offset: true });
+/** Upper bound on incoming message `content` wire strings (above composer cap + E2EE envelope). */
+export const MAX_WS_MESSAGE_CONTENT_LENGTH = 65_536;
 const CapacityRefusalNonce = z
   .string()
   .min(1)
@@ -63,10 +66,12 @@ const CapacityRefusalNonce = z
 export const MediaURL = z
   .string()
   .refine(
-    (s) => s.startsWith('/api/v1/media/') || s.startsWith('data:image/') || /^https?:\/\//.test(s),
-    { message: 'must be a /api/v1/media/* path, data:image/* URL, or http(s) URL' }
+    (s) => isSafeRelativeMediaPath(s) || s.startsWith('data:image/') || /^https?:\/\//.test(s),
+    { message: 'must be a safe /api/v1/media/* path, data:image/* URL, or http(s) URL' }
   );
 export const PresenceStatusSchema = z.enum(['online', 'offline', 'dnd', 'invisible']);
+/** A server role. An unknown one reads as the least privileged. */
+export const ServerRoleSchema = z.enum(['owner', 'admin', 'member']).catch('member');
 
 // ════════════════════════════════════════════════════════════════════════
 // 2. Shared sub-shape schemas (cross-domain payload pieces)
@@ -98,12 +103,21 @@ const ReactionUserSchema = z.object({
   display_name: z.string().optional(),
 });
 
+const CustomEmojiSummarySchema = z.object({
+  id: UUID,
+  server_id: UUID,
+  name: z.string(),
+  url: z.string(),
+  is_animated: z.boolean(),
+});
+
 /** ReactionSummary — grouped reaction state for one emoji on one message. */
 const ReactionSummarySchema = z.object({
   emoji: z.string(),
   count: z.number().int().nonnegative(),
-  users: z.array(ReactionUserSchema),
+  users: z.array(ReactionUserSchema).optional(),
   me: z.boolean(),
+  custom_emoji: CustomEmojiSummarySchema.optional(),
 });
 
 /** RepliedToSummary — preview of a parent message attached to a reply. */
@@ -112,7 +126,7 @@ const RepliedToSchema = z.object({
   user_id: UUID,
   username: z.string(),
   display_name: z.string().nullable().optional(),
-  content: z.string(),
+  content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
   key_version: z.number().int().nonnegative(),
 });
 
@@ -157,7 +171,7 @@ const DMConversationSummarySchema = z.object({
   participants: z.array(DMParticipantSchema).optional(),
   last_message: z
     .object({
-      content: z.string(),
+      content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
       user_id: UUID,
       created_at: ISOTimestamp,
       // A bad preview epoch is dropped, never allowed to reject the frame.
@@ -538,7 +552,7 @@ export const MessageSchema = z.object({
     display_name: z.string().nullable().optional(),
     avatar_url: z.string().nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
-    content: z.string(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
     key_version: z.number().int().nonnegative().optional(),
     embeds_suppressed: z.boolean().optional(),
     created_at: ISOTimestamp,
@@ -564,7 +578,7 @@ export const MessageUpdateSchema = z.object({
   data: z.object({
     id: UUID,
     channel_id: UUID,
-    content: z.string().optional(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
     key_version: z.number().int().nonnegative().optional(),
     embeds_suppressed: z.boolean().optional(),
     edited_at: ISOTimestamp.nullable().optional(),
@@ -697,7 +711,7 @@ export const DMMessageSchema = z.object({
     display_name: z.string().nullable().optional(),
     avatar_url: MediaURL.nullable().optional(),
     server_tag: ServerTagSchema.nullable().optional(),
-    content: z.string().optional(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
     key_version: z.number().int().nonnegative().optional(),
     gif_slug: z.string().optional(),
     attachments: z.array(MessageAttachmentSchema).optional(),
@@ -736,7 +750,7 @@ export const DMMessageUpdateSchema = z.object({
     conversation_id: UUID,
     channel_id: UUID.optional(),
     id: UUID,
-    content: z.string(),
+    content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH),
     key_version: z.number().int().nonnegative().optional(),
     edited_at: ISOTimestamp.optional(),
     updated_at: ISOTimestamp.optional(),
@@ -786,7 +800,7 @@ export const DMUnreadNotifySchema = z.object({
     user_id: UUID.optional(), // cast-only; not in server emission
     last_message: z
       .object({
-        content: z.string().optional(),
+        content: z.string().max(MAX_WS_MESSAGE_CONTENT_LENGTH).optional(),
         user_id: UUID.optional(),
         username: z.string().optional(),
         created_at: ISOTimestamp.optional(),
@@ -884,6 +898,21 @@ export const DMGroupDeletedSchema = z.object({
   data: z.object({
     conversation_id: UUID,
     deleted_by: UUID.optional(),
+  }),
+});
+
+/**
+ * `dm_conversation_updated` — group DM name or icon updated.
+ * Server emitters: `services/control-plane/internal/media/handlers.go`
+ * (`storeDMIcon`) and `services/control-plane/internal/dm/handlers.go`
+ * (`UpdateConversation`), delivered fail-closed to current participants.
+ */
+export const DMConversationUpdatedSchema = z.object({
+  type: z.literal('dm_conversation_updated'),
+  data: z.object({
+    conversation_id: UUID,
+    name: z.string().max(256).nullable().optional(),
+    icon_url: MediaURL.nullable().optional(),
   }),
 });
 
@@ -1004,7 +1033,7 @@ export const FriendCodeClaimedSchema = z.object({
   }),
 });
 
-// ──────────── Voice (9 events) — Task A6 + #1209 DM ring + voice roster v2
+// ──────────── Voice (10 events) — Task A6 + #1209 DM ring + voice roster v2
 
 /**
  * `voice_state_update` — server-channel voice state.
@@ -1097,7 +1126,7 @@ export const DMVoiceCallInvitedSchema = z.object({
       user_id: UUID,
       username: z.string(),
       display_name: z.string().optional(),
-      avatar_url: z.string().optional(),
+      avatar_url: MediaURL.optional(),
     }),
     ring_id: UUID,
     ring_started_at: ISOTimestamp,
@@ -1153,6 +1182,44 @@ export const DMVoiceCallTimedOutSchema = z.object({
     conversation_id: UUID,
     ring_id: UUID,
   }),
+});
+
+/** One DM call's timeline entry, shared by `dm_call_event` and the voice-participants snapshot. */
+export const DMCallEventRowSchema = z.object({
+  message_id: UUID,
+  created_at: ISOTimestamp,
+  call_event_payload: z.object({
+    ring_id: UUID.optional(),
+    caller_user_id: UUID,
+    participant_user_ids: z
+      .array(UUID)
+      .nullish()
+      .transform((ids) => ids ?? undefined),
+    started_at: ISOTimestamp,
+    answered_at: ISOTimestamp.optional(),
+    ended_at: ISOTimestamp.optional(),
+    status: z.enum([
+      'started',
+      'answered',
+      'completed',
+      'missed',
+      'declined',
+      'canceled',
+      'failed',
+    ]),
+    duration_seconds: z.number().int().nonnegative(),
+  }),
+});
+
+/**
+ * `dm_call_event` — the live state or the stored terminal row of one DM call (#98).
+ * Server emitters: `services/control-plane/internal/dm/handlers.go` (ring, accept),
+ * `internal/dm/call_events.go` and `internal/voice/nats.go` (after the row commits).
+ * `message_id` is the call ID and stays the same for the whole call.
+ */
+export const DMCallEventSchema = z.object({
+  type: z.literal('dm_call_event'),
+  data: DMCallEventRowSchema.extend({ conversation_id: UUID }),
 });
 
 /**
@@ -1358,6 +1425,16 @@ export const AfterburnerPoolUpdatedSchema = z.object({
     server_id: UUID,
     pool_id: UUID,
     state: z.string(),
+  }),
+});
+
+/**
+ * `server_boost_updated` — server boost attribution or summary state changed.
+ */
+export const ServerBoostUpdatedSchema = z.object({
+  type: z.literal('server_boost_updated'),
+  data: z.object({
+    server_id: UUID,
   }),
 });
 
@@ -2250,6 +2327,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   DMParticipantRemovedSchema,
   DMRoleChangedSchema,
   DMGroupDeletedSchema,
+  DMConversationUpdatedSchema,
   DMSubscribedSchema,
   DMConversationHiddenSchema,
   DMConversationClearedSchema,
@@ -2260,7 +2338,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   FriendRemovedSchema,
   FriendCodeClaimedSchema,
 
-  // Voice (9)
+  // Voice (10)
   VoiceStateUpdateSchema,
   VoiceMoveSchema,
   ChannelAccessRevokedSchema,
@@ -2269,6 +2347,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   DMVoiceCallCanceledSchema,
   DMVoiceCallDeclinedSchema,
   DMVoiceCallTimedOutSchema,
+  DMCallEventSchema,
   VoiceRosterSnapshotSchema,
 
   // Presence (5)
@@ -2282,13 +2361,14 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   RichPresenceUpdateSchema,
   RichPresenceClearSchema,
 
-  // Channel + server lifecycle (15)
+  // Channel + server lifecycle (16)
   MemberJoinedSchema,
   MemberRemovedSchema,
   MemberTimeoutSchema,
   ServerUpdatedSchema,
   ServerTierChangedSchema,
   AfterburnerPoolUpdatedSchema,
+  ServerBoostUpdatedSchema,
   ServerDeletedSchema,
   ChannelUpdatedSchema,
   ChannelCreatedSchema,
@@ -2349,13 +2429,14 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 94 schemas (90 subscriber + 4 envelope-only;
+// TOTAL: 97 schemas (93 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
 // +voice_roster_snapshot voice roster v2; +afterburner_pool_updated;
-// +subscription_grace_started; +channel_permissions_updated,
-// ownership_transferred, ownership_transfer_reversed).
+// +subscription_grace_started; +server_boost_updated; +dm_call_event #98;
+// +channel_permissions_updated, ownership_transferred,
+// ownership_transfer_reversed).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2393,6 +2474,7 @@ export type DMParticipantAddedPayload = z.infer<typeof DMParticipantAddedSchema>
 export type DMParticipantRemovedPayload = z.infer<typeof DMParticipantRemovedSchema>['data'];
 export type DMRoleChangedPayload = z.infer<typeof DMRoleChangedSchema>['data'];
 export type DMGroupDeletedPayload = z.infer<typeof DMGroupDeletedSchema>['data'];
+export type DMConversationUpdatedPayload = z.infer<typeof DMConversationUpdatedSchema>['data'];
 export type DMSubscribedPayload = z.infer<typeof DMSubscribedSchema>['data'];
 
 // Friend system
@@ -2416,6 +2498,7 @@ export type DMVoiceCallInvitedPayload = z.infer<typeof DMVoiceCallInvitedSchema>
 export type DMVoiceCallCanceledPayload = z.infer<typeof DMVoiceCallCanceledSchema>['data'];
 export type DMVoiceCallDeclinedPayload = z.infer<typeof DMVoiceCallDeclinedSchema>['data'];
 export type DMVoiceCallTimedOutPayload = z.infer<typeof DMVoiceCallTimedOutSchema>['data'];
+export type DMCallEventPayload = z.infer<typeof DMCallEventSchema>['data'];
 
 // Presence
 export type PresencePayload = z.infer<typeof PresenceSchema>['data'];
@@ -2441,6 +2524,7 @@ export type MemberTimeoutPayload = z.infer<typeof MemberTimeoutSchema>['data'];
 export type ServerUpdatedPayload = z.infer<typeof ServerUpdatedSchema>['data'];
 export type ServerTierChangedPayload = z.infer<typeof ServerTierChangedSchema>['data'];
 export type AfterburnerPoolUpdatedPayload = z.infer<typeof AfterburnerPoolUpdatedSchema>['data'];
+export type ServerBoostUpdatedPayload = z.infer<typeof ServerBoostUpdatedSchema>['data'];
 export type ServerDeletedPayload = z.infer<typeof ServerDeletedSchema>['data'];
 export type ChannelUpdatedPayload = z.infer<typeof ChannelUpdatedSchema>['data'];
 export type ChannelCreatedPayload = z.infer<typeof ChannelCreatedSchema>['data'];

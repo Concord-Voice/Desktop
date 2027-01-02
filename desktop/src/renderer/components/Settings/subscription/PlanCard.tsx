@@ -26,6 +26,7 @@ import {
 } from '../../../stores/auth/billingStore';
 import { isBillingLauncherAvailable } from '../../../services/system/billingLauncher';
 import ConfirmActionModal from '../../ui/ConfirmActionModal';
+import { useServerSettingsCopy } from '../../ui/ServerSettingsNotice';
 import BoostSlotPanel from './BoostSlotPanel';
 import SquadronRosterPanel from './SquadronRosterPanel';
 import WingSeatPanel, { useFriendName } from './WingSeatPanel';
@@ -818,7 +819,7 @@ const CodeState: React.FC<{ info: SubscriptionInfo; shellNote: React.ReactNode }
   const expiry = formatExpiry(info.expiry);
   return (
     <>
-      <PlanHeader name={tierDisplayName(info.tier)}>
+      <PlanHeader name={planDisplayName(info.codePlan) ?? tierDisplayName(info.tier)}>
         <StateWord icon={Ticket}>{sourceDisplay('code')}</StateWord>
       </PlanHeader>
       <div className="subscription-plan-details">
@@ -901,6 +902,7 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const previewPlanChange = useBillingStore((s) => s.previewPlanChange);
   const clearPlanPreview = useBillingStore((s) => s.clearPlanPreview);
   const checkAgain = useBillingStore((s) => s.checkAgain);
+  const serverSettingsCopy = useServerSettingsCopy();
   const manageRef = useRef<HTMLButtonElement>(null);
   const [clicked, setClicked] = useState<string | null>(null);
   const [choice, setChoice] = useState<PlanChoice | null>(null);
@@ -1024,7 +1026,12 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
     if (pending) return <ConfirmingHeader name={tierDisplayName(info.tier)} />;
     if (info.error || !stateLabel) return <UnconfirmedState info={info} />;
     if (info.billing === 'self_hosted') {
-      return <p className="subscription-plan-blurb">{BILLING_COPY.selfHosted}</p>;
+      return (
+        <>
+          <p className="subscription-plan-blurb">{BILLING_COPY.selfHosted}</p>
+          {serverSettingsCopy && <p className="subscription-plan-blurb">{serverSettingsCopy}</p>}
+        </>
+      );
     }
     if (info.stripe) return renderStripe(info.stripe);
     if (info.seat?.role === 'member') {
@@ -1055,7 +1062,8 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const squadronCapacity = resolveSquadronCapacity(plans, info.stripe);
   const showSquadronRoster = !pending && isSquadron && info.billing === 'available';
   const showSeatWell = !pending && !isSquadron && info.stripe && info.seat?.role === 'payer';
-  const showBoostWell = !pending && info.stripe && info.boostSlot !== undefined;
+  const showBoostWell =
+    !pending && info.boostSlot !== undefined && Boolean(info.stripe || info.source === 'code');
 
   return (
     <div

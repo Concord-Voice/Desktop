@@ -43,6 +43,7 @@ export function buildInviteUrl(code: string): string {
 
 /** Characters that separate a URL from surrounding prose. */
 const URL_DELIMITER = /[\s<>"')]/;
+const MAX_URL_CANDIDATE_LENGTH = 2048;
 const SLASH: ReadonlySet<string> = new Set(['/']);
 const TRAILING_PUNCTUATION = new Set(['.', ',', '!', '?', ';', ':', "'", '"', ')', ']', '}']);
 
@@ -59,7 +60,10 @@ function urlCandidates(text: string): string[] {
     // Match on the original string: toLowerCase() can change its length (U+0130),
     // which would shift any index taken from the lowered copy.
     const m = /https?:\/\//i.exec(run);
-    if (m && run.length > m.index + m[0].length) out.push(run.slice(m.index));
+    if (!m || run.length <= m.index + m[0].length) continue;
+    const candidate = run.slice(m.index);
+    if (candidate.length > MAX_URL_CANDIDATE_LENGTH) continue;
+    out.push(candidate);
   }
   return out;
 }
@@ -79,6 +83,7 @@ function trimTrailing(value: string, chars: ReadonlySet<string>): string {
  * (default 3) — the anti-probing / anti-amplification rule.
  */
 function parseInviteIdentifier(candidate: string): string | null {
+  if (candidate.length > MAX_URL_CANDIDATE_LENGTH) return null;
   try {
     // Strip trailing punctuation that can never be part of a canonical invite
     // URL but may appear when a link ends a sentence or sits inside brackets.

@@ -1020,7 +1020,15 @@ describe('useMessageFetch — extended coverage', () => {
       renderHook(() => useMessageFetch('channel-1', { type: 'channel', limit: 10 }));
 
       await waitFor(() => {
-        expect(mockApiFetch).toHaveBeenCalledWith(expect.stringContaining('limit=10'));
+        expect(mockApiFetch).toHaveBeenCalledWith(
+          '/api/v1/channels/channel-1/messages',
+          undefined,
+          expect.objectContaining({ query: expect.any(URLSearchParams) })
+        );
+        const lastCall = mockApiFetch.mock.calls.at(-1);
+        expect(
+          (lastCall?.[2] as { query?: URLSearchParams } | undefined)?.query?.get('limit')
+        ).toBe('10');
       });
     });
   });
@@ -1034,7 +1042,9 @@ describe('useMessageFetch — extended coverage', () => {
 
       await waitFor(() => {
         expect(mockApiFetch).toHaveBeenCalledWith(
-          expect.stringContaining('/api/v1/dm/conversations/conv-abc/messages')
+          '/api/v1/dm/conversations/conv-abc/messages',
+          undefined,
+          expect.objectContaining({ query: expect.any(URLSearchParams) })
         );
       });
     });

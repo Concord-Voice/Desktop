@@ -11,11 +11,37 @@ paths:
 
 ## State Management
 
-- 45 Zustand stores (v5.0.16) — always use selective subscriptions: `useStore((s) => s.field)`
+- 48 Zustand stores (v5.0.16) — always use selective subscriptions: `useStore((s) => s.field)`
 - Actions live on the store — never define state-changing logic in components
 - Use `persist` middleware only for data surviving app restart
 - Store files: `src/renderer/stores/<concern>/{name}Store.ts` — one per file
 - Check existing stores before creating new ones
+- **Persisted navigation IDs:** Validate rehydrated IDs (`activeServerId`, `activeChannelId`, `currentServerId`, `lastChannelByServer`, `activeConversationId`) with `isValidUUID` in `persist.merge`, dropping invalid entries to `null`/empty before they enter state.
+- **Account-boundary resets:** `gracefulReset()` (and therefore `nuclearReset()`) clears all account-scoped caches and `localStorage` keys — including `clearImageContrastBackdropCache()`, `clearAttachmentBlobCache()`, `useInviteStore.getState().clearInvites()`, `klipyClient.resetSession()`, `resetSearchPendingRetries()`, `resetTTSState()`, and `concord:klipy-customer-id`. `nuclearReset()` additionally clears account-scoped UI history such as `concord-emoji-recent` via `clearRecentEmojis()` (preserved across same-account `gracefulReset()`/`softRestart()`). Async profile, invite, DM (`openDM`, `createGroupDM`, `openPersonalThread`, `addGroupMember`, `leaveGroup`, `updateMemberRole`, `deleteGroup`), and friend (`fetchFriends`, `fetchRequests`, `acceptRequest`, `declineRequest`, `removeFriend`, `blockUser`, `fetchFriendCodes`, `generateFriendCode`, `revokeFriendCode`) actions capture lifecycle snapshots before `await` and fence before mutating state after every `await`.
+- **Account recovery lockdown & error normalization (#606):**
+  - `accountRecoveryStore` (`src/renderer/stores/auth/accountRecoveryStore.ts`) is a non-persisted leaf store holding only session-ephemeral recovery/cooldown state (`inRecovery`, `cooldownUntil`, `detectedOrigin`); never add `persist` middleware or Web Storage/IndexedDB writes. It is cleared by `gracefulReset()` (and therefore `nuclearReset()`).
+  - `enterAccountRecoveryLockdown(apiBase)` (`src/renderer/services/system/resetService.ts`) must run in strict order: `getWebSocketService().disconnect()` → `nuclearReset()` → `useAccountRecoveryStore.getState().markInRecovery(apiBase)` so the reset wipes session/key/store state without erasing the recovery-mode flag.
+  - Normalize backend recovery discriminators in `accountRecoveryApi.ts` / `apiClient.ts` / `websocketService.ts`: accept either `error_code: 'account_in_recovery'` or `code: 'account_in_recovery'` (normalizing both in `AccountInRecoveryErrorBodySchema`), while checking `code: 'post_recovery_cooldown'` (with `cooldown_until`) and `code: 'account_recovery_in_progress'` strictly via `code`.
+- **WebSocket role-change refetches:** Route `roles_reordered`, `role_created`, `role_deleted`, and self `role_assigned`/`role_unassigned` through `permissionRefresh.rolesChanged(serverId)`, which checks `isKnownServer(serverId)`, coalesces bursts per server with `ROLES_REFRESH_JITTER_MS` jitter, and cancels pending timers on `dispose()` and `authGeneration` changes.
+- **Renderer resource limits:**
+  - `logBufferService.sanitize()` truncates inputs above `MAX_SANITIZE_INPUT_CHARS` (16,384 chars) before running PII regexes, and `voiceService.emitAsync()` coerces and caps ack `error` messages at 512 chars.
+  - `MarkdownContent` enforces an O(n) nesting-depth pre-scan (`MAX_MARKDOWN_NESTING_DEPTH = 32`) covering blockquotes, lists, brackets, parentheses, and emphasis markers (ignoring fenced code blocks) and wraps `<ReactMarkdown>` in a per-message `MarkdownErrorBoundary` that falls back to plain text and resets when `content` changes.
+  - WebSocket message `content` fields in `ws-events.ts` are capped at `MAX_WS_MESSAGE_CONTENT_LENGTH` (65,536 chars).
+  - `ttsService` tracks queued utterances explicitly (`MAX_QUEUE_SIZE = 3`), releases slots idempotently on `onend`/`onerror`, resets generation on `stop()`/`preview()`, and rate-limits bursts per sender (`MIN_INTERVAL_MS = 2000`, bounded at 256 senders).
+  - `inviteUrl` skips URL candidates longer than 2,048 characters before trimming or URL parsing.
+  - `spaSelfHealClient` triggers self-heal only on `<script>` (`.src`) and `<link rel="modulepreload|stylesheet">` (`.href`) same-origin errors; `mediaUrl()` rejects URLs matching `SPA_CHUNK_URL_PATTERN`.
+  - `AttachmentDisplay` enforces a process-wide `AUTO_PRELOAD_BUDGET_BYTES` (256 MiB) reservation budget across concurrent automatic viewport preloads, and `readLegacyWhole()` buffers legacy attachment envelopes incrementally before concatenating.
+  - `handleVoiceMove` requires `msg.data.user_id === currentUserId`, `activeChannelId === from_channel_id`, `connectionState !== 'disconnected'`, and `!voiceService.isLeaving()`.
+  - `friend_removed` calls `friendOrgStore.removeFriend(userId)` before `friendsHydrated` is true, and runs full `pruneFriends()` only once hydrated.
+  - `ChannelList.handleParticipantDrop` requires an in-window `draggedParticipant` matching any transferred `dataTransfer` JSON and re-checks `isSelf || hasPermission(livePerms, MOVE_MEMBERS)` at drop time.
+  - WebAuthn creation options pass through `parseCreationOptions` (`MFASetup`) or `sanitizeCreationOptions` (`WebAuthnPrompt`) in `utils/webauthnOptions.ts`, binding `rp.id` to the selected server, capping `excludeCredentials` at 64, and stripping `extensions` / unknown keys.
+  - Relative media URLs in `useAuthenticatedMediaUrl`, `mediaUrl()`, and `MediaURL` are restricted strictly to safe `/api/v1/media/` paths (rejecting `?`, `#`, `..`, `//`, `\`, encoded traversal, and control chars); `useAuthenticatedMediaUrl` only falls back directly for `data:image/` and `blob:`.
+
+### `apiFetch` path and query construction
+
+- Build dynamic `/api/v1/...` routes with `apiPath\`...\`` (`src/renderer/services/system/apiPath.ts`, re-exported from `apiClient.ts`), which rejects empty, `.`, `..`, and `[\\/?#%]` values, encodes each interpolated segment via `encodeURIComponent`, and validates the resulting route with `assertSafeApiPath`.
+- Never interpolate `?` or `#` into `apiFetch` paths. Pass query strings via structured `opts.query` (`URLSearchParams` or plain object).
+- `buildApiUrl` (called by `apiFetchRaw`) rejects any path containing `.`/`..` segments, encoded `%2e`/`%2f`/`%5c` (including double-encoded `%252e`/`%252f`/`%255c`), encoded control chars (`%00`–`%1f`, `%7f`), `?`, `#`, backslashes, or control characters, and verifies the resolved URL stays on `apiBase`'s origin.
 
 ### Unread reconciliation needs ownership and completeness
 
@@ -56,6 +82,29 @@ read revision and the global reset identity after both awaits. A whole-server
 read invalidates older requests for that server without cancelling another
 server's response or a genuinely newer request. Keep this authority independent
 of the bulk seed window, which may complete or be replaced in either order.
+
+Every owning per-server read goes through `hooks/messaging/refreshServerUnreads.ts`
+(the server-switch fetch, repeated after a reconnect, and the DND-off refresh). It
+refuses a malformed response, then replaces that server's rows in `allUnreadCounts`,
+so a channel read on another device cannot keep the dot lit. Combine any unread
+response with later local changes through `mergeLocalUnread`: after a read
+(`channelUnreadRevisions`) the local value wins, and after arrivals alone the
+response wins unless it holds fewer messages than arrived since. Ignore a notify for
+a server missing from a loaded server list.
+`clearUnread` records a read even when no count is known yet. Number each request
+with `nextUnreadRequest` before sending it. An older response never erases rows from
+a newer one, but a channel that only the older bulk response lists is still added:
+hiding a real unread is worse than a dot that the next open of that server clears.
+
+Where complete bulk detail exists, it decides a dot instead of `server_ids`, unless a
+newer server-level decision was made during the request. So a server whose only
+unreads are muted stays dark. `unreadStore` itself subscribes to the mute maps and
+re-derives every server from the same rows, because a mute can change in any view. A mark that names no channel withdraws that server's completeness,
+because no row explains its dot. Bulk rows and `server_ids` for a server joined, or
+left and rejoined, during the request are ignored. A writer that marks a channel
+unread passes the channel's own server to `setUnreadCount`; `activeServerId` can
+already name the next server on unmount. An unmount writer must also check that the
+server and channel still exist, because sign-out and departure clear the stores first.
 
 ### Account-owned Settings saves and visit cleanup
 
@@ -350,6 +399,7 @@ does not reshuffle under the pointer.
 - Props typed with interfaces, not inline types
 - Co-locate CSS files with components (`Component.tsx` + `Component.css`)
 - Custom hooks: `use` prefix, in `src/renderer/hooks/<concern>/`
+- Settings panels: wrap related settings in one `.settings-group` (no line inside it). Leave unrelated settings as separate rows or groups, so `SettingsPage.css` draws a divider between them
 
 ### A global overlay must be reachable over the Settings dialog
 
@@ -433,8 +483,10 @@ The rule applies to any overlay mounted from `App` that another request or flow 
    `preventDefault()` on Escape takes the close request from the dialog in front, and its Tab trap
    pulls focus back behind it. Every such listener in the renderer is gated, with two exceptions
    that need no gate: `ui/Modal`, whose stack check already stands down under the challenge, and
-   a Tab trap that acts only while focus is on its own first or last control (`ImageLightbox`),
-   since a key in a dialog in front never has focus there. The challenge also puts focus back on
+   a Tab trap branch that acts only while focus is on its own first or last control, since a key
+   in a dialog in front never has focus there (`ImageLightbox`, which does gate its branch for
+   focus on `<body>`). `selectPickerGuard` owns no overlay: it acts only on keys typed in an
+   `<option>` and cancels none. The challenge also puts focus back on
    a code input when a proof fails.
 9. **Render the overlay on every path that can await it.** A request can raise the challenge and
    then wait on it. `App`'s session-restore branch awaits post-login hydration, so it renders
@@ -444,8 +496,8 @@ The rule applies to any overlay mounted from `App` that another request or flow 
 `useTopLayerDialog` (`hooks/ui/useTopLayerDialog.ts`) implements 1 and 3, rule 4's handling of a
 `closedby="none"` dialog, and focus return to the invoker on unmount. It returns a `titleId` and
 a `descriptionId` for the dialog's `aria-labelledby` and `aria-describedby`. `ForceUpdateOverlay`,
-`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal` and
-`VoiceJoinErrorNotice` use it.
+`ConnectionLostOverlay`, `AttestationFailedModal`, `ChangelogModal`, `UpdateModal`,
+`VoiceRestartConfirmDialog` and `VoiceJoinErrorNotice` use it.
 `MFAChallengeModal` implements rules 1–7 in its own effect, because it alone applies rules 6 and 7:
 the hook keys on "is open" and never takes the top back.
 The hook marks its dialog with `data-global-overlay`. While such a dialog is open, or an MFA
@@ -499,8 +551,8 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **Encoded-transform attachment timing.** A receive transform must attach at receiver creation (`ConsumerOptions.onRtpReceiver`, after `setRemoteDescription` and before `createAnswer`); sender-side at `onRtpSender`. See § E2EE below | The property exists and is assignable at any time. Chromium ≥149 simply stops routing frames to one attached late, and *replacing* one throws `InvalidStateError`. MDN documents the first-frame guarantee only for the creation-time path and does not cover late attachment at all | `voiceTransformBypass.ts` — ~5 s after each decrypt attach (30 s slow-poll for silent producers), pair `inbound-rtp.packetsReceived` against the worker's entered-frame count. Packets with zero entered frames = engine bypass ⇒ fail closed, then one-shot fallback to the legacy pipeline |
 | **`stopTracks: false` on every producer.** mediasoup-client's `Transport.produce()` defaults `stopTracks` to `true`, so `producer.close()` kills the underlying `MediaStreamTrack` | The option is accepted either way and nothing throws. The damage appears only later, as a dead capture device on the next produce — the serialization tails in § Voice/media producer track lifecycle encode real outages | The per-source cleanup helpers keyed off `producer.appData.source`, plus the capture-stop fail-closed path. Do not drop the flag to "simplify" a `produce()` call |
 | **`safeStorage` keychain availability.** E2EE key persistence may fail on a machine with no working OS keychain, and on Linux the async encryptor may hold only a hardcoded key | `safeStorage` is always present; only the *write* fails, and only on some machines. `isAsyncEncryptionAvailable()` also resolves `true` when Linux has fallen back to Chromium's `PosixKeyProvider` (hardcoded key, tag `v10`). Electron's docs name only the `basic_text` signal for this; the fallback also follows a keyring that fails to return a key, which no API reports | `persistE2EESessionKeys` surfaces the failure and **never clears a valid in-memory session**. A persistence failure costs restart-survival only. `secureStorage.encryptForDisk` reads the tag of every Linux ciphertext and accepts only the keyring tags `v11` and `v12`, so the hardcoded key (`v10`), or a tag nobody has verified, counts as no secure storage: nothing persists under it, and Login and Register refuse to start (see [`electron.md`](electron.md) § Token Storage) |
-| **ICE selected-pair resolution timing.** The relay diagnostic resolves its answer from `RTCTransportStats.selectedCandidatePairId`, and the single `connectionstatechange` -> `'connected'` callback is the ONLY chance to read it. mediasoup-client dedupes on the state VALUE (`Transport.js:794`) and Chromium maps both ICE `connected` and `completed` onto that same string, so the post-nomination moment never arrives as a second event | Every field in the stats report is optional, so a report that resolves nothing is byte-identical to one taken too early -- both simply yield `null`. The W3C spec defines `connected` and `completed` as distinct ICE states but carries no sentence ordering `selectedCandidatePairId`'s population against either, so nothing guarantees the value is present when we look. A synthetic stats `Map` cannot see this at all: it returns whatever it was built to return | `recordSelectedCandidatePair` emits `[ice] selected-pair-unresolved` when a transport reached `connected` and no pair resolved, and arms `recorded` only on a successful emit so a real `disconnected`->`connected` retries -- including one observed while a read is still IN FLIGHT, which is queued rather than declined, because mediasoup never replays a state event you did not act on. A generation fence bounds that queue: a read reports, and a queued reconnect replays, ONLY while its generation is still the live connected one -- so a rapid flap can neither report a transport that has since gone nor latch a measurement from a connection that already ended. A bug report carrying `-unresolved` with no `selected-pair` IS the contract breaking. A REJECTED read logs `[ice] selected-pair-stats-unavailable` under a separate label so it can never be mistaken for that -- a rejection is the transport closing under us, not the engine changing behaviour, and one shared label would mean neither thing. |
-| **A/V playout synchronisation.** Lip-sync rests on the SFU's RTCP Sender Reports mapping RTP timestamps to a sender NTP clock. Since mediasoup 3.25.0 the worker derives them from an estimated capture instant (`RemoteClockOffsetEstimator` / `RemoteCaptureTimeEstimator`) rather than RTP arrival time, and rewrites `abs-capture-time` in `SimulcastProducerStreamManager`, so the SR NTP is intended to convey the *publisher's* capture instant in the SFU's clock basis rather than the SFU's own arrival time. Baseline: **mediasoup 3.26.0, Electron 44.1.1 / Chromium 152**; re-run clean on mediasoup 3.28.0 with Electron 44.5.0 (2026-10-14) | The W3C defines the field that would answer this directly — `RTCInboundRtpStreamStats.estimatedPlayoutTimestamp`, "the estimated playout time of this receiver's track … the NTP timestamp of the last playable audio sample or video frame that has a known timestamp (from an RTCP SR packet mapping RTP timestamps to NTP timestamps), extrapolated with the time elapsed since it was ready to be played out" — and its only A/V-sync guidance is a **non-normative** example: "`audioInboundRtpStats.estimatedPlayoutTimestamp - videoInboundRtpStats.estimatedPlayoutTimestamp`". No normative sentence guarantees the two are comparable. **And Chromium does not implement it** (MDN browser-compat-data `api/RTCStatsReport.json`: `version_added: false`), while our bundled `lib.dom.d.ts:2237` **does declare it** — so a detector written against it compiles, type-checks and unit-tests green against a synthetic `Map`, and is permanently `undefined` at runtime. Presence in the type system is exactly zero evidence of behaviour. The field Chromium *does* populate, `remote-outbound-rtp.remoteTimestamp` — "measured at the remote endpoint and reported in an RTCP Sender Report (SR)" — has **no DOM type at all** and no spec sentence about synchronisation. The platform types the field it does not implement and implements the field it does not type | `avSyncDriftDetector.ts` — pairs each kind's `inbound-rtp` to its `remote-outbound-rtp` via `remoteId`/`localId` (both directions or refuse), differences the two `timestamp − remoteTimestamp` offsets so the shared sender clock basis cancels, and fits a Theil–Sen slope over a ≥ 60 s window. Audio and video are on **separate** recv `RTCPeerConnection`s — `createRecvTransports` builds both unconditionally, to avoid BUNDLE payload-type collision — so the sampler calls `getStats()` on **both** transports and merges under an `'a:'`/`'v:'` id namespace (`RTCStats.id` is unique only *within* one report, and a raw merge mis-pairs across transports rather than refusing). `owd_A − owd_V` is therefore the difference of two independently-ICE-negotiated paths between the same host pair, not one path's queuing noise: while both transports hold their selected candidate pair and share a bottleneck there is still no physical reason for a sustained trend, so a slope is evidence about timestamping. When they select **different** candidate types, congestion building on only one of them is a genuine false-positive class (differential path drift) — read `pairAudio`/`pairVideo` on the marker before believing it: same type is corroboration, `relay` against `host`/`srflx` is the alternative explanation. Emits `[avsync] drift-detected` on ≥ 1.0 ms/s sustained **AND** an excursion of `\|skew_last − skew_first\| ≥ MIN_EXCURSION_MS` (60 ms) across the window — both are independent gates, so a slow drift that clears the slope threshold can still sit below trip until the excursion gate also clears. Four guards carry the design: a frozen SR stream manufactures a perfect +1 ms/ms line, so a sample is refused unless `remoteTimestamp` advanced (`sr-not-advanced`); a server-commanded spatial-layer switch steps the capture-time basis while SSRC and `trackIdentifier` hold constant, invisible to every identity guard, so a step clears history (`offset-step`) — gated on a RATE, `MAX_STEP_MS / (SAMPLE_INTERVAL_MS / 1000)` = 6 ms/s, not an absolute 30 ms delta, because `sr-not-advanced` can hold across an arbitrary run of stalled ticks and an absolute threshold calibrated for one 5 s gap misreads a genuine 1 ms/s drift spread across a 30 s stall as a single 30 ms step and wipes the window; more than one **SR-linked** remote sender of a kind refuses to measure at all (`ambiguous-streams`), because one recv transport per kind serves every remote participant and a pairing keyed by kind alone would silently keep one publisher and drop the rest, differencing a skew across two publishers' clocks into a plausible-looking wrong number — so the detector is deliberately quiet in group calls, not broken. A group call therefore refuses on EVERY tick for its whole session, so the quiet needs to be **announced rather than merely intended** — an unannounced silence is indistinguishable from a broken detector, and a triager reading a 5-party bug report with no `[avsync]` line would reasonably conclude the detector ran and found nothing. It emits `[avsync] unmeasured` once per session after `AMBIGUOUS_STREAK_TO_REPORT` consecutive refusals, on its own latch and its own streak — `ambiguous-streams` stays OUT of the field-absence class, because the engine ceasing to emit the fields and the detector declining to measure fields it can read perfectly well are different facts and must not share a label. The payload is the **reason only**: no peer count, because this line reaches a PUBLIC repo through the feedback pipeline (`observability.md` principle 6) and "declined to measure" is the whole signal a triager needs. Principle 7 (privacy-decision discriminators) does not apply: a diagnostic declining to measure is not a privacy refusal. **SR linkage, not entry count, is the admission test:** mediasoup-client creates a bandwidth `probator` consumer in EVERY call — an `inbound-rtp` of kind video, ssrc 1234, `mid: 'probator'`, carrying no `remoteId` and no `remote-outbound-rtp` — so counting raw inbound entries would make this guard fire on an ordinary TWO-party call while the unit suite stays green. An inbound stream with no Sender Report partner can contribute no offset and is not evidence of a second publisher; and thresholds are **calibrated on a loopback harness** where one-way delay is ~0 — real-network jitter is unmeasured. `[avsync] fields-unavailable` is a **separate, latched** label for the engine ceasing to emit the fields — drift observed and could-not-measure must never share one. The proof is **one-sided** (receiver only): the SFU's own `producer.on('trace','sr')` view is available with no new dependency and is deliberately deferred as a 5-surface, default-off operator change. Probe: `./scripts/concord-dev.sh up --clients 2`, video on both, ≥ 90 s, DevTools console level **Verbose** |
+| **ICE selected-pair resolution timing.** The relay diagnostic resolves its answer from `RTCTransportStats.selectedCandidatePairId`, and the single `connectionstatechange` -> `'connected'` callback is the ONLY chance to read it. mediasoup-client dedupes on the state VALUE (`Transport.js:803`) and Chromium maps both ICE `connected` and `completed` onto that same string, so the post-nomination moment never arrives as a second event | Every field in the stats report is optional, so a report that resolves nothing is byte-identical to one taken too early -- both simply yield `null`. The W3C spec defines `connected` and `completed` as distinct ICE states but carries no sentence ordering `selectedCandidatePairId`'s population against either, so nothing guarantees the value is present when we look. A synthetic stats `Map` cannot see this at all: it returns whatever it was built to return | `recordSelectedCandidatePair` emits `[ice] selected-pair-unresolved` when a transport reached `connected` and no pair resolved, and arms `recorded` only on a successful emit so a real `disconnected`->`connected` retries -- including one observed while a read is still IN FLIGHT, which is queued rather than declined, because mediasoup never replays a state event you did not act on. A generation fence bounds that queue: a read reports, and a queued reconnect replays, ONLY while its generation is still the live connected one -- so a rapid flap can neither report a transport that has since gone nor latch a measurement from a connection that already ended. A bug report carrying `-unresolved` with no `selected-pair` IS the contract breaking. A REJECTED read logs `[ice] selected-pair-stats-unavailable` under a separate label so it can never be mistaken for that -- a rejection is the transport closing under us, not the engine changing behaviour, and one shared label would mean neither thing. |
+| **A/V playout synchronisation.** Lip-sync rests on the SFU's RTCP Sender Reports mapping RTP timestamps to a sender NTP clock. Since mediasoup 3.25.0 the worker derives them from an estimated capture instant (`RemoteClockOffsetEstimator` / `RemoteCaptureTimeEstimator`) rather than RTP arrival time, and rewrites `abs-capture-time` in `SimulcastProducerStreamManager`, so the SR NTP is intended to convey the *publisher's* capture instant in the SFU's clock basis rather than the SFU's own arrival time. Baseline: **mediasoup 3.26.0, Electron 44.1.1 / Chromium 152**; re-run clean on mediasoup 3.28.0 with Electron 44.5.0 (2026-10-14) and on mediasoup 3.34.1 with Electron 45.6.1 (2026-12-22) | The W3C defines the field that would answer this directly — `RTCInboundRtpStreamStats.estimatedPlayoutTimestamp`, "the estimated playout time of this receiver's track … the NTP timestamp of the last playable audio sample or video frame that has a known timestamp (from an RTCP SR packet mapping RTP timestamps to NTP timestamps), extrapolated with the time elapsed since it was ready to be played out" — and its only A/V-sync guidance is a **non-normative** example: "`audioInboundRtpStats.estimatedPlayoutTimestamp - videoInboundRtpStats.estimatedPlayoutTimestamp`". No normative sentence guarantees the two are comparable. **And Chromium does not implement it** (MDN browser-compat-data `api/RTCStatsReport.json`: `version_added: false`), while our bundled `lib.dom.d.ts:2237` **does declare it** — so a detector written against it compiles, type-checks and unit-tests green against a synthetic `Map`, and is permanently `undefined` at runtime. Presence in the type system is exactly zero evidence of behaviour. The field Chromium *does* populate, `remote-outbound-rtp.remoteTimestamp` — "measured at the remote endpoint and reported in an RTCP Sender Report (SR)" — has **no DOM type at all** and no spec sentence about synchronisation. The platform types the field it does not implement and implements the field it does not type | `avSyncDriftDetector.ts` — pairs each kind's `inbound-rtp` to its `remote-outbound-rtp` via `remoteId`/`localId` (both directions or refuse), differences the two `timestamp − remoteTimestamp` offsets so the shared sender clock basis cancels, and fits a Theil–Sen slope over a ≥ 60 s window. Audio and video are on **separate** recv `RTCPeerConnection`s — `createRecvTransports` builds both unconditionally, to avoid BUNDLE payload-type collision — so the sampler calls `getStats()` on **both** transports and merges under an `'a:'`/`'v:'` id namespace (`RTCStats.id` is unique only *within* one report, and a raw merge mis-pairs across transports rather than refusing). `owd_A − owd_V` is therefore the difference of two independently-ICE-negotiated paths between the same host pair, not one path's queuing noise: while both transports hold their selected candidate pair and share a bottleneck there is still no physical reason for a sustained trend, so a slope is evidence about timestamping. When they select **different** candidate types, congestion building on only one of them is a genuine false-positive class (differential path drift) — read `pairAudio`/`pairVideo` on the marker before believing it: same type is corroboration, `relay` against `host`/`srflx` is the alternative explanation. Emits `[avsync] drift-detected` on ≥ 1.0 ms/s sustained **AND** an excursion of `\|skew_last − skew_first\| ≥ MIN_EXCURSION_MS` (60 ms) across the window — both are independent gates, so a slow drift that clears the slope threshold can still sit below trip until the excursion gate also clears. Four guards carry the design: a frozen SR stream manufactures a perfect +1 ms/ms line, so a sample is refused unless `remoteTimestamp` advanced (`sr-not-advanced`); a server-commanded spatial-layer switch steps the capture-time basis while SSRC and `trackIdentifier` hold constant, invisible to every identity guard, so a step clears history (`offset-step`) — gated on a RATE, `MAX_STEP_MS / (SAMPLE_INTERVAL_MS / 1000)` = 6 ms/s, not an absolute 30 ms delta, because `sr-not-advanced` can hold across an arbitrary run of stalled ticks and an absolute threshold calibrated for one 5 s gap misreads a genuine 1 ms/s drift spread across a 30 s stall as a single 30 ms step and wipes the window; more than one **SR-linked** remote sender of a kind refuses to measure at all (`ambiguous-streams`), because one recv transport per kind serves every remote participant and a pairing keyed by kind alone would silently keep one publisher and drop the rest, differencing a skew across two publishers' clocks into a plausible-looking wrong number — so the detector is deliberately quiet in group calls, not broken. A group call therefore refuses on EVERY tick for its whole session, so the quiet needs to be **announced rather than merely intended** — an unannounced silence is indistinguishable from a broken detector, and a triager reading a 5-party bug report with no `[avsync]` line would reasonably conclude the detector ran and found nothing. It emits `[avsync] unmeasured` once per session after `AMBIGUOUS_STREAK_TO_REPORT` consecutive refusals, on its own latch and its own streak — `ambiguous-streams` stays OUT of the field-absence class, because the engine ceasing to emit the fields and the detector declining to measure fields it can read perfectly well are different facts and must not share a label. The payload is the **reason only**: no peer count, because this line reaches a PUBLIC repo through the feedback pipeline (`observability.md` principle 6) and "declined to measure" is the whole signal a triager needs. Principle 7 (privacy-decision discriminators) does not apply: a diagnostic declining to measure is not a privacy refusal. **SR linkage plus a probator exclusion, not entry count, is the admission test:** mediasoup-client creates a bandwidth `probator` consumer in every call that receives video — an `inbound-rtp` of kind video, fixed ssrc 1234, `mid: 'probator'` — so counting it would make this guard fire on an ordinary TWO-party call while the unit suite stays green. Before mediasoup 3.34 it carried no `remoteId`; since then the worker sends Sender Reports for it, so it has its own `remote-outbound-rtp` and linkage alone no longer excludes it. The detector skips both entries by the fixed SSRC. An inbound stream with no Sender Report partner can contribute no offset and is not evidence of a second publisher; and thresholds are **calibrated on a loopback harness** where one-way delay is ~0 — real-network jitter is unmeasured. `[avsync] fields-unavailable` is a **separate, latched** label for the engine ceasing to emit the fields — drift observed and could-not-measure must never share one. The proof is **one-sided** (receiver only): the SFU's own `producer.on('trace','sr')` view is available with no new dependency and is deliberately deferred as a 5-surface, default-off operator change. Probe: `./scripts/concord-dev.sh up --clients 2`, video on both, ≥ 90 s, DevTools console level **Verbose** |
 | **Per-sender RTP encoding parameters.** `priority` and `networkPriority` may carry a non-default value on `encodings[0]` ONLY | Both mediasoup-client's `RtpEncodingParameters` and the bundled `lib.dom.d.ts` declare the fields on **every** encoding, so a three-rung ladder carrying them on all three type-checks, lints, and unit-tests green against a plain object. libwebrtc's `UnimplementedRtpParameterHasValue` then refuses the whole call: `addTransceiver` throws and the publish fails outright, while `setParameters` rejects into a `.catch` that logs `[video-settings] Video priority update failed` — so the change is never applied, and the only signal is that console line: nothing surfaces to the user. No signature anywhere can express "index 0 only", and only `'low'` maps to both libwebrtc defaults — the app default is `'medium'`, so every affected publish fails | **MEASURED 2026-09-17 on Chromium 152**, the major Electron 44 ships, by calling `addTransceiver` with each shape: both fields on all three rungs throws `OperationError` carrying the exact production message; on rung 0 only it is ACCEPTED; **either field alone** on rungs 1–2 throws, so neither is the sole culprit; `'low'` on all three is accepted, confirming it is the one value matching both libwebrtc defaults; and a single encoding carrying both is accepted, that encoding being index 0. The type is `OperationError`, not `InvalidModificationError`. `cameraLayering.test.ts` § `per-sender RTP encoding parameters (libwebrtc contract)` guards it thereafter, asserting the RULE rather than the ladder's literal shape — a test that asserts the shape can pin the defect and stay green. End-to-end confirmation is a live two-client call with both cameras on, which is what turns the room camera-layering gate on |
 | **`createMediaElementSource` on a `srcObject`-backed element, and `createMediaStreamSource` over a consumer track.** The receive audio graph may NOT be fed by capturing the `<audio>` element; it must be fed from the `MediaStream` — except where the recv transport carries `encodedInsertableStreams`, which makes the stream source the unsafe one instead. The two are mutually exclusive and the fork is `voiceService.recvTransportUsesInsertableStreams(kind)` | `createMediaElementSource` exists, is callable, accepts the element, returns a node and connects normally. It throws nothing and warns nothing — it simply captures silence, while the element keeps playing at full volume, so the audio is still AUDIBLE and only the graph is dead. Five features depend on this graph: per-participant volume, master output volume, quiet boost, the analyser driving boost, and output-device selection. MDN's `createMediaElementSource` page carries no exclusion for `srcObject`-driven elements, and no signature can express "this capture is live only when the element's source is a resource URL". A unit test cannot see it either: `AudioContext` is mocked in every one of ours, and a mock accepts whatever you do to it | **MEASURED 2026-09-17 on Electron 44 / Chromium 152** against a loopback `RTCPeerConnection` carrying a real remote track (79 packets / 75,360 samples confirmed via `getStats` inbound-rtp, as the positive control): oscillator → analyser peak **1.0000**; `createMediaElementSource` on the remote track peak **0.0000**; `createMediaStreamSource` on the same track peak **0.9058**; and a MUTED element still pulls the track, peak **0.9035**, which is what lets the graph path mute the element without stalling the pipeline. **No standing runtime detector ships for this row, and that is a stated gap rather than an oversight** — unlike the transform-bypass and A/V-sync rows there is no cheap in-band witness, because a silent graph and a silent speaker are the same observation. What bounds it instead is structural: the dead API has no call site left, and `ParticipantGrid.audioGraph.test.tsx` asserts the CONTRACT ("exactly one audible path, and the volume controls are on it") rather than which API is called, so a regression to the element capture fails on an assertion instead of on a missing mock. A regression in the OTHER direction — Chromium making `createMediaStreamSource` silent on the script-transform path too — would be inaudible and undetected; re-run the probe on any Electron bump per `/weekly-deps` § 4.C |
 | **Escape on a modal `<dialog>` can close it through `preventDefault()`.** Escape's `cancel` is cancelable only while the page has user activation. Without it the dialog closes and `close` follows. `MFAChallengeModal`'s `onClose` re-shows the dialog while a proof is in flight, and treats any other close over a live challenge as Cancel | `oncancel` exists and `preventDefault()` works in every unit test, because a test fires a cancelable event. MDN says "The event is cancelable and does not bubble", which does not hold here; the HTML close-request steps allow a cancel only when the window "has history-action activation" | Measured both ways on Electron 44.4.3 / Chromium 152: with no user input since the dialog opened, Escape closed the MFA challenge despite `preventDefault()`; after real input through `webContents.sendInputEvent`, the dialog top-layer probe recorded `cancel(cancelable=true)` then `close`. Re-run both arms on any Electron bump |
@@ -518,6 +570,9 @@ So each entry below names a **runtime proof**, not a test. That is the control.
 | **Frameless chrome over a child view.** The renderer now lives in a `WebContentsView` under a `BaseWindow`, so title-bar behavior depends on how the OS chrome composes with a child view: macOS `hiddenInset` traffic lights, `-webkit-app-region: drag` inside the child, `titleBarOverlay` hit-testing (Windows/X11), framed chrome on Wayland | The window options are accepted on every platform and nothing throws; whether a click reaches the overlay or the page is decided by the compositor | macOS arm64: traffic lights draw above the child view (verified, spike). Drag region inside a child view: NOT VERIFIED (needs a real OS drag). `titleBarOverlay` hit-testing on Windows/X11 and Wayland chrome: NOT MEASURED — no Windows/Linux host. Check each by hand on those platforms before a release |
 | **GPU `active` flag versus the encoding GPU.** Settings › Codec & Hardware marks the adapter whose `gpuDevice[].active` is `true` as "In use" (`src/main/gpuInfo.ts`). That is the adapter Chromium's GPU process uses, not proof of which GPU encodes video, so the list has no picker and its footnote says the operating system chooses | `active` is a boolean on every entry and always type-checks. Electron's `app.getGPUInfo` docs promise only an object "containing all the GPU Information as in chromium's GPUInfo object", with no stated meaning for `active` across platforms. VideoToolbox (macOS) and Media Foundation (Windows) pick the hardware encoder themselves, and a Linux report can mark no adapter | Measured 2026-11-28 on Electron 45.4.1 / macOS arm64, single GPU: one entry, `active: true`, shown as Apple M5 Pro In use. Dual-GPU macOS, Windows hybrid and Linux: NOT MEASURED. With hardware acceleration off the read rejects ("The promise is rejected if the GPU is completely disabled"), and Settings shows the hardware-acceleration-off line. Re-run the comparison against `chrome://gpu` on an Electron bump |
 | **`text-box` trims only block containers and inline boxes.** Settings › Codec & Hardware trims the GPU badge label and the "In use" chip label to the cap height with `text-box: trim-both cap alphabetic`. On an `inline-flex` element the property is a silent no-op, so both pills put it on a blockified flex child, `span.settings-gpu-badge-text` (`GpuHardwareList.tsx` / `.css`). The pills keep `display: inline-flex` and `align-items: center` | `CSS.supports('text-box', 'trim-both cap alphabetic')` returns `true`, the declaration parses, and nothing warns: the box keeps its full line height. MDN's property data (CSS Inline group, `appliesto: blockContainersAndInlineBoxes`) gives "Applies to" as "Block containers and inline boxes". An `inline-flex` box is a flex container, so it is neither; a flex item is blockified, so it qualifies. jsdom does no layout, so a unit test sees only the class name | **MEASURED 2026-11-28 on Electron 45.4.1 / Chromium 156.0.8078.100** by `desktop/scripts/text-box-trim-probe` (from `desktop`: `timeout 60 npx electron scripts/text-box-trim-probe`, read `PROBE PASS`/`PROBE FAIL`), which renders the production markup with `GpuHardwareList.css`: each label span measured 7.75px against 11px for a `text-box: normal` control, with 4px above and 4px below it in its pill; an inline-flex box carrying `text-box` measured 19px, identical to one without it (reported as information). Run against the CSS before this fix, the probe failed: both labels measured 11px, the same as the control. Re-run on any Electron bump |
+| **The call pop-out is a child window that the main document scripts.** `window.open('', 'concord-pip:<id>')` gives a same-process `about:blank` child, and React portals render into it (§ "Call pop-out"). The product relies on these rules: open and find a pop-out with the empty URL only, never `'about:blank'` on a live name; take observers, timers and `document` from the child's own window; no `instanceof` across windows; no `requestAnimationFrame` from the opener; `pagehide` on the child is the close signal, plus a `closed` check before each use; replace an open pop-out instead of calling `focus()` on it; main owns the bounds, and remembers the bounds it asked for plus what changed since, never the bounds a window reports | Every wrong form type-checks. `window.open('about:blank', liveName)` returns the same window as `''` does, but erases its document, and no veto fires. The opener's `requestAnimationFrame` belongs to a document that may be hidden. A child element is an `HTMLElement` of another realm, so `instanceof HTMLElement` is `false`. The child's geometry properties return numbers, and they are wrong on Linux and macOS. In main, `getBounds()` returns a valid rectangle, but at fractional display scaling it is not the rectangle main asked for, and a window rebuilt from it grows each time. `child.focus()` returns and moves no OS focus. Electron does not promise `pagehide` after `destroy()`. A jsdom test cannot see any of it | `desktop/scripts/pip-child-window-probe` (from `desktop`: `timeout 120 npx electron scripts/pip-child-window-probe`, read `PROBE PASS`/`PROBE FAIL`; under `xvfb-run -a` on headless Linux). Probe rows pass on Linux x64, Windows x64 and macOS arm64 in CI (Electron 45.7.0, Chromium 156.0.8078.129); see the spec's section 6 (`docs/superpowers/specs/2026-12-23-pip-call-popout-design.md`), which also lists what is NOT MEASURED. The probe uses a test scheme, so it does not cover the real app origins. A hands-on check on macOS (2026-12-23, unpackaged dev build, synthetic cameras; spec section 6.4) passed for always on top, unchanged call audio, and 6 minutes of steady video with the main window minimized. Hand rows NOT MEASURED: all of them on Windows and Linux; on macOS the packaged origins (T0-2), drag and resize (T0-9), a screenshot with content protection on (T0-10), the menu keys and DevTools gate (T0-11), real cameras and which decoder ran (T0-12), and another app's full-screen Space (T0-13). **Bounds at fractional scaling, measured 2026-12-24** (Electron 45.7.0, Chromium 156.0.8078.129; spec section 6.5): on Windows 11 at a real 150%, a frameless window asked for at 320x240 reports 322x243, and rebuilding at the reported bounds gives widths 322, 325, 329, 333, 337, 341. Forced 125% and 175% grow too; 200% is exact. On Linux under xvfb with a window manager, 320x240 reports 320x247 at a forced 1.25 and 320x242 at 1.5; scales 1 and 2 are exact. With the product's rule on Windows, six reopens kept 320x240 at 125%, 150% and 175%. Probe header item 18 (spec row P30) cannot fail at a whole-number scale. CI runners run at scale 1, so CI does not prove it; it was run locally at a forced 1.5 (`--force-device-scale-factor=1.5` after the path). NOT MEASURED for bounds: a real mouse drag or edge resize on Windows; 125% and 175% as real OS settings; displays with different scale factors and a move between them; a real Linux desktop at fractional scaling; fractional scaling on macOS, which uses an integer backing scale and was exact in the hands-on check. Rows P28 to P31 passed in CI on Windows x64, Linux x64 and macOS arm64, 2026-12-24. Main also hides every pop-out while a modal holds the modal slot and shows it again with `showInactive()`, which relies on a hidden pinned window coming back at the same bounds, still on top and without the keyboard. Probe header item 20 (P32) reports this and does not judge it, so read the row by hand: on Linux X11, Windows x64 and macOS arm64 it held (2026-12-24); native Wayland is NOT MEASURED. Re-run on any Electron bump, with a forced fractional scale as well |
+| **A `baseURLForDataURL` page may run WebAuthn as its https origin.** `main/webauthnCeremony.ts` loads its static page as a `data:` URL with `baseURLForDataURL` set to the server's https origin, calls `contents.focus()`, then starts the ceremony (electron.md § "Security-key window") | `loadURL` accepts the option and the page loads either way. Electron's docs say only that it is the "Base URL (with trailing path separator) for files to be loaded by the data URL", and promise neither the origin nor a secure context. If either changes, every key fails in the bundled app while the mocked unit tests stay green | **MEASURED 2026-12-24 on Electron 45.7.0 / Chromium 156.0.8078.129 (Linux, virtual authenticator)** by `desktop/scripts/webauthn-window-probe` (from `desktop`: `npm run build:main`, then `timeout 60 npx electron scripts/webauthn-window-probe`, read `PROBE PASS`/`PROBE FAIL`), which runs the built production module: registration and assertion signed for `https://spa.concordvoice.chat` and for a self-hosted origin with a port, Chromium refused a foreign relying party, and the session saw no request. Windows Hello, Touch ID and a hardware key are NOT MEASURED. Re-run on any Electron bump |
+| **On Windows, a non-zero last part of a `desktopCapturer` window id marks this app's own window.** `main/ipc/audiocap.ts` reads it to answer `own-window` for detached developer tools, which are in no `getAllWindows()` list | The id is a plain string either way. Electron's docs say "YY is 1 for the current process, and 0 for all others", but Windows also gives other non-zero values, and macOS gives 0 for this app's own shell window, so the check is Windows-only. If another app's window ever got a non-zero part, its sound would be refused with the wrong message | Measured on Electron 45.8.2, Windows, 2026-12-30: of 13 listed windows, only the probe's own 2 had a non-zero part. macOS shell window: 0. Re-run on an Electron bump: list `desktopCapturer.getSources({ types: ['window'] })` with a second app open and compare the ids with `BaseWindow.getAllWindows()` |
 
 **Adding an entry.** When you find that some behavior you rely on is not guaranteed by a
 signature — a timing rule, an ordering rule, an engine-availability rule — add a row here
@@ -566,7 +621,16 @@ repository, not an observation about this bump.
   session (`sessionStorage['concord.e2eeLegacyFallback']`) so a fresh launch retries the modern
   path; `localStorage['concord.forceLegacyE2EE'] = '1'` is the manual/support override. Probes arm
   only on the script-transform path — the legacy pipeline is main-thread and would always read as
-  bypassed.
+  bypassed. The probe reads the E2EE worker before its stats read, and gives no verdict when the
+  worker changed during the read, because a teardown began or an init retry replaced it
+  (`commitE2EEInit`). Without this, a probe could start a rebuild during the user's leave and rejoin
+  the call. Do not reschedule the probe onto the new worker: it never counted this consumer's frames
+  and answers 0, which reads as a bypass. Each consumer that the new session creates arms its own
+  probe. A legacy rebuild asked for while a join is in flight waits in `afterUndecidedJoin` until that join
+  settles, because a rebuild under it would leave the join connected to nothing. It does not start if
+  a plain leave is in its cleanup at that moment. It starts only if a live receive transport was built
+  before the switch (`recvInsertableStreams` holds a `false`). A call that the join connected after the
+  switch is already on the legacy pipeline, and a rebuild would leave and rejoin it for nothing.
 - Every mic, camera, screen, screen-audio, and re-produce call attaches its encrypt transform in
   mediasoup-client's synchronous `onRtpSender` callback. That callback runs immediately after the
   `RTCRtpSender` is created and before offer creation or server-side `produce` signaling. An
@@ -610,6 +674,19 @@ the latest committed settings. Explicit Stop, owner exit, or a call conflict can
 An early peer `user-joined` can arrive before the authoritative `join-room` roster; counting that
 partial roster as one participant pauses local producers during an active call. `checkSoloBandwidthSaving`
 must require the local user entry before applying participant-count transitions.
+
+**Pausing a video producer must not disable its track or stop its RTP.** The local camera and
+screen tiles show the same `MediaStreamTrack` that is published. mediasoup-client disables that track
+on `pause()` by default, so solo mode turned both previews black when the other person left.
+`produceEncrypted` sets `disableTrackOnPause: false` for video, and `syncSentVideoTrack` sends a
+disabled copy of the track while the producer is paused: black frames for the server, a live local
+tile. The copy keeps the camera or the capture running until it is stopped, so the method stops it on
+resume and on close. Do not use `zeroRtpOnPause` or an inactive encoding. Measured with mediasoup 3.34.1 and a VP9
+share: after such a gap the server did not forward the stream again to a viewer who was still
+connected. Call `syncSentVideoTrack` after `producer.replaceTrack`, and publish video only through
+`produceEncrypted`. Video published while alone must start paused (`pauseNewVideoWhenSolo`), so
+`establishMediaSession` checks solo mode again against the new roster before it publishes. Audio
+keeps the default, because a muted microphone must have a disabled track.
 
 **Receive consumers belong to the media-session generation that requested them.** Capture the
 generation and Socket.IO socket before queuing `consumeProducer`, and carry both through server
@@ -847,8 +924,8 @@ always-rendered, usually-empty
 `<span id="voice-controls-audio-interrupted">` is what `aria-describedby` points at, so the id
 target is never dangling whether or not the live region itself is mounted. The live region gets its
 text one frame later, via `requestAnimationFrame`, gated by a module-level `lastAnnouncedGeneration`
-so the SAME generation is never announced twice — across a VoiceView ↔ PersistentVoiceBar remount,
-or after a popped-out toolbar returns. The badge itself
+so the SAME generation is never announced twice across a VoiceView ↔ PersistentVoiceBar remount.
+The badge itself
 (`.voice-controls__badge`) is a plain 8px dot with no icon — there is no `AlertTriangle` on this
 control anywhere — honouring the reservation that pairs `AlertTriangle` +
 `--text-warning-strong` to the media-policy owner notice strip alone. While the dot shows, the
@@ -1189,9 +1266,20 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   and **unmuting while deafened also undeafens** (`undeafenForUnmute`), so the click and the UI
   agree; a server-deafened user's unmute is refused. A deafen pauses the mic through
   `enforceDeafenedMicOff` even when `toggleMute` could not act or failed, and a server-deafen
-  pauses it even without a server-mute. A client-paused producer sends silence (mediasoup-client
-  `disableTrackOnPause` defaults to true), so only a `resume()` leaks audio. CONTROL/blocked rows
-  are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
+  pauses it even without a server-mute. A client-paused mic sends silence (audio keeps mediasoup-client's
+  `disableTrackOnPause` default of true), so only a `resume()` leaks audio. A mute pressed before
+  the mic exists (`joinInFlight`, `resumeInFlight` or `legacyRebuildIntent`) is recorded in `toggleMuteWithoutProducer`, so
+  `adoptMicProducer` keeps the new mic paused; an unmute there is ignored. A direct switch
+  between calls (`leaveChannel({ switchingCall: true })`) carries mute and deafen into the new call,
+  and a moderator's `voice_move` does the same. A plain `leaveChannel` ends the call and clears both. It also cancels a
+  join still in flight (`joinCancelled`, read by `requireJoinOwnership` after each await). A `voice_move`
+  is one `joinChannel` call and must not leave first, because `joinChannel` refuses a move while
+  another join is in flight, and because a plain leave during the move must be able to cancel it.
+  That refusal is the first statement of `joinChannel` and changes nothing, so it cannot cancel the
+  join in flight. `handleVoiceMove` (`useWebSocketMessages.ts`) ignores a stale move: it joins only
+  when `activeChannelId` is the move's `from_channel_id` and `voiceService.isLeaving()` is false.
+  Without both checks, a move that arrives after the user pressed Leave puts them in the target channel.
+  CONTROL/blocked rows are in `voiceService.reconnectMuteState.test.ts` and `voiceService.redteam242.test.ts`.
 - **Only the MIC locks in the toolbar.** Mute and unmute pause and resume the SAME producer, so no
   mic toggle can clear a latch — its remedy is leave-and-rejoin, and the notice says so. Camera,
   screen and sound Off/On close and re-produce, which retires the latch, so locking them would remove
@@ -1214,13 +1302,15 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
   limit, which the policer would pause within 10 s. Do NOT remove the cap to "restore
   quality": the server has no screen-audio exemption by design. `opusMaxAverageBitrate` alone is
   not a cap — it lands only in the local SDP answer and does not bind the encoder.
-- **All FOUR screen render surfaces handle a paused remote share** through a REQUIRED
-  `remotePaused` prop: `VoiceStage` (focus and equal), `StreamBar`, and the Tile view's
-  `StreamGridTile` in `ParticipantGrid.tsx`. Required, so the compiler names any new call site.
+- **All FIVE screen render surfaces handle a paused remote share** through a REQUIRED
+  `remotePaused` prop: `VoiceStage` (focus and equal), `StreamBar`, the Tile view's
+  `StreamGridTile` in `ParticipantGrid.tsx`, and the pop-out's `PopoutScreen`. Required, so the
+  compiler names any new call site.
   Each surface **withholds the stream while paused**, and that is load-bearing: the placeholder
   replaces the `<video>` inside the same component, so on resume a fresh `<video>` mounts while the
   `[stream]`-keyed `srcObject` effect does not re-run unless `stream` itself changes — a resumed
-  share would stay black. Every surface has a pause→resume re-attach test.
+  share would stay black. Every surface has a pause→resume re-attach test, `PopoutScreen` included:
+  pause, resume, and see the video re-attach.
 - Current video bandwidth enforcement closes video producers, so these paused-camera and
   paused-share render paths mainly cover older media-plane versions and other pause events.
 - **A paused peer camera renders exactly like camera-off, and that is the design.**
@@ -1229,12 +1319,11 @@ half is in the media-plane rules (Self-Hosted repo) § "Media-rate policer" — 
 - **Reserved pairings.** `AlertTriangle` + `--text-warning-strong` belongs to the owner notice
   strip; a future QoS indicator must not reuse the pair. `--danger` is the eviction dialog's glyph
   only, never label text (it fails AA as text in 9 of the 30 scheme×theme combinations).
-- **Residuals (spec §7 items 7 and 8, renderer half).** On a paused-video path, the PiP window
-  can show a frozen frame for a screen share. A late joiner sees a paused peer camera or screen as a black tile: the consume
+- **Residuals (spec §7 items 7 and 8, renderer half).** A late joiner sees a paused peer camera or screen as a black tile: the consume
   response carries no `producerPaused`, and no plumbing is built for it. A join refused during a
   cooldown on the automatic reconnect path (`resumeAfterReconnect`) tears down through
-  `emergencyCleanup()` with no dialog; only `handleJoinFailure` opens it. The popped-out PiP controls
-  window shows no notice strip, but `toggleMute`'s guard still holds there.
+  `emergencyCleanup()` with no dialog; only `handleJoinFailure` opens it. The call pop-out has no
+  notice strip: its one status line carries the pause text, and `toggleMute`'s guard holds there.
 
 ## Capture lease — renderer side
 
@@ -1249,8 +1338,13 @@ Spec §3.8 (`docs/superpowers/specs/2026-11-09-87-capture-lease-and-resource-bud
   `setJoinError` shows `captureLeaseMessage(reason)`.
 - **`declined` is silent.** The user chose Stay in main's dialog, so no join error is shown.
   The join calls `bumpCaptureDeclined()` and the announcer speaks once.
+- **A leave does not always release.** A plain leave releases the `voice-join` claim unless a join
+  took the call over since the leave began. An abandoned legacy-fallback rebuild does not release by
+  itself. What cancelled it (a leave, a join or `emergencyCleanup()`) owns the lease. A release there could
+  delete the claim of a pending join.
 - **Revocation sets the notice before cleanup and never rejoins.** `captureRevocation.ts` is
-  installed once by `App` (never in the PiP window). On `moved` it runs, in order:
+  installed once by `App`. A pop-out runs no app of its own, so it has no lease client; when the
+  call ends here, `PopoutHost` unmounts and closes every pop-out. On `moved` it runs, in order:
   `setCaptureMovedNotice(true)`, `advanceVoiceActionGeneration()`,
   `setPendingVoiceRejoin(null)`, `voiceService.emergencyCleanup()`, the `capture-revoked` event
   on `captureRevokedEvents`, a release of both claims, then `setCaptureLease('none')`. On
@@ -1290,8 +1384,7 @@ Spec §3.8 (`docs/superpowers/specs/2026-11-09-87-capture-lease-and-resource-bud
   after a join that resolves unjoined, or a declined prompt locks Join Voice. Server
   `voice_move` (`useWebSocketMessages`) and recovery rejoin are not controls and carry
   neither.
-- **`CaptureMovedBanner` sits in `.app` flow directly after `UpdateBanner`, as
-  `{!isPipWindow && <CaptureMovedBanner />}`.** It is inline, not a global overlay, so the
+- **`CaptureMovedBanner` sits in `.app` flow directly after `UpdateBanner`.** It is inline, not a global overlay, so the
   top-layer rules above do not apply. `role="status"`; text is set one frame after
   `document.visibilityState` is `visible`, because a backgrounded connection's
   document reports `hidden` and an announcement there is lost. Dismiss moves focus to the
@@ -1471,7 +1564,7 @@ Regression-locked by the `media-plane connect resilience (#2176)` suite in `voic
 Polling fallback alone does NOT cover a full media-plane restart (nginx 502s both transports); the
 `waitForConnect` ride-through is what survives it.
 
-## ICE-server threading (`voiceService.ts` / PiP)
+## ICE-server threading (`voiceService.ts`)
 
 The control plane mints STUN/TURN per voice join (`services/control-plane/pkg/config/turn.go`)
 and returns it on the join response as `ice_servers`. A client that drops the field has no working
@@ -1505,7 +1598,8 @@ ICE candidate when its network blocks outbound UDP, and the join times out.
   `cleanupMediaAndTransports()` (`:3251`) and `cleanup()` (`:8238`, comment: "Duplicated
   deliberately: `cleanup()` does not call `cleanupMediaAndTransports()`"). A future refactor that
   makes one call the other must keep both null-sites or verify the delegation actually reaches
-  both call graphs.
+  both call graphs. The forced stop after a teardown that threw (`forceStopLocalMedia()`) is a third
+  null-site.
 - **NC-1 — nothing derived from `ice_servers` may reach `console.*`.** No entry object, no
   `urls`/`username`/`credential` string, no object transitively containing one. `logBufferService.ts`
   captures all five console methods into the bug-report ring buffer, which reaches a PUBLIC repo.
@@ -1587,13 +1681,11 @@ consumed. No serializer the pipeline sees emits that shape.
 
 **Layer 2 (defence in depth) — one `no-restricted-syntax` selector in the broad
 `src/renderer/**/*.{ts,tsx}` block of `eslint.config.mjs`.** It is renderer-WIDE; do not scope it
-to `src/renderer/services/voice/**`: `voiceService.getIceServersForPip()` is public on the
-exported singleton, so any component, store, hook or error boundary can import it and log the
-credentialed list one directory over. The selector is a **descendant** match with the sanctioned reducer
-scoped selector was silent. The selector is a **descendant** match with the sanctioned reducer
-carved out BY ANCESTRY —
-`CallExpression[callee.object.name="console"] Identifier[name=/^(iceServers|pipIceServers|getIceServersForPip)$/]:not(CallExpression[callee.name="describeIceServers"] *)`
-— which permits `console.debug('[ice] servers', describeIceServers(list))` while still flagging
+to `src/renderer/services/voice/**`: a component, store, hook or error boundary that comes to hold
+the credentialed list could log it one directory over, where a scoped selector is silent. The
+selector is a **descendant** match: it flags an `iceServers` identifier anywhere inside a
+`console.*` call, with the sanctioned reducer `describeIceServers(…)` carved out BY ANCESTRY, which
+permits `console.debug('[ice] servers', describeIceServers(list))` while still flagging
 `console.debug(describeIceServers(a), rawList)`. An argument-position form (a `>` child
 combinator) leaves many bypasses open: a renamed local, an array index, a destructure, a template
 literal, a `JSON.stringify` wrapper, an array literal, a spread, a one-line forwarding helper. The descendant
@@ -1610,78 +1702,8 @@ selectors to the broad block instead.
 that the EFFECTIVE `no-restricted-syntax` for a nested renderer path is a superset of the broad
 block's (computed via `calculateConfigForFile`, so it catches the placement half of the trap too).
 
-**PiP.** The PiP window builds a third recv transport (`pipVoiceClient.ts`) with its own `Device`
-and `RTCPeerConnection` and never sees `joinData`. The list rides the `create-recv-transport` RPC
-result (`CreateRecvTransportResult.iceServers?`), not `VoiceStateResult`: the RPC already carries
-the other transport parameters and has exactly one consumer, while `VoiceStateResult` is already
-treated as sanitization-sensitive (`sanitizedParticipants`). `PipSignalingProxy` destructures
-`iceServers` out of the SFU's raw reply (`pipSignalingProxy.ts:247`, named `_sfuIceServers` and
-discarded — `Omit` alone erases only at the type level, not at runtime) and attaches the MAIN
-window's list instead, via `voiceService.getIceServersForPip()` (`:257`). `pipVoiceClient.ts` then
-re-normalizes the RPC result through `normalizeIceServers` into a local `pipIceServers` (`:233`)
-before spreading it into its own transport options. NC-1 binds inside the PiP window too — it
-loads the same SPA entry and runs `installLogBuffer()` — so never log `transportInfo` wholesale
-there either.
-
-### PiP channel authentication — the capability IS the channel name
-
-A broadcast channel reaches every same-origin document in the partition. A `concord-pip` channel
-that checks only the message *kind*, never the sender, and replies on the shared channel lets a
-passive listener harvest the credentials when a legitimate PiP opens, lets an unregistered document
-*demand* them, and lets that same document drive `action: leave`. The rules below close all three.
-Do not argue that the channel needs no trust boundary because the intended peer is trusted: the
-guarantee needed is about an arbitrary peer.
-
-- **The token comes from the main process, because no renderer-only path exists.** `localStorage`
-  is readable per-origin; `BroadcastChannel.postMessage` performs StructuredSerialize *without* a
-  transfer list, so a `MessagePort` throws `DataCloneError`; anything placed on a shared channel is
-  read by the listener the fix exists to defeat; and `pipId` is broadcast in `ownership-transferred`.
-  `pip:open` therefore mints `mintPipSessionToken()` (`src/main/pipSession.ts`, 32 random bytes,
-  base64url) onto the `pipWindows` entry.
-- **Two disclosure paths, both frame-proven.** `pip:opened { id, token }` pushes to the main
-  window at window creation (symmetric with `pip:closed`); `pip:session` returns the token to that
-  PiP's **own main frame only** — `resolvePipSender` in `main.ts` reuses the `getOwnedPipWindow`
-  checks and additionally requires `isPipMainFrame`, so the opener frame, another permitted frame,
-  a foreign origin and a frameless sender all get `null`. The opener is refused *because* it
-  already got the push; a second path for the same frame would widen the surface for nothing.
-- **BOTH directions moved to `concord-pip:<token>`, and the token is never placed IN a message.**
-  Putting the token in the RPC envelope, or moving only the *replies* to the private channel,
-  posts the capability on the shared channel and hands it to the very eavesdropper being defended
-  against. Possession of the channel is the proof.
-  `PIP_CHANNEL_PREFIX` survives only as the prefix — **nothing subscribes to or posts on the bare
-  name**, and re-adding a listener there "for compatibility" restores the exact ingress.
-- **The envelope's `pipId` is untrusted decoration.** `handlePipReady` / `handlePipClosing` key the
-  ownership-transfer map off `session.pipId` (the id main bound to the capability), so one PiP
-  cannot hand another PiP's paused consumers back to the main window.
-- **Revocation is structural.** `onPipClosed` calls `revokeSession` *before* resuming consumers;
-  the channel is closed, so a leaked token talks to nothing rather than being checked against a
-  flag at dispatch time. `dispose()` closes every session channel.
-- **The PiP fails closed and never downgrades.** `PipVoiceClient` opens no channel in its
-  constructor; `init()` calls `openSessionChannel()` first and throws
-  `PiP session capability unavailable` when the bridge is missing, the invoke rejects, or the
-  answer carries no string token. `sendRpc` rejects on a null channel. There is deliberately no
-  fallback to the shared name. The availability cost to a legitimate PiP is nil — the same
-  main-process code path that created the window minted the token — and the window stays
-  interactive and closable, so a refusal withholds media, never the close button.
-- **The main renderer subscribes SYNCHRONOUSLY.** `usePipSignalingProxy` registers `onPipOpened`
-  and buffers into `pendingSessions` *before* awaiting the `voiceService` dynamic import, draining
-  the buffer when the proxy is constructed. A push dropped while that import is in flight would
-  leave that PiP indistinguishable from an arbitrary document for its whole life.
-- **NC-1 extends to the token.** It names the channel, so logging it publishes the session. The
-  renderer-wide selector's alternation covers `getPipSession` and `pipSessionChannelName` — both
-  distinctive; the bare local `token` is deliberately not listed, because a renderer-wide selector
-  on that name would be noise. Note the residual: the capture-time `PATTERNS` scrub has no entry
-  matching a 43-character base64url token, so layer 1 does **not** cover this secret the way it
-  covers a TURN credential. Locked by `tests/unit/services/pipSessionAuth.test.ts` (the three
-  exploits, inverted), `tests/unit/main/main.test.ts` § `pip:session`, and
-  `tests/unit/main/pipSession.test.ts`.
-
-**What this still does not defend against.** A compromised MAIN renderer frame (it holds every
-token, and already holds `voiceService` itself); a compromised PiP main frame (its own capability
-is genuine, and `action: leave` remains available to it by design); and anything reachable from
-main-process compromise. `MockBroadcastChannel` cannot express these properties — it never
-delivers to a third document. Use
-`tests/helpers/fanoutBroadcastChannel.ts` for any future assertion about who can overhear what.
+**A pop-out has no ICE path.** It builds no transport, so the list never leaves the main document
+(§ "Call pop-out"). Do not hand it to a second document.
 
 Media-plane side: `iceSelectedUdp`, `iceSelectedTcp`, and `iceTerminalWithoutConnect` live on
 `MetricsSnapshot` only (`services/media-plane/src/lib/mediaMetrics.ts`), never
@@ -1692,6 +1714,193 @@ relayed source address before the SFU ever sees it — server-side "relayed sess
 not implementable. See the "TURN relay allocation proof"
 subsection in `docs/runbooks/deploys.md` for how to prove a
 relay actually allocates, independent of this client-side attribution.
+
+## Call pop-out
+
+The call pop-out only displays the call (ADR-0053). The main document keeps the connection, the
+decryption and all audio, and React portals render cards, camera video and screens into a child
+window. Spec: `docs/superpowers/specs/2026-12-23-pip-call-popout-design.md` §3.5, §3.6, §3.8. Main's
+half (admission, bounds, teardown): [`electron.md`](electron.md) § "Call pop-out window". Engine
+contract: the child-window row of the Platform-behavior register above. There is one `call`
+pop-out, and one `screen-<userId>` pop-out per remote sharer. The id uses the user, not the
+producer: a codec change replaces the producer, and a producer id would let a second click open a
+duplicate window.
+
+**Window and portal rules** (`services/voice/popoutWindows.ts`, `components/Voice/PopoutHost.tsx`):
+
+- **`PopoutHost` mounts in `AuthenticatedLayout` beside `<AudioOutputs />`**, under the same
+  `isInVoice` test and in its own `ErrorBoundary`, so a route change does not end the pop-out. It
+  closes every window when it unmounts. An ordinary reconnect keeps the windows open. An internal
+  rebuild (`retryResumeAfterOwnershipRefusal` or `engageLegacyFallback` in `voiceService.ts`) leaves
+  and rejoins the call, so every pop-out closes and the user opens it again. Portal events bubble
+  through the React tree, so give no ancestor a key or click handler.
+- **Open from the click handler, never from an effect**, and only with the empty URL. A refused
+  open returns `null`: show the refusal text through `setVideoSlotError`.
+- **"Show Pop-Out" replaces the window: close it, then open it again in the same task.** A page
+  script cannot bring its own window forward. `focus()` from the opener moves no OS focus on
+  Linux, Windows or macOS (probe row P24), and a new window always comes up in front. Do not add a
+  timer or a "show" channel for this.
+- **Attach one `pagehide` listener to the child in the same task as the open.** On `pagehide`,
+  unmount the portal and call `close()`. Ignore it from a window that is no longer the current one
+  for its id.
+- **Check `child.closed` before each use of a stored window.** Electron does not promise `pagehide`
+  after `destroy()`. `PopoutHost` filters closed windows only when it renders, so a window that main
+  destroyed with no `pagehide` leaves its portal until the next render. Its entry and style mirror
+  stay until the next Pop Out click for that window or the end of the call. It shows and plays nothing.
+  Until that render, the tiles of that window also keep their last render-state report, so a camera or
+  screen it showed can stay unpaused while the main window is hidden. This costs bandwidth and decode
+  only. The probe's information row "pagehide events the opener heard for a destroyed child" reads 1 on
+  Windows x64, macOS arm64 and Linux x64 (Electron 45.7.0), so the event arrives on all three and the
+  case is not known to happen.
+- **Mirror every attribute of `<html>`** (theme, font, contrast, motion and the inline `style`)
+  **and every stylesheet in `<head>`**, and keep both live with `MutationObserver`. Without the
+  mirror a theme or font change leaves the open pop-out on the old one.
+- **Take `document`, observers and timers from the child's own window.** Never use
+  `requestAnimationFrame`, which belongs to the hidden opener, and never `instanceof HTMLElement` on
+  a child element.
+- **`PopoutScreen` is the fifth screen-share surface.** It takes the required `remotePaused` prop
+  and withholds the stream while paused (§ "All FIVE screen render surfaces" above). When a receive
+  consumer fails closed because its decrypt transform cannot be verified, `dropClosedConsumerStream`
+  (`voiceService.ts`) removes its stream from the participant. If it was a watched screen share, the
+  share is also tuned out: the main window shows it as available again, and neither the pop-out nor
+  the main window stays on "Loading {name}'s screen". A tune-in that ends with no consumer (the
+  server refused it, or it failed closed during setup) records no tune-in. `tuneInToScreenShare`
+  offers the share again if it is still live. Paired shared sound that arrives after a tune-out is
+  closed, unless another screen share of that user is tuned in (`consumePairedScreenAudio`): a sharer
+  who replaces the picture meanwhile (a codec or layer swap) keeps the sound on the replacement.
+  The replacement can ask for the same paired sound while the first request is in flight. The media
+  server answers a repeat consume of one producer on one transport with the consumer it already made.
+  `consumeProducerImpl` returns when it already holds that consumer id, before its cancelled check. Do
+  not build that consumer again, because its mid would be added twice. Do not send `close-consumer` for
+  it, because that would end the first request's media.
+- **No menu, tooltip component, toast or second portal inside a pop-out.** They mount on the main
+  document. Use `title`.
+- **No new store.** Window state lives in the `popoutWindows` service, read through
+  `useSyncExternalStore`.
+- **UI text says "pop-out", never "PiP".** Entry points are hidden unless
+  `typeof electron?.pip?.setAlwaysOnTop === 'function'`. The call bar also hides them until the
+  call is `connected` or `reconnecting`: `App` mounts `PopoutHost` only then, and a window opened
+  earlier would be empty, with nothing to close it if the join fails.
+
+**Shortcuts.** Key presses in the child do not reach the main document's listener. The pop-out's own
+`keydown` listener handles `toggle-mute` and `toggle-deafen` only, through
+`keyboardShortcutService.matchesCombo`, and calls the same guarded `voiceService` handlers as the
+buttons. Do not forward the event to the main document's handlers, which `useVoiceShortcuts`
+(`hooks/ui/useKeyboardShortcuts.ts`, mounted from `AuthenticatedLayout`) registers: the pop-out has
+already handled the key, so forwarding it would toggle twice.
+
+**Leave.** Both Leave buttons, in the main window and in the pop-out, use `leaveVoice()`
+(`components/Voice/voiceControlActions.ts`), which only calls `voiceService.leaveChannel()` and adds
+nothing of its own. The fallback is in `leaveChannel()` (helpers `cleanupForLeave`,
+`settleLeave`, `endCallAfterFailedLeave` and `forceStopLocalMedia`). When a plain leave (not
+`internalRebuild`, not `switchingCall`) or an `internalRebuild` leave fails, it stops the sound loops
+and ends the call locally with `emergencyCleanup()`, so the camera, microphone and screen capture
+stop. Only a failed `switchingCall` leave is left to its caller, which is the join it runs in.
+`emergencyCleanup()` disconnects the socket and resets the store in a `finally`, so both happen also
+when an earlier teardown step throws. The error then still propagates, and the capture lease release
+after that block does not run. If `emergencyCleanup()` throws, the fallback logs that error once. It
+then runs a forced stop (`forceStopLocalMedia`) and resets the store. The forced stop first
+invalidates captures that are still in flight, so a late `getUserMedia` result is not adopted. It then stops the tracks of the local
+microphone, camera and screen streams, stops the screen-audio capture host, removes the live settings
+subscriptions, closes the send transport and both receive transports, clears the producer and consumer
+maps and the ICE servers, and disconnects the socket. The subscriptions must go, because one of them
+could capture the microphone again. The maps must go, because a producer left in them makes the next
+call's camera or screen button do nothing. `cleanupMicState` stops the microphone before it writes to
+the store, so a store write that throws leaks no capture. The same forced stop runs when the teardown of a failed join throws (`tearDownPendingJoin`). On both paths the
+capture lease stays held, because the rest of the teardown was skipped. No step of the fallback can
+throw, so the first error is always rethrown, and the button's handler logs it. The fallback also
+covers the tray's Leave, the leave after channel access is revoked and the leave after an age
+restriction. Do not add a second fallback in a caller.
+
+No automatic rebuild may start while a plain leave is in its cleanup (`plainLeavesInFlight` counts
+those leaves). `retryResumeAfterOwnershipRefusal` returns at once then. Without this, a reconnect
+failure during the leave rejoined the call that the user had left. `emergencyCleanup()` also clears the
+rebuild intent (`legacyRebuildIntent`), so a rebuild that is waiting does not rejoin a call that ended.
+
+The fallback is skipped in two cases only. In the first, a join took the call over since the leave
+began (`joinTakeovers` changed). That join got the capture lease and settles the call itself. In the
+second, the leave is an `internalRebuild` leave and an emergency cleanup ran to its end since it began
+(`emergencyCleanupsCompleted` changed). That cleanup already ended the call and decided the lease: the
+sustained-outage teardown keeps it for its rejoin. A plain leave still runs the fallback then, and
+releases the lease. `emergencyCleanup()` advances `emergencyCleanupsCompleted` as its last statement,
+after the lease decision. An emergency cleanup that threw part way does not count. The fallback then
+still runs for the rebuild leave, because that cleanup may not have stopped capture or decided the
+lease. Do not use `emergencyCleanupGeneration` for this skip. `emergencyCleanup()` advances it as its
+first statement, to cancel the stages of a join in flight.
+
+Do not skip the fallback for a ring with no call in the store. Such a ring does not
+prove that another leave ended the call: it is also possible while a join connects, and after a rebuild leave that kept the lease, so a skip could
+leave the lease held or the store on `connecting`. A failed leave therefore drops a ring that arrived
+during it, as a successful plain leave does. The fallback stops every sound loop, so a late one also
+stops the ringtone of that ring. In all other cases the fallback still runs after another
+leave has ended the call. This is safe, because `emergencyCleanup()` is idempotent. It is also
+necessary: it stops capture and releases the lease when the other path did not.
+
+A newer join that still waits for the capture lease decides first. The fallback waits until that join
+settles, and runs only if the join did not take the call over. Do not run it at once:
+`emergencyCleanup()` would cancel that join. A leave that itself cancelled the join in flight does not
+wait. A plain leave that succeeds releases the capture lease through the same rule: not when a join
+took the call over, and only after an undecided join settles. What leaves owe is kept as a list
+(`afterUndecidedJoin`), so two leaves over one undecided join are both settled. The list also holds a
+legacy-pipeline rebuild that was asked for during a join (§ E2EE).
+
+`endCallAfterFailedLeave` keeps a `joinError` that is in the store when it runs (for example the capture
+lease text). It reads the message before `emergencyCleanup()`, whose reset clears it, and sets it again
+at its end, also after the forced stop. So the message survives in both orders: when the fallback waited
+for the join, and when the join was refused first and the leave's cleanup failed afterwards. A plain
+leave that succeeds still clears it through `reset()`. `captureDeclinedSeq` is not kept across the
+fallback's reset, so a declined lease and a failed leave cleanup in the same window can make a declined
+soft-disconnect rejoin look successful and clear its prompt. No trigger is known.
+
+A leave of any kind that a join overtook returns after its cleanup. It leaves the store, the sounds and
+the voice-member list to that join. Do not reset the store there: the reset hid a later failure of that
+join from the join's own recovery.
+
+Only a `switchingCall` leave (a direct switch or a `voice_move`) marks its socket, in
+`switchedFromSockets`. A server close (`io server disconnect`) of a marked socket does not run
+`emergencyCleanup()`, because that would cancel the join. The leave already ends that session, and the
+server can close the socket during the leave when it revokes a temporary channel grant. A plain leave, a
+rebuild leave and the new call's own socket are unchanged. The server still authorizes the join that
+follows. After such a close the send transport stays open, and the leave can wait behind a `produce()`
+whose ack cannot come, until the 10 s `emitAsync` timeout. The microphone stops at once. A camera or
+screen capture can stay live for up to about 10 s, but nothing is sent, because the socket is closed.
+
+**Visibility.** A surface SHOWS a source when its element intersects the viewport and its OWN
+document is visible. Pause for `visibility` only as follows, or video freezes in a pop-out while the
+main window is hidden:
+
+| Source | Pause for `visibility` when |
+|---|---|
+| Camera, at least one surface known | no known surface shows it |
+| Camera, no surface known | the main document is hidden |
+| Screen | the main document is hidden and no screen surface shows it |
+
+- `useRenderStateReporter` reads `visibilityState`, `visibilitychange`, `IntersectionObserver` and
+  `ResizeObserver` from `el.ownerDocument` and its `defaultView`, and falls back to the globals when
+  one is missing.
+- **A `role` change re-reports in place and does not deregister the tile.** The reporter keeps `role`
+  in a ref and calls `setRemoteVideoRenderState` again; it does not call `removeRemoteVideoTile`. Do
+  not add `role` to the registering effect's dependencies. A share that starts changes a camera
+  card's role from `grid` to `thumbnail`. With the main window hidden that card can be the camera's
+  only surface, so deregistering it for a moment pauses and resumes the camera. The re-report waits
+  until the `IntersectionObserver` has answered once, because a default `visible: false` can pause the
+  camera too.
+- The screen rule runs on `visibilitychange`, on a screen render-state report, on a screen tile
+  removal and when a screen consumer is created. So a share tuned in while the main document is hidden
+  and no surface shows it starts paused. The `ignis` and `stream-mute` pause reasons are separate and
+  do not change.
+- **Mount the video first, or it deadlocks.** The card mounts its laid-out `<video>` and its
+  reporter as soon as the stream exists, with the avatar on top until the first frame. If it waits
+  for a frame, a camera that starts while the main window is hidden is never reported as shown, so
+  it stays paused and the frame never arrives. `PopoutScreen` covers its `<video>` the same way.
+- Layer demand uses the main window's pixel ratio, so a pop-out on a sharper display may get a lower
+  layer. This affects quality only.
+
+**Audio never moves.** Remote audio plays from `AudioOutputs` in the main document. Every pop-out
+`<video>` is `muted` and takes only `videoStream` or `screenStream`. Pop-out code creates no
+`<audio>` element and no `AudioContext`, and opening or closing a pop-out adds or removes no pause
+reason on any audio consumer. Break any of these and a voice doubles, drops or changes volume when a
+window opens.
 
 ## Casting eligibility toggles (`supportSvc` / `supportSimulcast`)
 
@@ -1707,7 +1916,13 @@ VP9 as a single stream when SVC is off. **Screenshare simulcast is server-gated*
 3-layer simulcast **only** when the media-plane's `screen-layering-gate` has flipped
 the client `screenLayeringEnabled` flag on; AV1/VP9 screen uses SVC when `supportSvc` is enabled
 and otherwise stays on the same codec as a single stream; and AV1+simulcast stays structurally
-unreachable. A `supportSimulcast` flip reproduces screen (via
+unreachable. **With SVC on, a VP9 screen is always `L1T3` (temporal layers only), whatever the
+stored `scalabilityMode` says.** Keep this for the `motion` content type too: its encoder does start with
+several spatial layers, but a later change to screen content on the same producer stops it. libvpx refuses a screen-content VP9 stream with more than one spatial layer
+("Flexible mode is required for screenshare with several spatial layers"). The encoder never starts,
+no JavaScript error appears, and viewers get a black picture with working sound. Measured in
+Electron 45 (Chromium 156) on Linux and macOS: `L3T3_KEY` and `L2T3_KEY` encode 0 frames, `L1T3`
+encodes every frame, for profiles 0 and 2. VP9 camera and AV1 screen keep their spatial layers. A `supportSimulcast` flip reproduces screen (via
 `fastReproduceScreen`, `stopTracks:false`) only while the gate is enabled. See
 the media-plane rules § "Screen layer-selection gate".
 
@@ -1759,58 +1974,23 @@ the media-plane rules § "Screen layer-selection gate".
   (E2EE structural); disabling SVC leaves the selected codec intact and publishes it as single-stream.
 - **All screen render surfaces MUST report demand.** Simulcast screen consumers seed at spatial
   layer 0 and ramp UP only on reported render-size demand, so EVERY surface that renders a remote
-  screen `<video>` — `VoiceStage`, `StreamBar`, `ParticipantTile`, and the tile-view
-  `StreamGridTile` — reports via `useRenderStateReporter({ source: 'screen', … })`; an unwired
+  screen `<video>` — `VoiceStage`, `StreamBar`, `ParticipantTile`, the tile-view
+  `StreamGridTile`, and the pop-out's `PopoutScreen` — reports via `useRenderStateReporter({ source: 'screen', … })`; an unwired
   surface leaves the viewer stuck at the lowest layer (blurry). Tile-shaped surfaces
-  (`StreamBar` thumbnails, `StreamGridTile`) route through the shared `useScreenTileVideo`
+  (`StreamBar` thumbnails, `StreamGridTile`) and `PopoutScreen` route through the shared `useScreenTileVideo`
   hook, which bundles the reporter wiring with the `<video>` srcObject lifecycle so a new tile
   surface cannot forget the demand report — prefer it for any new screen tile. `removeRemoteVideoTile` emits a
   `visible:false` demand on **last-surface** unmount so a torn-down tile does not pin the gate/layer
-  (screen-only; camera routes hidden-ness through the pause coordinator). The **PiP window** is a
-  separate socket-less `BrowserWindow`, so its screen demand cannot use `useRenderStateReporter`
-  directly — `ScreenPipContent` reports render-size via a `set-preferred-layers` RPC over the
-  PiP→Main `BroadcastChannel` proxy, addressed to the **PiP's own** consumer id (never the main
-  window's paused consumer) via `emitPreferredLayersForConsumer`.
-- **PiP teardown owns remote resources.** `PipVoiceClient.dispose()` is single-flight:
-  the proxy normalizes the media plane's create-transport `id` into the PiP contract's `transportId`.
-  Disposal snapshots that receive-transport ID and the PiP-owned consumer IDs, issues acknowledged
-  `close-consumer` RPCs concurrently, awaits every outcome before `close-recv-transport`, and always
-  completes local consumer/transport teardown, consumer-map clearing, pending-RPC cancellation, and BroadcastChannel
-  close even when a remote close errors or times out. The in-flight `create-recv-transport` RPC is
-  the sole pending request preserved through disposal: a late acknowledgement is closed by ID without
-  constructing a local transport. A `voice-ended` broadcast is the exception to acknowledged remote
-  cleanup: mark the proxy unavailable and cancel in-flight signaling before notifying the component;
-  an existing or subsequent disposal then finalizes locally without RPC timeouts because the main
-  voice/socket teardown is already the server cleanup backstop. Native
-  `BrowserWindow` destruction is graceful: each PiP installs a `beforeunload` guard that calls
-  `preventDefault()` and uses `Reflect.set(event, 'returnValue', false)` for Electron's required legacy
-  veto signal, awaits the memoized disposal, and requests one retried close that the guard allows.
-  React effect cleanup must also synchronously observe the
-  disposal promise so a future rejection cannot become unhandled. A full app quit or update install
-  is the deliberate exception: after `isQuitting` is set, the main process force-destroys PiP children
-  so their renderer guards cannot veto shutdown; the closing main media socket remains the server
-  cleanup backstop.
-- **PiP consumers are E2EE fail-closed.** Because the PiP owns its consumers it owns their
-  decryption: `PipVoiceClient` creates a decrypt-only E2EE Worker and attaches the decrypt transform
-  inside `consume()` via `ConsumerOptions.onRtpReceiver` — never after `consume()` resolves, which on
-  Chromium >=149 leaves the transform empty while ciphertext reaches the decoder. `mic`, `camera` and
-  `screen` are all encrypted, so all three go through it. Frame keys come from the main window over
-  the existing proxy (`get-frame-key`); the initial key is provisioned before `resume-consumer` and a
-  typed Worker miss re-requests the exact `(keyVersion, keyId)`. A missing key is safe — the Worker
-  drops undecryptable frames and never enqueues them — but an unattached or bypassed transform is
-  not: `consume()` returns `null`, closes the local consumer and issues `close-consumer`, so the tile
-  stays silent/black rather than playing ciphertext. The bypass probe reuses the shared
-  `decideBypassProbeAction` — and the attach itself reuses `buildDecryptCreationAttach` — so PiP and
-  main-window policy cannot drift; its timers are cancelled
-  synchronously in `dispose()`, and the Worker is sent `destroy` and terminated so key material does
-  not outlive the window.
+  (screen-only; camera routes hidden-ness through the pause coordinator). A pop-out surface reports
+  the same way: it renders the main document's own consumer, so there is no second consumer to
+  address or tear down (§ "Call pop-out").
 - **Gate-triggered screen reproduce is serialized.** The `screen-layering-gate` handler and the
   `supportSimulcast`-flip both route through `scheduleScreenLayeringReproduce()` (in-flight/pending
   latch mirroring `scheduleCameraLayeringReproduce`), so rapid gate edges or a toggle-vs-gate race
   coalesce into one queued reproduce instead of overlapping fire-and-forget `fastReproduceScreen()`
   calls.
-  `scalabilityMode` stays `'auto'` (no depth
-  picker — two switches only). Helper copy (`Settings/castingCopy.ts`) is a pure function of
+  The stored `scalabilityMode` stays `'auto'` (no depth picker — two switches only); a VP9 screen
+  overrides it with `L1T3`. Helper copy (`Settings/castingCopy.ts`) is a pure function of
   `(preferredVideoCodec, supportSvc, supportSimulcast)` that makes the SVC↔simulcast codec
   exclusivity explicit (AV1/VP9 = SVC-only, H264/VP8 = simulcast-only); a codec-inert toggle stays
   **ON + interactive** with "applies if you switch" copy — never disabled.
@@ -1864,8 +2044,16 @@ ceiling (free `62_208_000` px/s = 1080p30) on `VideoAxisLimit`, composed with th
   focusable and the option stays listed and announced unavailable. `aria-disabled` on a native
   `<option>` does not block the pick. **The 🔒 Premium marker has two behaviours, on purpose.**
   Native is disabled because `'source'` is the default, so leaving it selectable reopens this
-  bug. An over-cap fps option stays selectable and snaps back, revealing the upsell chip.
+  bug. An over-cap numeric fps option (such as 60) stays selectable and snaps back, revealing the
+  upsell chip. Native fps is disabled, for the reason in the next bullet.
   Do not "fix" the difference in either direction without revisiting both.
+- **Native frame rate follows the same pattern in Settings.** When the display refreshes faster than
+  the tier ceiling, the Native fps option is disabled and `effectiveScreenFrameRate` (derived, never
+  written) shows the ceiling in the select, the hint and the bitrate recommendation. Left selectable,
+  Native would promise the display's rate, which the capture never keeps. The ceiling is then always
+  offered as its own option, because an odd one (22fps on a 2560×1080 display) is on no fixed step.
+  `'source'` fails open here too while display info is pending. The picker has no Native fps option:
+  a saved Native (0) is clamped there as 60, the rate the capture requests.
 - **Hydration-aware fail-open — one shared gate:** EVERY clamping seam derives the stream axis
   from `effectiveStreamAxis(sub)` (`videoLimits.ts`), which returns a native (fully-open) axis — fail
   OPEN — when the entitlement is not authoritative: the pre-hydrate window (`!hydrated && !degraded`) OR
@@ -1875,6 +2063,10 @@ ceiling (free `62_208_000` px/s = 1080p30) on `VideoAxisLimit`, composed with th
   about). The two destructive `VideoConfigSection` snap-backs additionally gate on `hydrated` directly so
   they never persist a downgrade pre-hydrate. A **degraded FREE** user IS still clamped (the free floor is
   preserved through a degraded reconnect), closing the monetization escape; premium/native is a no-op.
+  **The capture has one narrower rule.** Pre-hydrate, `voiceService.clampScreenToEntitlement` reads the tier
+  that admitted the voice session (`media_entitlements.tier` in the join response). A session admitted as
+  `free` gets the free floor at once. Any other tier, or none, keeps the fail-open. The picker and Settings
+  do not read it, so in that short window a free user can see a higher value than the capture uses.
 - **Degraded reconnect preserves the last-known tier:** `subscriptionStore.hydrate()` fails
   CLOSED to FREE only on a FIRST-LOAD failure (`!hydrated`, no authoritative prior value); on a RECONNECT
   failure (`hydrated`) it PRESERVES the last-known-good entitlement and only flips `degraded`, so a
@@ -1914,9 +2106,8 @@ would accept.
   "harmonize" the two by adding a gate to this one.
 
 - **Server upload ceiling seam:** `resolveAttachmentLimit` accepts `serverMaxUploadBytes` and
-  branches on it, but no call site passes it yet, because `EffectiveAttachmentBytes` has no
-  production caller and `media/handlers.go` cannot resolve the server tier before `MaxBytesReader`
-  (`channel_id` is in the multipart body). A **negative** value is a real sentinel meaning
+  branches on it. `MessageInput` passes it for channels, with the selfhost sentinel already mapped to
+  `PREMIUM_ATTACHMENT_BYTES`. A **negative** value is a real sentinel meaning
   unlimited (selfhost) — `entitlements.go` and the header of `utils/policy/serverEntitlements.ts`
   both say so — but `resolveAttachmentLimit` deliberately treats it as *absent* and falls back to
   the user axis. A caller that supplies it must translate the sentinel to a real byte ceiling
@@ -1931,18 +2122,22 @@ would accept.
   single-shot uploads, and that path still has the whole-file transient. Deleting the ceiling would
   remove the bound exactly where it is load-bearing — on every server without chunked upload.
 
-  `AttachmentLimit.source` therefore stays a **union**, `'entitlement' | 'legacy-upload-path'`,
-  and does not collapse to a single value. The two branches say different things to the user: one
-  is "your plan allows this much", the other is "this server cannot carry more". A plan upgrade
-  moves the first and cannot move the second, so the copy must not conflate them.
+  `AttachmentLimit.source` therefore stays a **union** and does not collapse to a single value. The
+  branches say different things to the user: `'entitlement'` is "your plan allows this much",
+  `'server-setting'` is "the operator of this self-hosted server chose this", and
+  `'legacy-upload-path'` is "this server cannot carry more". A plan upgrade moves only the first, so
+  the copy must not conflate them.
+
+  A self-hosted operator's limit (`customizedSettings` in the server capabilities) **replaces** both
+  plan axes, up or down. It survives a failed capabilities poll and clears on a server switch.
 
   `AttachmentLimitInput.chunkedUploadSupported` is **required, not optional-defaulting**. An
   optional boolean defaulting to `true` would silently un-clamp every caller that forgot it;
   required means `tsc` names every seam that has to decide, and the fail-closed default lives at
   the one place that reads the capability.
 
-  `MAX_DECRYPTABLE_ATTACHMENT_BYTES` on the download side is sized to the **premium entitlement
-  plus chunked envelope overhead**, because that path faces bytes the server already holds and the
+  `MAX_DECRYPTABLE_ATTACHMENT_BYTES` on the download side is sized to the **largest limit a
+  self-hosted operator can set (4 GiB) plus chunked envelope overhead**, because that path faces bytes the server already holds and the
   chunked format produces files above the upload ceiling. Invariant: **upload ceiling ≤ download
   capability** — never size the download guard to the upload ceiling.
 
@@ -2223,7 +2418,8 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
 - Context isolation is ON — all IPC through preload bridge only
 - No `@electron/remote`, no `nodeIntegration: true`, no `eval()`
 - No `dangerouslySetInnerHTML` without sanitization
-- No `shell: true` in `child_process`
+- No `shell: true` in `child_process`, and no `exec()` or `execSync()` (Semgrep rule `concord-injection-shell`)
+- Use `child_process` only in the reviewed files that the Semgrep rule `concord-injection-child-process-module` lists. Add a file to that list in its own reviewed PR, before the code that needs it: PR checks read the rules from `main`, at the commit that `required-pr-build.yml` pins
 
 ## Styling
 
@@ -2233,7 +2429,8 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
   not render — a silent visual defect, not a fall back to a sensible default.
   `desktop/tests/unit/styles/css-var-references.test.ts` fails the build on any such
   reference that carries no usable fallback; its sibling `design-tokens.test.ts` checks the
-  inverse, that every *declared* token exists in all 32 blocks. Never silence a failure by
+  inverse, that every token in its `ALL_23_TOKENS` list exists in all 32 blocks. A token that no
+  theme changes (`--font-stack-*`, `--bg-atmosphere-*`) is declared once, in the base `:root`. Never silence a failure by
   adding a literal fallback — a fallback on an undefined token hides this class, because the
   declaration still paints and the eye never flags it.
 - **A foreground and its background move together, or not at all.** Resolving a `var()` proves
@@ -2361,6 +2558,11 @@ first case leaves from the bottom, remounts at skeleton heights, and grows.
   on the control's own fill, so on an accent-filled selected state it needs a `--bg-*` band deeper
   than its `outline-offset` to put its inner edge on a measured surface (`--on-accent` misses 3:1
   against the accent in 7 blocks).
+- **Form controls are native elements themed once, in `styles/controls.css`** (select, checkbox,
+  radio, slider, time, number, progress). Its selectors are `:where()`, so any component class wins.
+  Component CSS sets only size and position; `accent-color` or `appearance: auto` anywhere fails
+  `tests/unit/styles/controls.test.ts`. An open select list is part of the page, and
+  `utils/ui/selectPickerGuard.ts` keeps its keys and its dismissing click from the page behind it.
 - BEM naming for complex components
 - Prettier: 100 char width, single quotes, trailing commas, 2-space indent
 
@@ -2498,6 +2700,7 @@ The user-selectable application font is governed by a single pure resolver and a
 - **Two modes:** `fontMode: 'one' | 'area'`. **One Font** applies the `appFont` pick everywhere. **Font by Area** sets four areas separately: **Messages** (`.message-list` and its empty/loading state `.message-list-empty`, which renders with no `.message-list` ancestor — server chat, DMs, voice text chat), **Headings** (every `--font-display-stack` site outside the two regions: titles, section and modal headers, primary buttons, initials), **Navigation** (`.layout-server-bar`, `.layout-folder-bar`, `.layout-channel-panel`, `.layout-member-space`) and **Interface** (everything else). **The Interface area and the One Font pick are the same key, `appFont`**, so switching modes never changes body text; the per-area keys `fontHeadings`/`fontNavigation`/`fontMessages` persist while in One Font and are simply not applied. Overlays and the message composer sit outside the regions and follow Interface/Headings. `ui/Modal`, `ContextMenu`, `MemberProfileCard` and `UserProfileModal` portal to `ModalPortalHostContext ?? document.body` (the host keeps them inside a top-layer settings dialog). **An overlay rendered in place inside a region inherits that area's font — `position: fixed` does not change DOM ancestry — so portal any new one.** Design: `docs/superpowers/specs/2026-09-23-2366-layered-fonts-design.md`.
 - **Resolver (source of truth):** `resolveFontLayers` in `src/renderer/utils/ui/effectiveFont.ts` is pure (no DOM/store) and returns `{ interface, headings, navigation, messages, brand, pickerLocked, lockReason }`. It wraps `resolveEffectiveFont`, which still owns Interface precedence: **Dyslexic Support > explicit user pick > theme-bundled font > app default**. Dyslexic Support sets every layer, `brand` included, to OpenDyslexic. **`'default'` on every area means "Match Interface", and the picker says exactly that.** The Interface list opens with two defaults: **Theme Default** (`'default'`, dynamic — the theme's bundled body font where it has one via `SCHEME_FONTS`, else Source Sans) and **Concord Voice Default** (`CONCORD_DEFAULT_FONT` = `'sourcesans'`, the base fonts kept on every theme). Headings match Interface through `headingsMatchingInterface` in BOTH modes: an explicit Interface pick drives headings; Concord Voice Default drives them to `'concord'`, a Headings-only derived value (`HeadingsFontId`) that pins the brand display face Droidiga through `--font-stack-concord`, Agency's Atkinson display face included; a theme-bundled font is a BODY font and never reaches them, so Interface on Theme Default leaves headings on the theme's display face. Navigation and Messages stay `'default'` in One Font and inherit, so their text follows Interface and their headers follow Headings. Font by Area: each area is its own key, and an explicit pick overrides the match. **Labels name the setting they follow**, never a vague "Match the app" that names no setting a user could find, and a Headings default follows the Interface pick in both modes. The picker previews each default in the face it applies, and `headingsMatchingInterface` is exported so the preview and the resolver share one rule. Q1 (`themeVsUser`) and Q2 (dyslexic-off restore) are parameters, not branches scattered across the UI.
 - **Single sink, one attribute per layer:** one `settingsStore` subscriber over `(appFont, dyslexicSupport, colorScheme, fontMode, fontHeadings, fontNavigation, fontMessages)` makes ONE `resolveFontLayers` call and `applyFontLayers` writes `data-appfont` (Interface — the name is kept because existing rules and tests key on it), `data-font-headings`, `data-font-nav`, `data-font-messages` and `data-font-brand` on `<html>`. Do NOT add another font DOM write anywhere — dyslexic/theme/mode feed the **resolver**, not the DOM.
+- **`appearance.backgroundAtmosphere` follows the same contract** as the font and tray keys: flat, a `setBackgroundAtmosphere` setter the draft layer calls by name, in the blob at `v: 1`, NOT applied on pull. Its layer (`components/Layout/Atmosphere.css`) paints OVER the text, so it moves muted text, link and focus-ring colours toward `--text-primary` to pay for that. `contrast-pairs.test.ts` sees neither; `link-contrast.test.ts` composites the layer over those pairs in every theme block. Status and accent colours are not moved, because they are also button fills, so they lose a little contrast while the layer is on.
 - **Rehydration validates font state.** The persist `merge` passes appearance through `sanitizeFontSettings`: any unknown font id (in `appFont` or the three area keys) falls back to `'default'` and any unknown `fontMode` to `'one'`. Without it a corrupt stored `appFont` would count as an explicit pick and displace a theme-bundled font. The new keys need no `migrate` step because `merge` spreads persisted appearance over the defaults.
 - **CSS — every font rule sits on `body` or a region root, never on `:root`.** The 32 theme blocks declare their tokens on `<html>`, and a declaration on a descendant beats an inherited value with no specificity comparison at all. Each selectable face has ONE stack variable (`--font-stack-<id>`) declared inside the base `:root {` block — derived, not themed, and never a new `:root {` block (the design-tokens drift guard counts them). `--font-stack-concord` is the one stack with no selectable id: it serves only the derived Headings value `'concord'`. Rules at the end of `styles/index.css`: `[data-appfont='<id>'] body { font-family }`, `[data-font-headings='<id>'] body { --font-display-stack }`, and one rule per id for `[data-font-nav='<id>'] :is(<four region roots>)` plus `[data-font-messages='<id>'] :is(.message-list, .message-list-empty)` that sets BOTH `font-family` and `--font-display-stack`, so an area's own font covers its headers, author names and initials too. `'default'` has no rule on any layer. Do not reintroduce a `:root[data-appfont=…]` rule: at (0,2,0) it only TIES `[data-scheme='…'][data-theme='light']` and depends on staying last in the file (moving it breaks half the theme/mode combinations). The body font is set on `body` rather than through `--font-body-stack` for the same tie.
   - **Themed scope roots re-declare the display stack, so the rules name them.** `useUserThemeScope` puts `data-scheme`/`data-theme` on another user's profile surface (profile card and modal, popover, DM profile, voice tile), which re-matches a (0,2,0) theme block and re-declares `--font-display-stack` on that element — beating the value it would inherit. The headings rule therefore also targets `body [data-scheme]` (0,2,1) and each area rule its `[data-scheme]` descendants (0,3,0), so an area still beats Headings inside its region. The viewer's font is a reading preference; the viewed user's theme supplies colours only, and keeps its display face only when the viewer has no pick.
@@ -2507,7 +2710,7 @@ The user-selectable application font is governed by a single pure resolver and a
   - **The one deliberate survivor** is `SSOButton.css`, which keeps `'Roboto'` because Google's Sign-In branding mandates it. It carries a comment saying so; do not "fix" it to `inherit`. Everything else still hardcoding a family is monospace/code (invite codes, diagnostics, version strings), which correctly does not track the body font.
 - **Theme-bundled fonts:** a scheme may bundle a body font via the `SCHEME_FONTS` map in `effectiveFont.ts` (Agency → `atkinson`); `themeBundledFontFor(colorScheme)` feeds it to the resolver, applied through the **same sink** as the Interface layer when the user hasn't made an explicit pick (soft theme-lock, `lockReason: 'theme'` — the picker stays interactive so a pick overrides per the shipped `user-wins` config). **The picker highlights the SAVED choice, never the applied one**: under Agency with no pick, Theme Default stays selected and an "Active with the current theme" chip marks Atkinson. It mirrors the codec list's Preferred / In Use (`.font-option-in-use` copies `.settings-codec-status`'s colour pair). Highlighting the applied font instead means a dynamic choice can never look selected. Its display face lives in the theme's own `--font-display-stack`, so do NOT add display fonts to `SCHEME_FONTS`. The Agency `--font-body-stack` override is **the canonical default** (do NOT delete it — `design-tokens.test.ts` requires every one of the 32 theme blocks to declare it); `--font-body-stack` has **no** consumer. Do NOT re-add a per-scheme `--font-body-stack` override to apply a theme body font — that path is dead; route it through `SCHEME_FONTS` + the sink.
 - **Dyslexic hard-lock:** the Accessibility ▸ Display "Enable Dyslexic Support" toggle (`AccessibilitySection.tsx`, writes only `dyslexicSupport`) is the resolver's top layer — it overrides every pick, every area and a theme-bundled font with OpenDyslexic, and changes the wordmark. `FontSection` renders the lock when `lockReason==='dyslexic'` in BOTH modes: the mode radios and every option become `aria-disabled` (options kept as native `<button>` for S6819 + WCAG 1.3.1/3.3.2 discoverability) with `aria-describedby` → a visible lock note + a back-link, and each area summary reads "OpenDyslexic · Locked". A JS **activation guard** (`if (locked) return`) is load-bearing: it stops a locked control from writing, preserving **`DYSLEXIC_WRITES_APPFONT = false`** — the resolver falls through to the prior picks automatically when the toggle is turned off (Q2-restore is structural; never snapshot/restore font keys in a handler). The cross-section back-link uses the `settingsNavStore` focus-request primitive (`requestFocus(section, controlId)`) consumed by `SettingsPage`'s focus effect (switch pane → deferred `getElementById` → `details.open=true` → `scrollIntoView` → `.focus()`); Settings panes are mutually exclusive, so this primitive is the only cross-section focus path.
-- **Store setters are load-bearing.** `appFont`, `dyslexicSupport`, `fontMode`, `fontHeadings`, `fontNavigation` and `fontMessages` live on `AppearanceSettings`; their `setAppFont`/`setDyslexicSupport`/`setFontMode`/`setFontHeadings`/`setFontNavigation`/`setFontMessages` setters MUST exist with those exact names — the draft layer (`draftSettingsStore.ts`) write-through and Revert both call `set<Key>` by derived name, so a missing setter silently breaks live-preview/revert. The keys are flat for the same reason. They ride the encrypted preferences blob at `v: 1` and are NOT applied on pull, like every font key.
+- **Store setters are load-bearing.** `appFont`, `dyslexicSupport`, `fontMode`, `fontHeadings`, `fontNavigation` and `fontMessages` live on `AppearanceSettings`; their `setAppFont`/`setDyslexicSupport`/`setFontMode`/`setFontHeadings`/`setFontNavigation`/`setFontMessages` setters MUST exist with those exact names — the draft layer (`draftSettingsStore.ts`) write-through calls `set<Key>` by derived name, so a missing setter silently breaks live preview, and the choice is never saved, because Apply relies on that write-through. Revert does not replay setters, because `setCustomColors` also selects the custom scheme. It writes the snapshot value of each previewed key (a palette preview covers `colorScheme` too) and leaves the rest. **Preferences sync never sees a preview**: it reads `savedAppearance()` (the live store without previewed keys) and writes through `adoptSyncedAppearance()`, which moves the snapshot and keeps the preview on screen. Give it the live store instead and a discarded preview reaches the other devices, and Revert undoes what they chose. A synced palette is applied under every scheme, not only `'custom'`, and only when `isValidPalette` accepts it. The font keys are flat because the setter names are derived from them. They ride the encrypted preferences blob at `v: 1` and are NOT applied on pull, like every font key.
 - **The tray keys follow the same contract.** `appearance.trayIconStyle` (Settings ▸ Appearance ▸ Tray Icon) is flat on `AppearanceSettings` with a `setTrayIconStyle` setter the draft layer calls by name, rides the preferences blob at `v: 1`, and is NOT applied on pull. The tray menu's unread row reads `recentUnreadTargets`, a LIFO stack in `unreadStore` that `dmStore` also pushes to: it is not persisted, `clearAll` empties it, and readers filter out entries that are no longer unread or are muted. `setOwnPresence` is the single call site for changing your own presence, shared by the user popover status menu and the tray menu. See [`electron.md`](electron.md) § "IPC contract v33".
 - **Fonts are self-hosted, license-cleared.** New faces go in `public/branding/Concord-Voice/fonts/` with a root-relative `@font-face` (never a CDN — privacy). Update `desktop/public/branding/Concord-Voice/fonts/LICENSES.md`. OFL / commercial-cleared only; Baron Neue is BLOCKED (personal-use-only). A new face also needs its id in `AppFontId`/`APP_FONT_IDS`, a `--font-stack-<id>` variable and a rule on every layer — the design-tokens test enforces the last two.
 - **The picker** is `FontSection.tsx` (composed by `AppearanceSection`), using the draft pattern (`setDraftAppearanceSetting(<key>, …)`). The mode is a `<fieldset>` of native radios styled as `.settings-mode-pill` — a saved setting, not tabs. **The inputs carry `settings-mode-radio`**, because the shared highlight is `.settings-mode-pill:has(.settings-mode-radio:checked)`; an `.active` class of its own leaves the selected mode unmarked with the suites green. `FontSection.test.tsx` reads the selector out of `SettingsPage.css` and asserts the radios carry it. That shared checked-pill rule carries the selection on an **inset `--text-primary` ring**, not the fill alone: the fill measured 1.06–1.27:1 against the track, below WCAG 1.4.11's 3:1, and `--accent-primary` misses 3:1 in three blocks (worst 2.19:1, Concord light) while `--text-primary` clears it in all (worst 8.76:1); the Audio and Video toggles share the rule. One Font renders the original list; Font by Area renders `<details name="font-areas">` rows (native exclusive group — one open at a time) whose summary shows the area's current font in that font. `'sourcesans'` is labelled **Concord Voice Default** in the Interface list, where it carries the brand heading face too, and **Source Sans** in the three area lists, where it is the face alone. Theme Default, Concord Voice Default and System Default each carry a one-line hint, since the first two render identically on every non-bundling theme. **The hint and the In Use chip are each option's accessible DESCRIPTION, never its name**: both are `aria-hidden` inside the `<button>` and referenced by its `aria-describedby`, which the description computation still reads, so the name stays the visible label ("Concord Voice Default", not "… Active with the current theme") for screen readers and voice control. The chip's claim rests on every non-bundling theme block declaring the same display face `--font-stack-concord` pins; `design-tokens.test.ts` asserts that for all 30. An always-mounted `<output>` (implicit role `status`, a polite live region) says per-area picks are kept while One Font is selected.
@@ -2517,10 +2720,10 @@ The user-selectable application font is governed by a single pure resolver and a
 
 UI Scale has **two engines, chosen by shell capability, never both**. Pure helpers live in `src/renderer/utils/ui/uiZoom.ts`; the applier is `applyUiScale` → `applyUiZoom` in `settingsStore.ts`, beside the other DOM sinks. Design: `docs/superpowers/specs/2026-09-23-2367-ui-zoom-design.md`.
 
-- **With the zoom bridge** (`electron.window.setZoomFactor`, IPC contract v29 — see [`electron.md`](electron.md) § "IPC contract v29"): real Electron page zoom over 0.5–2.0. `--ui-scale` is **pinned to 1**, or text would be scaled by the zoom AND the variable. Zoom-in is capped by width — `computeAppliedZoom(chosen, innerWidth × currentZoom)` = `chosen <= 1 ? chosen : min(chosen, max(1, unzoomedWidth / 800))` — and re-evaluated on every `resize`. **Without it** (an older shell running this SPA): the CSS-variable engine, `--ui-scale` clamped to the legacy 0.85–1.3 and the slider at that range. `SPA_MIN_CONTRACT` stays 19 because this degrades rather than demands.
+- **With the zoom bridge** (`electron.window.setZoomFactor`, IPC contract v29 — see [`electron.md`](electron.md) § "IPC contract v29"): real Electron page zoom over 0.5–2.0. `--ui-scale` is **pinned to 1**, or text would be scaled by the zoom AND the variable. Zoom-in is capped by width — `computeAppliedZoom(chosen, innerWidth × currentZoom)` = `chosen <= 1 ? chosen : min(chosen, max(1, unzoomedWidth / 800))` — and re-evaluated on every `resize`. **Without it** (an older shell running this SPA): the CSS-variable engine, `--ui-scale` clamped to the legacy 0.85–1.3 and the slider at that range. This did not raise `SPA_MIN_CONTRACT`, because it degrades rather than demands.
 - **The stored value is the CHOICE, not what is applied.** `appearance.uiScale` is 0.5–2.0 for every shell (clamped by `clampUiScale` on set AND on rehydration). Any JS that mirrors `--font-scale` must use `cssUiScaleFor(uiScale, hasZoomBridge())`, never the stored value — a mirror of the stored value doubles under 2× zoom. `var(--font-scale)` in CSS or inline styles is correct under both engines.
 - **The change guard is load-bearing, not an optimisation.** Zooming fires `resize`, which calls the applier again; only the `UI_ZOOM_EPSILON` guard stops a second bridge call. The epsilon is 4× the worst-case rounding noise of `innerWidth × applied`, which is why the loop cannot start. It must never swallow an **exact endpoint** (the chosen scale, or 1): a 1.59375 width cap that became an uncapped 1.6 is a 0.006 step, and with the epsilon alone the page would stay short of the choice for good while the hint reads "Limited to 159%" on a wide screen. Endpoints go through unless equal, which stays loop-free because a resize at an endpoint recomputes the same value or a cap within 0.0025 of it. The first call per document is unconditional (`appliedUiZoom === null`), so a zoom factor that survived a reload is brought back to a known value, and a zero-width (minimised) window keeps its last factor.
-- **PiP windows never zoom** (`isPipWindow()`, the `#/pip/` test `App.tsx` uses). They share this module and store, and page zoom does not propagate between windows, so skipping the applier keeps them at 1×.
+- **Page zoom does not reach a pop-out** (measured, `desktop/scripts/pip-child-window-probe`). It is a child window with no app or applier of its own, so it stays at 1× whatever the UI Scale is. Accepted; do not call the bridge for it. On macOS a zoom from the default menu affects pop-outs only.
 - **`appliedUiZoom` is runtime-only store state**, excluded by `partialize` — it describes this window at its current width. The slider reads it for the "Limited to N% at this window size" hint, compared in **whole percent** so rounding never produces "limited to 200%, widen to use 200%". The hint is an always-mounted `<output>` referenced by the slider's `aria-describedby`: it changes when the WINDOW is resized, not when the control is touched, so it has to be a live region that already exists.
 - **The slider commits on release, not per drag step.** A drag moves a local value (thumb and label only); the draft — and so the zoom — is written on the native `change` event, which fires on pointer release and on each keyboard step. Zooming on every `input` event re-lays out the slider under a stationary pointer: measured in Electron 44, a 200 px drag then ran the value backwards twice and stopped at 1.35 instead of 1.75. React's `onChange` cannot carry the commit (it is the `input` event, and on release the value is unchanged so React does not fire it), and the local value takes only `input` events so a React-reported `change` cannot pin the thumb against later store updates.
 - **Context menus must stay clampable under zoom.** `ContextMenu` flips, then clamps into `[8, viewport − size − 8]`, and caps a menu taller than the viewport with inline `max-height` + `overflow-y: auto` — **only when it cannot fit**. Do not move that overflow into `.ctx-menu` CSS: `.ctx-submenu` flyouts are absolutely positioned outside the menu box, and any non-visible overflow on `.ctx-menu` clips every submenu in the app.
@@ -2545,34 +2748,73 @@ The gated GIF surfaces answer to one pure resolver, `resolveGifPlayback` in `src
 
 - **Accepted and recorded:** refocus restarts an `<img>`-path animation from frame 0. There is no still frame for an E2EE attachment because the server never sees plaintext, and no API resumes an animated `<img>`. Do not add a cross-fade to soften it — a fade implies a continuity this path structurally cannot provide.
 
+## Chat media fits the surface it is in
+
+Chat media renders in surfaces of different widths: the message list is wide, and the
+pinned-messages panel has about 290px of content. Media that reserves its box in pixels overflows
+the narrow one. It has happened twice in the pin panel: attachments (#2011), then KLIPY embeds
+(#14), where a 400px embed ran 85px past the panel.
+
+- **Reserve the box as a width plus an `aspect-ratio`, never a pixel height.** `GifEmbed` sets
+  `width` and `aspect-ratio` inline from the clamped GIF size, and `.gif-embed` caps it with
+  `max-width: min(400px, 100%)`. The height then follows the width down. An inline pixel height
+  cannot follow: the embed overflows, or letterboxes once something clamps its width.
+  Known exception: `ImageAttachment` still reserves a pixel height, and the pin panel caps only its
+  width. Do not copy that for a new surface.
+- **A child that fills the reserved box uses `width: 100%; height: 100%`,** not the pixel size the
+  media resolved at. The `<img>`, the `<video>` and `.gif-embed-stopped` all do.
+- **jsdom runs no layout, so no component test sees an overflow.** `GifEmbed.test.tsx` pins the
+  inline style and `tests/unit/styles/gif-embed-container-fit.test.ts` pins the stylesheet. For a
+  new media surface, measure it in a running renderer.
+- **`.gif-embed` sets `line-height: 0` for its media.** A child whose text can wrap sets its own
+  line height, or the wrapped lines print on top of each other.
+- **The cap needs a parent with a definite width.** `max-width: 100%` resolves against the
+  containing block. A parent that sizes to its content (a shrink-to-fit box, or a grid `auto` or
+  `1fr` track without `min-width: 0`) treats the percentage as no limit while it measures, so the
+  400px width wins and the embed overflows again. Put chat media in a block-level parent, or in a
+  flex or grid item with `min-width: 0`. The message row and the pin card both are.
+- **The inline box is computed from provider data, so validate it.** `clampGifSize` accepts only
+  finite numbers above zero and never returns a side under 1px. CSS ignores an `aspect-ratio` with
+  a zero term, and the media's own shape then sets a height nothing bounds.
+
 ## Adaptive sidebar dock
 
 The four content sidebars (DM Threads / Friends, Server Channels / Members) share one resizable,
 pinnable `DockShell`. Below a width threshold each renders a **compact rail** instead of its
 standard list. Compactness is derived from width and never persisted.
 
-### Three width constants, deliberately distinct
+### Four width constants, deliberately distinct
 
-`stores/ui/layoutStore.ts:29–36` exports three numbers that must never be collapsed into one:
+`stores/ui/layoutStore.ts` exports four numbers that must never be collapsed into one:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `SIDEBAR_COMPACT_BREAKPOINT` | 135 | the standard↔compact presentation boundary |
-| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces (`:71`) |
-| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`, `:149–150`) |
+| `SIDEBAR_COMPACT_BREAKPOINT` | 124 | the standard↔compact presentation boundary, and the narrowest text panel |
+| `SIDEBAR_RAIL_MAX_WIDTH` | 72 | the widest icon rail |
+| `SIDEBAR_MIN_WIDTH` | 44 | the resize floor `clampSidebarWidth` enforces |
+| `LEGACY_COLLAPSED_WIDTH` | 56 | the old fixed rail width a legacy `'collapsed'` panel migrates to (`legacyRightDock`) |
+
+**No width between 72 and 124 is valid.** Rail icons scale with the rail, so a wider rail gets
+oversized tiles, and a narrower text panel has no room for its header controls. While dragging, `snapSidebarWidth`
+moves a width in that gap to the nearer edge (the midpoint is 98). An arrow key that lands in the
+gap crosses to the far edge, because the nearer edge would trap it. `clampSidebarWidth` turns a
+persisted, migrated or synced gap width into 72: earlier versions showed all of them as a rail.
+A test that writes a gap width straight into the store loops ("Maximum update depth exceeded"):
+`selectSidebarDock` returns a new object for a width it has to normalize. Use
+`SIDEBAR_RAIL_MAX_WIDTH` as the compact fixture, not `SIDEBAR_COMPACT_BREAKPOINT - 1`.
 
 `LEGACY_COLLAPSED_WIDTH` exists because a migrating user's stored intent was "the old rail", not
 "the new floor" — pointing that migration at `SIDEBAR_MIN_WIDTH` would silently narrow every
-panel a legacy user had collapsed. A **fourth** 56 lives at `DockShell.tsx:105`
+panel a legacy user had collapsed. A second 56 lives in `DockShell.tsx`
 (`RAIL_COMPACT_MIN_WIDTH`, the badge/stroke density band boundary); it coincides numerically and
 is a different concept. Do not deduplicate any of these by value.
 
-The breakpoint is the single definition of the boundary: `DockShell` and `preferencesSync.ts:69`
-both key on the import, and the three suites that carry it (`DockShell.test.tsx`,
-`AppLayout.test.tsx`, `preferencesSync.test.ts`) import the constant rather than restating the
-number. **Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` at `:169–174` and the
-`160`/`340` at `:182–194` are legacy panel-width *import* ranges that coincidentally equalled the
-old breakpoint and the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
+The breakpoint is the single definition of the boundary: `DockShell`, `useResizablePanel` and
+`preferencesSync` key on the import. Component and sync suites import the constant;
+`layoutStore.test.ts` pins its value and `useResizablePanel.test.ts` states the literal widths.
+**Never find-replace `180` in `layoutStore.ts`** — the `180`/`400` and `160`/`340` pairs there are
+legacy panel-width *import* ranges that coincidentally equalled the original 180 breakpoint and
+the max widths; `layoutStore.test.ts`'s `['below', 179, 159]` case locks them.
 
 ### Two layers, two mechanisms
 
@@ -2581,7 +2823,7 @@ constant, and must stay that way — `preferencesSync` shares the same constant 
 `dock.width` into the legacy `collapsed`/`expanded` fields of the synced preferences blob, so a
 CSS-only boundary would leave it with nothing to read. *How big things are* once compact is
 chosen is **pure CSS** off `--dock-width`, a custom property `DockShell` publishes on the surface
-(`DockShell.tsx:252`) alongside the inline `width` it already sets.
+alongside the inline `width` it already sets.
 
 Container queries were considered and rejected for the first layer only (they would dissolve the
 shared constant) and are unnecessary for the second (the one-line property suffices). **Do not
@@ -2590,14 +2832,16 @@ decision.
 
 ### The rail geometry block
 
-`AppLayout.css:282–339` is the geometry section; the custom properties themselves —
-`--rail-gutter` / `-cell` / `-icon` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
-`-badge-font` — are declared **once**, at `:290–306`. `DirectMessages.css`, `MemberList.css`,
-`ChannelList.css` and the dock chrome only consume them. Add a new rail size by extending that
+The "Compact Rail Geometry" block in `AppLayout.css` is the geometry section; the custom properties themselves —
+`--rail-gutter` / `-cell` / `-icon` / `-icon-md` / `-icon-sm` / `-avatar` / `-divider` / `-badge` /
+`-badge-font` — are declared **once**, there. `DirectMessages.css`, `MemberList.css`, `ChannelList.css`,
+`ServerActionBar.css`, `ServerBoostBar.css`, `UserPanel.css` and the dock chrome only consume them. Add a new rail size by extending that
 block, never by writing a literal into a component stylesheet.
 
-- `--rail-cell: clamp(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px), 44px)`. The
-  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip.
+- `--rail-cell: max(31px, calc(var(--dock-width) - 2 * var(--rail-gutter) - 1px))`. The
+  `- 1px` is the surface border, and it is what prevents a 1px horizontal clip. There is no upper
+  clamp on the cell or the sizes derived from it: `SIDEBAR_RAIL_MAX_WIDTH` bounds them, and a
+  clamp below that leaves empty space beside the icons instead of a constant 6px gutter.
 - **Every derived size is `calc(var(--rail-cell) * <n> / 44)` — length × number ÷ number, valid
   everywhere. Never reintroduce a unitless `--rail-scale` intermediate.** `calc(var(--rail-cell)
   / 44)` divides a length by a *number*, which yields a **length**, not a ratio — so every
@@ -2605,45 +2849,41 @@ block, never by writing a literal into a component stylesheet.
   properties are unvalidated at declaration, so this fails **silently at use**: icons, emoji and
   avatars stop being sized, and the `, 36px` fallback below does **not** fire, because the
   property is declared, merely invalid.
-- The static `.dock-shell__surface { --dock-width: 240px }` fallback (`AppLayout.css:125`) is
-  **load-bearing**: if the inline style ever fails to apply, the cell resolves to the 44px upper
-  clamp rather than zero.
-- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH` (`DockShell.tsx:105`,
-  value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
+- The static `.dock-shell__surface { --dock-width: 57px }` fallback is **load-bearing**: if the
+  inline style ever fails to apply, the cell resolves to 44px rather than zero.
+- `data-rail-density` is `'dense'` when `width < RAIL_COMPACT_MIN_WIDTH`
+  (value 56), `'compact'` at or above, and absent entirely in the standard presentation. The
   constant is named for the band it **opens** because the comparison is `<`: 56 is `compact`, and
   the widest `dense` shell is **55**. Do not rename it to a `…_MAX_WIDTH` form: that asserts an
   inclusive ceiling the comparison does not implement. The band steps the two values
   that cannot scale continuously: count badges 16px/10px → the channel rail's already-proven
   14px/9px, and lucide `stroke-width: 2.25`.
 - **The dense `.lucide` stroke rule is scoped to the seven named rail containers, NOT to the
-  surface** (`AppLayout.css:313–326`). `AttributedPopover` being body-portalled is not
+  surface** (`AppLayout.css`). `AttributedPopover` being body-portalled is not
   sufficient: `FriendsList` renders `ContextMenu`, `MemberProfileCard`, `AddFriendModal` and
   `CategoryManagerPanel` **inline**, so a surface-wide `[data-rail-density='dense'] .lucide`
   thickens all four below shell 56. Do not restore the surface-wide form on the portal argument.
-- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css:97–98`) because that
-  avatar rule also applies outside the compact rail, where the property is not declared.
+- `--rail-avatar` is consumed with a `, 36px` fallback (`DirectMessages.css`, `UserPanel.css`)
+  because those avatar rules also apply outside the compact rail, where the property is not declared.
 
 **`--sp` never multiplies rail geometry** — a multiplied cell overflows the physical panel.
-`--font-scale` composes on badge *text* only, outside the geometry:
+`--font-scale` composes on badge text and avatar initials only, outside the geometry:
 `calc(var(--rail-badge-font) * var(--font-scale, 1))`.
 
 **Never scales:** focus outlines (2px), the active inset ring (2px inset box-shadow), presence
 dots (10px + 2px ring), the channel group count box (14px/9px — already at the floor in both
-bands), 1px hairline borders, the lip (8×56, `AppLayout.css:380–399`), the resize-handle hit
-area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
+bands), the other channel badges (14px), the DM draft mark (12px), 1px hairline borders, the lip
+(8×56), the resize-handle hit area, and `.member-compact-grid`'s `repeat(5, 44px)` (body-portalled, outside the surface).
 
-**Byte-identity contract — geometry only:** at any shell width ≥ 57 the compact rail renders with
-the original fixed-rail computed **geometry**, and a geometric difference there is a bug. Shell 56 has
-exactly one intended geometric delta — the cell computes 43px instead of a 44px box overflowing a
-43px content area. That 1px declip is expected; do not file it as a regression.
+**Constant-gutter contract:** at every rail width from 44 to 72 the cell is the panel width less
+13px, so the space on each side stays 6px. A fixed-size item in a compact rail breaks it: size the
+item from the `--rail-*` properties. Rails also hide their scrollbar, because a classic 8px one would
+take one gutter.
 
-**Badge text is the second, deliberate carve-out — it is outside the contract.** The DM and
-Members count badges use `calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare
-`font-size: 10px`, so they match the fixed rail only at `--font-scale: 1`. At any other user font
-scale they differ at **every** shell width, ≥ 57 included. That is intended — the badge renders a
-numeral, so it is text and should follow the text scale — and it is what the `--font-scale`
-composition two paragraphs up already implies. Read the contract as: geometry frozen ≥ 57, badge
-text scales.
+**Badge text follows the text scale.** The DM and Members count badges use
+`calc(var(--rail-badge-font) * var(--font-scale, 1))` rather than a bare `font-size: 10px`. The
+badge renders a numeral, so it is text and scales with the user's font setting, while the geometry
+does not.
 
 ### DM↔Server parity is the invariant
 
@@ -2698,7 +2938,7 @@ recorded for all 34 declaration blocks in the adaptive-dock spec §5.1. **Do not
 
 Channel emoji, friend-category emoji and member-role emoji all win over their fallback icon. For
 channels the discriminator is **CSS, not TSX**: `ChannelItem` renders both nodes unconditionally,
-so `ChannelList.css:839–846` hides `.channel-type-icon` under `:has(.channel-custom-emoji)` and
+so the `.channel-item--compact:has(.channel-custom-emoji)` rule in `ChannelList.css` hides `.channel-type-icon` and
 lets the emoji through at `--rail-icon-sm`. The accompanying `margin: 0` is required — the base
 `.channel-custom-emoji` carries a `margin-right` that would push the mark off-centre in a centred
 cell. `:has()` is supported in Electron 43's Chromium.
@@ -2728,16 +2968,16 @@ and `null` renders the row twice or never.
 Compact deliberately resolves to `null`: the spec preserves compact behaviour exactly, so the rail
 keeps its own action row and the dock header carries only the pin. `null` rather than `undefined`
 is also what keeps `DockHeader`'s `headerContent === null && !showPinButton` early-return
-reachable (`DockShell.tsx:205–217`) — with `undefined` an interface-locked compact dock renders an
+reachable — with `undefined` an interface-locked compact dock renders an
 empty padded, bordered strip. Separately, a **non-null** `header` is what drops
 `dock-shell__header--actions-only`, the absolutely-positioned overlay that would collide.
 
 The compact header carries `padding: 6px 0` — **no side padding**. The pin's focus ring draws 4px
 outside its box, and at `SIDEBAR_MIN_WIDTH` the row's content box is 43px against a 31px cell, so
 a 6px side gutter leaves exactly 0 and the surface's `overflow: hidden` clips the ring. The gutter
-is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css:194–224`), the
+is re-homed onto `.dock-shell__header > :not(.dock-shell__pin)` (`AppLayout.css`), the
 only children that ever wanted it. The `h3` carries `title="Friends"` plus `min-width: 0` and
-ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
+ellipsis so the hard truncation at the breakpoint stays recoverable (SC 3.3.2).
 
 ## API
 
@@ -2745,7 +2985,7 @@ ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
 - Renderer API/WebSocket/media URL construction MUST go through `src/renderer/services/system/runtimeServerBase.ts` (`apiUrl`, `getApiBase`, `getWsBase`, `mediaUrl`, `captureRuntimeServerSelection`, `runtimeServerSelectionIsCurrent`, `setRuntimeServerBase`, `resetRuntimeServerBase`). Async auth/recovery flows MUST retain a `RuntimeServerSelection` and fence every continuation with `runtimeServerSelectionIsCurrent`; comparing only the URL is not ABA-safe. Do not import `API_BASE`/`WS_BASE` directly in auth, recovery, media, websocket, or provider code that must follow a self-hosted server selected at runtime. `API_BASE`/`WS_BASE` remain build-time defaults only.
 - MSW for test mocking — not direct fetch mocks
 - Handle loading, error, and empty states for all async operations
-- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
+- Avatar, banner, and server icon fields from `/api/v1/media/*` use `AuthenticatedMediaImage` or `useAuthenticatedMediaUrl`: fetch with the active account session, display a component-owned Blob URL, and revoke it when the account, selected server, or component changes. Do not put a raw server media path in `<img src>`; it resolves against the SPA origin and cannot carry account authentication. External image origins are not loaded by this identity-media path. `AuthenticatedMediaImage` also puts a contrasting neutral behind transparent artwork (`useImageContrastBackdrop`); pass `adaptiveBackdrop={false}` where a box would look wrong, as `ReactionEmoji` does. A raw `<img>` fed by `useAuthenticatedMediaUrl` must call the hook itself. `resolveMediaUrl` remains for local `data:`/`blob:` previews and non-managed local media sources. See [`.claude/rules/domains/electron.md`](electron.md) §"API URLs … MUST be absolute".
 - Group-DM `ConversationAvatar` icons use `apiFetch` on the canonical conversation endpoint (`/api/v1/media/dm-icons/${encodeURIComponent(conversationId)}`) and render a component-owned Blob URL; `iconUrl` is a presence/source marker, not a credentialed destination. Bind request/publication/display to conversation, current user, `authGeneration` and runtime-server selection epoch; abort/revoke on disposal and decode failure. Ordinary bearer/session rotation retains the same owner. The shared identity-image loader does not replace this participant-bound flow.
 
 ## WebSocket reconnection resilience
@@ -2753,6 +2993,8 @@ ellipsis so the hard truncation at 135px stays recoverable (SC 3.3.2).
 **A transient control-plane disconnect must not touch the media-plane session.** The control-plane WS drops with 1006 routinely (proxy-edge churn; mitigated server-side by the `heartbeat_ack` data frame, which the hub emits UNSOLICITED on its own 54s tick **whenever the socket has been idle since the previous tick** — a socket already carrying traffic gets nothing — as well as echoing each client heartbeat — see `services/control-plane/internal/websocket/messages.go`), and the voice call rides a *separate* socket that stays healthy through it. `useConnectionRecovery` therefore tears voice down (`voiceService.emergencyCleanup()` + `lastVoiceChannelId` capture) ONLY at grace-period expiry (preflight entry — a genuine sustained outage, where continuing the call would mean unbounded staleness against key-revocation/membership events), and the rejoin consumption lives in the `recovery_a`/`preflight` reconnect branch, captured BEFORE `connectionStore.reset()` (which nulls the stash, so reading it after `reset()` makes auto-rejoin dead code). Do NOT move `emergencyCleanup` back into `handleConnectionLoss` — first-1006 teardown destroys healthy in-progress voice joins on every blip.
 
 The control-plane WebSocket client (`src/renderer/services/messaging/websocketService.ts`) auto-reconnects via an exponential-backoff loop. The `navigator.onLine === false` short-circuit in `createConnection()` skips the guaranteed-to-fail ws-ticket POST while offline and waits for the browser `'online'` event. But `navigator.onLine` is **NOT reliable in Electron** — it can stick `false` across a server-deploy network flap, and the `'online'` edge can be missed. The offline gate therefore MUST arm a **bounded fallback** (`onlineFallbackTimer`, `ONLINE_FALLBACK_MS`) alongside the one-shot `'online'` listener; when the timer fires it forces a real reconnect via `createConnection(signal, /* forceDespiteOffline */ true)`, bypassing the gate. Without it the client strands in `RECONNECTING` forever and only an app restart recovers it. Do NOT remove the fallback or make the offline gate the sole reconnect path; do NOT "fix" it by simply calling `scheduleReconnect()` from `armOnlineRetry` — that retry re-hits `isKnownOffline()` and re-defers, so the force flag is load-bearing. Both the fallback timer and the listener are cleared together in `clearOnlineRetry()` (called on `disconnect()` and on a successful open) so a torn-down service can't zombie-reconnect.
+
+**A ws-ticket 401 must end.** The ticket request bypasses `apiFetch`, so `recoverFromSocketTicket401` (`apiClient.ts`) refreshes the session for it. The loop retries with no user action, so it signs out only on a refused refresh: `rejected` from main (contract v53), `no_token`, or a cancelled MFA challenge. Do NOT sign out on a plain `refresh_failed`: that is also a timeout or a 5xx, and a wake from sleep would then sign users out. The refusal is keyed to the access token, so a rotation (main's push included) voids it. A failed socket refresh clears the shared cooldown and limits only the socket (`socketRefreshFailedAt`): `apiFetch` reads an active cooldown as a revocation and would sign out on the next click. The password and primary email flows take `holdForCredentialChange()` around the request, because the server closes the socket before it returns the replacement tokens; any new flow that ends its own session must do the same. The hold belongs to its auth generation, so a request that never settles cannot hold the next account. If the server keeps issuing tokens that its own ticket route refuses, the loop does go on, at most one refresh per cooldown.
 
 ## Recovery-A teardown is not logout teardown
 
@@ -2849,6 +3091,9 @@ Do not add a separate parse: independent copies drift, and a fix to one (a new s
 leaves the others reading the old contract. It adds `unavailable` (503, the budget could not be
 evaluated) and `inlineFactorRequired` (409, D1) to the existing kinds, and carries the server's
 `message` on `failed` rather than discarding it.
+Exceptions: `TOTPRevealModal`, the authenticator rename, and `TOTPRotateModal`'s form for an account
+with no key go through `totpRequest` and show the server's `error` text. That form reads one flag:
+a 403 whose `methods` names `webauthn` means the account has a key, so the window changes form.
 
 Every Family-A surface collects its credentials through the shared `StepUpCredentials` stage
 (`components/Auth/StepUpCredentials.tsx`, state from `hooks/auth/useStepUpFactor.ts`), both
@@ -2857,6 +3102,13 @@ revocations (#7), backup-code regeneration (#8), the DM/group purge step-up (`Pu
 `dm.purge`), the purge-protection disable dialog (`PurgeFenceStepUpDialog`,
 `privacy.purge_fence_disable`), DM Clear (`DMThreadRemovalDialog`, `dm.clear`), the message-delete
 soft-lock (`DeleteRefusalModal`) and the channel/server purge soft-lock (`SoftLockStage`).
+Two authenticator-app windows differ. `TOTPRevealModal` has its own password and code fields, because
+its route takes only a code from that app. `TOTPRotateModal` uses the stage when the account has a
+passkey or security key (`mfa_settings.totp_rotate`, `allowedMethods: ['webauthn']`). When it has
+none, the window has its own method picker (app, email, phone, backup code).
+Both send the password's proof through `fetchWithPassword`, never the password (ADR-0051).
+Both windows pass `TOTPInput` `readOnly` while a request runs, never `disabled`: a disabled field drops
+focus to the page, and a refused code remounts the digits with focus on the first one.
 The dangerous-action (D1) hosts and the MFA-enforcement toggle collect theirs through
 `DangerousActionStepUpDialog`, one wrapper over the same stage (see the "Dangerous-action"
 bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete server
@@ -2864,7 +3116,7 @@ bullets below): delete channel (`DeleteChannelModal`, `channels.delete`), delete
 `members.ban`, `members.kick_purge`), delete role (`RoleDeleteFlow`, `roles.delete`), role
 create/update (`RoleEditorPanel`), channel and category override upserts (`OverridePanel`),
 Server Settings save (`ServerSaveStepUpDialog`, `servers.update`), server icon and banner upload
-(`ImageCropEditor`), shorten retention (`MessageExpirationEditor`,
+(`ImageCropEditor`), change password (`PasswordChangeForm`, `account.password_change`), shorten retention (`MessageExpirationEditor`,
 `channels.expiration_shorten`), and the toggle's OFF (`MfaEnforcementSetting`,
 `servers.mfa_enforcement_disable`). A channel or server purge refused by its D1 gate is the
 exception: it does not use the dialog but opens the `'mfa'` stage inside `PurgeMessagesModal`,
@@ -2988,6 +3240,9 @@ are kept.") or put attribution first.
 - **`floorMethods`** are offered whatever the read or a refusal says, and `offered = floor ∪ read`
   (C4, C26). A failed read leaves the floor, and a re-read never removes a floor member, so a
   `ready` read with `methods: []` cannot empty #8. With `purpose: null` there is no read.
+- **`allowedMethods`** limits what a surface offers: `offered = (floor ∪ read) ∩ allowed`. Only
+  `TOTPRotateModal` passes it, as `['webauthn']`, because the server accepts nothing else there while
+  the account has a key. A `ready` status with no method means the key is gone.
 - **`seed` and G2.** A refusal-triggered surface (single revoke #7, the delete and purge
   soft-locks) passes the refusal that opened it as `seed`. The hook reads `seed` ONLY when an
   instance starts, so the seed must reach the hook in the same render that sets `enabled`: an
@@ -3041,8 +3296,8 @@ are kept.") or put attribution first.
   `closeHost`; (3) `openSettings('app')` and `requestFocus('security', 'section-mfa')`; (4) record
   `returnTo` in `settingsOverlayStore.verificationReturn`. Only Server Settings hosts pass
   `confirmDiscard`, and every one of them asks about the WHOLE page, not just its own form:
-  General's name, icon and banner are page state, so they outlive a switch to Roles or Members,
-  and leaving from either section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
+  edits to the server record are page state, so they outlive a switch to another section,
+  and leaving Server Settings from any section drops them. `ServerSettingsPage` passes its own `confirmDiscard`
   to `MemberListPanel` (and on to `ModerationDialog`), and its `pageIsDirty` predicate to
   `RoleEditorPanel`, which folds it into the panel's one question with its own form, so the person
   is asked once, never twice. It resolves false, and opens nothing, after a declined
@@ -3189,7 +3444,7 @@ are kept.") or put attribution first.
   MFA-settings budget, 5 attempts per 15 minutes per user, charged only when a request carries a
   code. A code-less first request costs nothing, and a verified success clears it. Testing the
   gates repeatedly locks you out; reset with `redis-cli DEL stepup:mfa_settings:<userID>`.
-- **The toggle** (`MfaEnforcementSetting`, mounted at the end of General in Server Settings;
+- **The toggle** (`MfaEnforcementSetting`, mounted at the end of Safety in Server Settings;
   state in `useMfaEnforcement`). **Visibility comes from `GET /servers/:id/mfa-enforcement`:**
   pending renders nothing, 200 renders the switch, 403 or 404 renders nothing (not the owner or a
   raw-bit Administrator, or a server that predates the route), and any other failure renders a
@@ -3239,7 +3494,8 @@ are kept.") or put attribution first.
   resets the dialog. MFASetup's first recovery-key store, after the TOTP confirm, also captures
   before it reads the keys and sends under that capture. #10's preparation takes an
   `AbortController` that its effect aborts on unmount, and it zeroes the exported PKCS8 bytes,
-  each plaintext share and each share's raw AES key once they are used.
+  each plaintext share and each share's raw AES key once they are used. #10 cannot be opened
+  while Recovery Circle setup is paused: `MFATierSelector` shows the pause text instead.
 - **`focusOnReady`** is for a dialog that opens straight onto step-up: when the opening read first
   lands `ready`, focus goes to the password field if one is shown, else to the active panel. It
   fires once per instance, only while focus is still unclaimed (the dialog, the heading or
@@ -3339,7 +3595,8 @@ are kept.") or put attribution first.
 - **The code field renders only when the account holds an inline method**. The
   method comes from `GET /mfa/step-up` or an `mfa_required` refusal's `methods`, never from
   `/mfa/status` `methods` or any other `users.mfa_methods` list. It is never rendered
-  unconditionally. Email and SMS are never offered as step-up factors: every list is intersected
+  unconditionally. Email and SMS are never offered as step-up factors in this stage (`TOTPRotateModal`'s
+  own picker does offer them, to replace the account's only factor): every list is intersected
   with `{webauthn, totp}` (G1), and an empty intersection is the no-usable-method state ("Your
   account's verification method can't be used here. Add an authenticator app or security key in
   Settings.").
@@ -3684,8 +3941,9 @@ is visible; never swallow one into a `console.error`.
 
 ## Continuation-token adoption
 
-`POST /users/me/password` and `PUT /users/me/keys` advance the credential epoch, so the
-credentials that authorized the request are dead as it commits. Both may return a
+`POST /users/me/password`, `PUT /users/me/keys` and `POST /users/me/email/confirm` advance
+the credential epoch, so the credentials that authorized the request are dead as it
+commits. Each may return a
 best-effort continuation pair — `access_token`, `refresh_token`, `session_id` — minted under
 the new epoch; adopting it is the only thing that keeps the session alive. The fields are
 optional by contract and their absence is a **security outcome**, never a transport error.
@@ -3693,14 +3951,20 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
 `persistE2EESessionKeys` after `storeRefreshToken`) are in
 [`.claude/rules/domains/electron.md`](electron.md) § Token Storage.
 
-- **Absent fields route to `failClosedToReauth` with `success: false` — never a retry, never
-  a silent 401.** ChangePassword sends `pair === null` *and* a declined adoption CAS through
-  `failClosedToReauth` (`stores/auth/userStore.ts:233-244`), which returns `{ success: false }`
-  (`:243`). Returning `success: true` would flash a green "Password changed successfully!"
+- **Absent ChangePassword fields route to `failClosedToReauth` with `success: false` — never a
+  retry, never a silent 401.** ChangePassword sends `pair === null` and a failed publish through
+  `failClosedToReauth` (`stores/auth/userStore.ts`), which returns `{ success: false }`. A
+  declined adoption CAS returns the re-auth result directly instead (see below). Returning `success: true` would flash a green "Password changed successfully!"
   immediately before an involuntary bounce to Login. Do NOT retry the request: `PUT
   /users/me/keys` is rate-limited 3/min/user and `POST /users/me/password` 5/min/user
   (`internal/api/router.go`), so a retry burns a third of the key-replacement budget per
   attempt.
+- **The email change path uses `keepSessionAfterEmailChange`
+  (`utils/auth/adoptContinuation.ts`).** A null pair or a failed publish calls `nuclearReset()`
+  and then stages `loginNotice`, only while `authGeneration` is still the one this flow owns. A
+  superseded adoption tears nothing down. `AuthFlow` moves the `mfa-setup` step to
+  `hosted-login`, so the notice shows during sign-up too. This path and ChangePassword share
+  `adoptContinuationPair`.
 - **The Login / ReplaceMyKeys path uses component-local `setErrors`, NOT
   `authStore.loginNotice`.** `loginNotice` is consumed by a `useState` initializer
   (`components/Auth/Login.tsx:387-390`) plus a **mount-only** effect (`:396-400`), and Login
@@ -3712,12 +3976,11 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
   owns a focus trap, so leaving it open strands the user away from the sign-in form they now
   have to use. Do NOT *also* stage `loginNotice`; a later fresh mount would replay it stale.
 - **A store action that changes `accessToken` or `sessionId` can synchronously CANCEL an
-  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts:179-201`) installs
+  in-flight `changePassword`.** `beginPasswordChange` (`stores/auth/userStore.ts`) installs
   an `authStore` subscription that cancels the active change whenever the watched session id
   differs (or, before a session id exists, the access token), and Zustand notifies subscribers
   **synchronously inside `set`**. Continuation adoption legitimately changes both, so it
-  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write
-  (`:341-343`) — otherwise the watcher observes the successor session and cancels the very
+  re-points `lifecycle.watchedAccessToken` / `watchedSessionId` BEFORE the store write — otherwise the watcher observes the successor session and cancels the very
   operation that just re-secured itself. Any new credential-mutating path reachable from
   inside a password-change lifecycle MUST re-point the watch first, or it will do the same.
 
@@ -3752,7 +4015,7 @@ Custody and ordering on the main-process side (new lifecycle, new `CredentialOwn
 
 ## WebSocket payload validation
 
-All incoming WebSocket events are validated at the dispatch boundary in `websocketService.handleMessage` using zod (`zod` v4.x). Each of the 85 event schemas lives in `desktop/src/renderer/types/ws-events.ts`, exported as `WebSocketEventSchema` (a `z.discriminatedUnion('type', [...])`). Some schemas deliberately have no registered handler, and that is not an oversight: `heartbeat_ack` has no consumer at all, and five of the six server-role events are validated purely so the boundary recognises them. `auth_renew_result` is envelope-only like `connected`, `connection_ready` and `heartbeat_ack`: it is consumed inside `wsService.handleMessage` as the in-band token-renewal ack and has no `wsService.on()` subscriber. A valid-but-unhandled event falls harmlessly through to `wsService.on()` subscribers, whereas an UNRECOGNISED discriminator calls `incrementWireViolation()` — so without those schemas every role mutation would corrupt the connection-quality signal on every connected member's client.
+All incoming WebSocket events are validated at the dispatch boundary in `websocketService.handleMessage` using zod (`zod` v4.x). Each of the 93 event schemas lives in `desktop/src/renderer/types/ws-events.ts`, exported as `WebSocketEventSchema` (a `z.discriminatedUnion('type', [...])`). Some schemas deliberately have no registered handler, and that is not an oversight: `heartbeat_ack` has no consumer at all, and five of the six server-role events are validated purely so the boundary recognises them. `auth_renew_result` is envelope-only like `connected`, `connection_ready` and `heartbeat_ack`: it is consumed inside `wsService.handleMessage` as the in-band token-renewal ack and has no `wsService.on()` subscriber. A valid-but-unhandled event falls harmlessly through to `wsService.on()` subscribers, whereas an UNRECOGNISED discriminator calls `incrementWireViolation()` — so without those schemas every role mutation would corrupt the connection-quality signal on every connected member's client.
 
 **E2EE content invariant:** Every content-bearing message add/edit handler routes through `decryptAndStoreMessageContent`; metadata-only updates must not decrypt or overwrite content. Adds and edits share one per-message `message-content` operation lane. Insert a fail-closed placeholder before asynchronous add decryption so a newer edit has a row to update; only the newest live operation may write, index, notify, or speak. Delete, unmount, and account teardown invalidate continuations and remove unresolved placeholders. Search deletion records the message UUID for each active backfill generation, so an already-running decrypt can neither re-index nor surface deleted plaintext; this tracking is bounded, and overflow invalidates the affected backfill fail closed. The deletion signal also removes any copy already emitted into an open search result.
 
@@ -3769,7 +4032,7 @@ Authoritative access revocation is terminal; ordinary rotation remains retryable
 **Pattern for adding a new WS event handler:**
 
 1. **Define the wire schema** in `ws-events.ts`. Use `UUID`, `ISOTimestamp`, and the existing primitives from section 1. Be explicit about required vs `.optional()`. Server-emitted fields default to required; renderer-only enrichment fields are `.optional()`. For nullable wire fields (server may emit literal `null`), use `z.string().nullable().optional()` — the renderer normalizes `null → undefined` at the store boundary.
-2. **Add the schema to the discriminated union** at the bottom of `ws-events.ts` (currently has 85 members).
+2. **Add the schema to the discriminated union** at the bottom of `ws-events.ts` (currently has 93 members).
 3. **Export a payload-type alias** under section 5: `export type MyEventPayload = z.infer<typeof MyEventSchema>['data'];`. This is the type that propagates into the handler via `Extract<WebSocketEvent, { type: 'my_event' }>`.
 4. **Register the handler** in `useWebSocketMessages.ts` via `wsService.on('my_event', (msg) => { ... })`. The generic `on()` signature infers the event type from the string literal — `msg.data` is automatically narrowed to your payload type. No `as { ... }` cast.
 5. **Never write `if (!msg.data.required_field) return;` for schema-required fields.** Required fields are structurally guaranteed at the dispatch boundary. Defensive checks for them are dead code at best and a misleading signal at worst (suggesting the field can be missing when the schema says it can't).

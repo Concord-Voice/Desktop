@@ -44,6 +44,13 @@ describe('#2163 screenResolution', () => {
     });
   });
 
+  it.each(['0x0', '0x1080', '1920x0', `${'9'.repeat(400)}x1080`, 'constructor', '__proto__'])(
+    'resolves the malformed value %s to the source dims',
+    (res) => {
+      expect(resolveScreenDims(res, { w: 1600, h: 900 })).toEqual({ w: 1600, h: 900 });
+    }
+  );
+
   describe('largestDisplayDims', () => {
     it('returns null for an empty report', () => {
       expect(largestDisplayDims([])).toBeNull();

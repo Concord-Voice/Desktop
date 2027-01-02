@@ -135,9 +135,10 @@ describe('badgeSync', () => {
     useUnreadStore
       .getState()
       .setInitialChannelUnreads([{ channelId: 'c9', serverId: 's2', count: 4 }]);
-    useUnreadStore.getState().setInitialUnreads(new Map([['c1', 3]]), 's1'); // stale
+    useUnreadStore.getState().setInitialUnreads(new Map([['c1', 3]]), 's1'); // previous server
 
-    expect(computeBadgeTotal()).toBe(4);
+    // s2's own 4, plus s1's 3 counted once as a background server (#13).
+    expect(computeBadgeTotal()).toBe(7);
   });
 
   // The third mute map. mutedChannels and mutedDMs are covered above; this one

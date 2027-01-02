@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { apiFetch } from './apiClient';
+import { apiFetch, type ApiQueryParams } from './apiClient';
 
 const HISTORY_ENDPOINT = '/api/v1/users/me/presence-history';
 const SETTINGS_ENDPOINT = `${HISTORY_ENDPOINT}/settings`;
@@ -300,8 +300,12 @@ export async function getPresenceHistoryPage(
   const query = new URLSearchParams();
   if (limit !== undefined) query.set('limit', String(limit));
   if (before !== undefined) query.set('before', before);
-  const suffix = query.size === 0 ? '' : `?${query.toString()}`;
-  const raw = await requestJson(`${HISTORY_ENDPOINT}${suffix}`, undefined, signal);
+  const raw = await requestJson(
+    HISTORY_ENDPOINT,
+    undefined,
+    signal,
+    query.size === 0 ? undefined : query
+  );
   const parsed = HistoryPageWireSchema.safeParse(raw);
   signal?.throwIfAborted();
   if (!parsed.success) throw invalidResponseError();
@@ -447,10 +451,15 @@ function mapHistoryItem(item: HistoryItemWire): PresenceHistoryItem {
 async function requestJson(
   path: string,
   init: RequestInit | undefined,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  query?: ApiQueryParams
 ): Promise<unknown> {
   signal?.throwIfAborted();
-  const response = await apiFetch(path, withSignal(init, signal));
+  const response = await apiFetch(
+    path,
+    withSignal(init, signal),
+    query === undefined ? undefined : { query }
+  );
   signal?.throwIfAborted();
   if (!response.ok) throw await requestError(response, signal);
   try {

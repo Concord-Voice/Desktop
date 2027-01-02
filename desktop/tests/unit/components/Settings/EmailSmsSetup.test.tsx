@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import { resetAllStores } from '../../../helpers/store-helpers';
@@ -21,6 +22,10 @@ import {
 
 const mockApiFetch = vi.fn();
 const mockRefreshAccessToken = vi.fn(() => Promise.resolve<string | null>(null));
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
@@ -157,7 +162,7 @@ describe('what the setup request sends', () => {
     await sendWithPassword();
 
     await waitForSetup();
-    expect(setupBodies()).toEqual([{ methods: ['email'], password: FIXTURE_PW }]);
+    expect(setupBodies()).toEqual([{ methods: ['email'], password: proofOf(FIXTURE_PW) }]);
     expect(setupRequests()[0][1]).toMatchObject({ method: 'POST' });
   });
 
@@ -175,7 +180,7 @@ describe('what the setup request sends', () => {
 
     await waitForSetup();
     expect(setupBodies()).toEqual([
-      { methods: ['email'], password: FIXTURE_PW, mfa_code: FIXTURE_OTP },
+      { methods: ['email'], password: proofOf(FIXTURE_PW), mfa_code: FIXTURE_OTP },
     ]);
     expect(await screen.findByLabelText('Email code')).toBeInTheDocument();
   });
@@ -190,7 +195,7 @@ describe('what the setup request sends', () => {
     await sendWithPassword();
 
     await waitForSetup();
-    expect(setupBodies()).toEqual([{ methods: ['email'], password: FIXTURE_PW }]);
+    expect(setupBodies()).toEqual([{ methods: ['email'], password: proofOf(FIXTURE_PW) }]);
   });
 });
 

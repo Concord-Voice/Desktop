@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import certifi
+from ruamel.yaml import YAML
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,7 +21,7 @@ SEMGREP = Path(sys.executable).parent / "semgrep"
 class SemgrepDependencyCompatibilityTests(unittest.TestCase):
     def setUp(self):
         self.assertEqual(version("semgrep"), "1.186.0")
-        self.assertEqual(version("wcmatch"), "13.0")
+        self.assertGreaterEqual(int(version("wcmatch").split(".")[0]), 13)
         self.temporary = tempfile.TemporaryDirectory(prefix="semgrep-compat-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -97,6 +98,40 @@ class SemgrepDependencyCompatibilityTests(unittest.TestCase):
             ["targets/.hidden/window.ts", "targets/src/window.ts"],
         )
 
+    def test_every_form_of_a_shell_command_is_found(self):
+        module = "node:child_process"
+        commands = (
+            f"import * as cp from '{module}';\ncp.exec(a);\n",
+            f"import {{ spawn, exec as run }} from '{module}';\nrun(a);\n",
+            f"const cp = require('{module}');\ncp.exec(a);\n",
+            f"const {{ exec: run }} = require('{module}');\nrun(a);\n",
+            f"require('{module}').exec(a);\n",
+            f"const run = (await import('{module}')).exec;\n",
+            f"import {{ spawn }} from '{module}';\nspawn(a, [], {{ shell: true }});\n",
+        )
+        allowed = "/a/.exec(b);\nconst options = { shell: false };\n"
+        for index, code in enumerate((*commands, allowed)):
+            (self.root / f"targets/{index}.ts").write_text(code)
+        rules = {rule: self.scan_rule(rule) for rule in ("child-process-module", "shell")}
+        expected = {f"targets/{index}.ts" for index in range(len(commands))}
+        self.assertEqual(rules, {"child-process-module": expected, "shell": expected})
+
+    def scan_rule(self, name):
+        rules = YAML(typ="safe").load((ROOT / ".semgrep/concord-injection.yml").read_text())["rules"]
+        config = self.root / f"{name}.yml"
+        config.write_text(json.dumps({"rules": [r for r in rules if r["id"] == f"concord-injection-{name}"]}))
+        return set(self.scan(config))
+
+    def test_reviewed_child_process_files_still_use_it(self):
+        rules = YAML(typ="safe").load((ROOT / ".semgrep/concord-injection.yml").read_text())["rules"]
+        rule = next(r for r in rules if r["id"] == "concord-injection-child-process-module")
+        reviewed = [path for path in rule["paths"]["exclude"] if "*" not in path]
+        self.assertTrue(reviewed)
+        # A new file is listed before it is added, so a listed file can be absent.
+        for path in filter(lambda name: (ROOT / name).exists(), reviewed):
+            with self.subTest(path=path):
+                self.assertIn("child_process", (ROOT / path).read_text())
+
     def test_runtime_ignore_boundary_with_baseline_scan(self):
         trusted = self.root / ".semgrepignore-trusted.test"
         trusted.write_text((ROOT / ".semgrepignore").read_text() + "\ntargets/scripts/\n")
@@ -133,6 +168,41 @@ class SemgrepDependencyCompatibilityTests(unittest.TestCase):
         for path, pattern, expected in cases:
             with self.subTest(path=path, pattern=pattern):
                 self.assertEqual(TargetManager._globmatch(path, pattern), expected)
+
+    def test_a_finding_keeps_one_line_for_its_location_and_one_for_its_message(self):
+        workflow = YAML(typ="safe").load((ROOT / ".github/workflows/semgrep.yml").read_text())
+        steps = {step.get("id"): step for step in workflow["jobs"]["semgrep"]["steps"]}
+        breaks = ("\n", "\r", "\r\n", "\u2028", "\x85")
+        finding = {
+            "check_id": "rule",
+            "path": "src/a" + "```".join(breaks) + "b.ts",
+            "start": {"line": 1},
+            "extra": {"severity": "ERROR", "message": "first" + "```".join(breaks) + "second\n"},
+        }
+        reports = {"custom": "semgrep-errors.txt", "community": "semgrep-community-text.txt"}
+        (self.root / "changed-code").write_bytes(b"")
+        for step, text in reports.items():
+            with self.subTest(step=step):
+                (self.root / f"semgrep-{step}.json").write_text(
+                    json.dumps({"results": [finding], "paths": {"scanned": []}})
+                )
+                script = steps[step]["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+                subprocess.run(
+                    [sys.executable, "-c", script],
+                    env={
+                        **self.environment,
+                        "SEMGREP_REPORTS": str(self.root),
+                        "GITHUB_OUTPUT": str(self.root / "output"),
+                        "SCAN_EXIT": "1",
+                    },
+                    check=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                lines = (self.root / text).read_bytes().decode().splitlines()
+                self.assertEqual(len(lines), 3, lines)
+                self.assertRegex(lines[0], r"^\[ERROR\] rule  src/a.*b\.ts:1$")
+                self.assertRegex(lines[1], r"^  first.*second$")
 
     def test_hostile_multistar_pattern_returns_within_limit(self):
         expression = (

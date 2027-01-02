@@ -172,6 +172,23 @@ describe('connection:whoAmI', () => {
     expect(whoAmI(ev(fakeWc(77)))).toBeNull();
   });
 
+  it('answers a bound background primary, and not an unbound child at the same URL', () => {
+    const saas = conn(SAAS_ORIGIN, 1);
+    const a = conn(A, 2);
+    setForeground(saas.record.connectionId);
+    expect(whoAmI(ev(a.wc))).toMatchObject({ connectionId: a.record.connectionId });
+    // The call pop-out's webContents: same document URL, no binding.
+    expect(whoAmI(ev(fakeWc(78)))).toBeNull();
+  });
+
+  it('returns null for a bound webContents that is not the connection primary', () => {
+    const saas = conn(SAAS_ORIGIN, 1);
+    const stray = fakeWc(79);
+    bindSender(stray, saas.record.connectionId, 'primary');
+    expect(whoAmI(ev(saas.wc))).not.toBeNull();
+    expect(whoAmI(ev(stray))).toBeNull();
+  });
+
   it('returns null for a null senderFrame', () => {
     const saas = conn(SAAS_ORIGIN, 1);
     expect(whoAmI(ev(saas.wc, null))).toBeNull();
@@ -319,7 +336,10 @@ describe('connection:create', () => {
     expect(deps.probe).toHaveBeenCalledTimes(1);
     expect(deps.ceremony).toHaveBeenCalledTimes(1);
     expect(consumeCeremonyToken).toHaveBeenCalledTimes(1);
-    expect(commitSelfHostedApproval).toHaveBeenCalledWith(NEW, '203.0.113.10');
+    expect(commitSelfHostedApproval).toHaveBeenCalledWith(NEW, '203.0.113.10', {
+      advertisedServiceId: null,
+      displayName: null,
+    });
     expect(vi.mocked(registerService).mock.calls.filter((c) => c[0] === NEW)).toHaveLength(1);
     expect(deps.openConnectionView).toHaveBeenCalledWith(
       serviceId,
@@ -705,5 +725,33 @@ describe('connection:preferenceScope', () => {
     const out = (await call('connection:preferenceScope', ev(a.wc))) as Record<string, unknown>;
     expect(Object.keys(out).sort()).toEqual(['accountKey', 'serviceId']);
     expect(JSON.stringify(out)).not.toContain('a.example');
+  });
+});
+
+describe('connection:serviceDescriptor', () => {
+  it('returns null for an unbound sender and returns the descriptor for a bound sender', async () => {
+    const a = conn(A, 29);
+    expect(await call('connection:serviceDescriptor', ev(fakeWc(78)))).toBeNull();
+    expect(await call('connection:serviceDescriptor', ev(a.wc))).toBeNull();
+  });
+});
+
+describe('connection:create probeDescriptor & ratchet fail-closed', () => {
+  it('refuses incompatible or mismatched origins on already-approved probeDescriptor path', async () => {
+    const saas = conn(SAAS_ORIGIN, 30);
+    setForeground(saas.record.connectionId);
+    const localDeps = {
+      ...deps,
+      probe: vi.fn().mockResolvedValue({ status: 'ok', needsApproval: false }),
+      probeDescriptor: vi.fn().mockResolvedValue({
+        status: 'incompatible',
+        reasons: ['desktop_version_too_old'],
+      }),
+    };
+    _resetIpcRegistryForTesting();
+    handlers.clear();
+    registerConnectionIpc(localDeps as never);
+    const res = await call('connection:create', ev(saas.wc), NEW);
+    expect(res).toEqual({ status: 'rejected', reason: 'incompatible' });
   });
 });

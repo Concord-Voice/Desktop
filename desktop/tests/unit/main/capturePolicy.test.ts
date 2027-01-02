@@ -5,7 +5,7 @@
 // implicit lease is free) are captureLease.test.ts's concern. What this file proves is
 // the ORDER of the arbiter's checks: role, main frame and currency come before any
 // lease question, so `legacyAcquire` (whose contract is "the caller proved a primary
-// main frame") is never reached by a PiP, a subframe, an unbound or a stale document.
+// main frame") is never reached by a role-less sender, a subframe, an unbound or a stale document.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -76,7 +76,7 @@ interface Row {
   holderPolicy: [boolean, boolean];
 }
 
-// `holder: true` on pip / subframe / stale (and `legacy: true` on stale) is deliberate:
+// `holder: true` on no-role / subframe / stale (and `legacy: true` on stale) is deliberate:
 // a mock that would grant proves the arbiter refused before asking it.
 const ROWS: Row[] = [
   {
@@ -110,9 +110,9 @@ const ROWS: Row[] = [
     holderPolicy: [false, false],
   },
   {
-    name: 'pip',
+    name: 'no-role',
     ref: ref(),
-    role: 'pip',
+    role: null,
     isMainFrame: true,
     holder: true,
     legacy: true,
@@ -227,7 +227,7 @@ describe('captureLeaseArbiter table', () => {
     h.legacyAcquire.mockReturnValue(true);
     const arbiter = captureLeaseArbiter(defaultCaptureArbiter, 'bound-primary-main-frame');
     for (const row of ROWS.filter((r) =>
-      ['unbound', 'pip', 'subframe', 'stale'].includes(r.name)
+      ['unbound', 'no-role', 'subframe', 'stale'].includes(r.name)
     )) {
       const ctx: ArbiterContext = {
         phase: 'request',
@@ -310,6 +310,7 @@ describe('installCaptureLeaseArbiter', () => {
         ({ connectionId: id, generation: LIVE_GENERATION, state: 'live' }) as never,
       getService: () => undefined,
       foreground: () => null,
+      admitCallPopout: () => null,
     };
     configureConnectionSession(
       ses as never,

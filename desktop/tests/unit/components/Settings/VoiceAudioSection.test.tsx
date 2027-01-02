@@ -525,6 +525,11 @@ describe('VoiceAudioSection', () => {
     expect(screen.getByText('100%')).toBeInTheDocument();
     const agcRow = screen.getByText('Auto Gain Control').closest('.settings-row');
     expect(agcRow?.nextElementSibling).toBe(level.closest('.settings-volume-row'));
+    // Both sit with the input device, mirroring Output Volume under Output.
+    const inputGroup = screen
+      .getByRole('heading', { name: 'Input' })
+      .closest<HTMLElement>('.settings-audio-device-group');
+    expect(inputGroup).toContainElement(level);
   });
 
   it('drafts Microphone Level changes in app percentage points', async () => {

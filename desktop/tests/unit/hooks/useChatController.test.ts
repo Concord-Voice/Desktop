@@ -291,7 +291,8 @@ describe('useChatController', () => {
 
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/messages/msg-1',
-        expect.objectContaining({ method: 'PATCH' })
+        expect.objectContaining({ method: 'PATCH' }),
+        { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
       );
     });
 
@@ -311,7 +312,8 @@ describe('useChatController', () => {
 
       expect(mockApiFetch).toHaveBeenCalledWith(
         '/api/v1/dm/conversations/conv-1/messages/msg-1',
-        expect.objectContaining({ method: 'PATCH' })
+        expect.objectContaining({ method: 'PATCH' }),
+        { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
       );
     });
 
@@ -555,7 +557,8 @@ describe('useChatController', () => {
           expect.objectContaining({
             method: 'PATCH',
             body: JSON.stringify({ content: 'fresh-edit-ciphertext', key_version: 3 }),
-          })
+          }),
+          { context: expect.objectContaining({ authLifecycle: expect.anything() }) }
         );
         expect(
           useChatStore

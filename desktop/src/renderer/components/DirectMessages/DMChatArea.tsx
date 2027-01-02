@@ -7,16 +7,7 @@ import React, {
   useEffect,
   useSyncExternalStore,
 } from 'react';
-import {
-  Ellipsis,
-  MessageSquare,
-  Users,
-  Phone,
-  Timer,
-  Eraser,
-  Volume2,
-  WifiOff,
-} from 'lucide-react';
+import { Ellipsis, MessageSquare, Users, Phone, Timer, Eraser, Volume2 } from 'lucide-react';
 import MessageList, { type MessageListHandle } from '../Chat/MessageList';
 import DMPinnedMessagesPanel from './DMPinnedMessagesPanel';
 import { getPins } from '../../services/messaging/pinService';
@@ -30,12 +21,15 @@ import { useAuthStore } from '../../stores/auth/authStore';
 import { useDMSubscription } from '../../hooks/messaging/useDMSubscription';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { useMessageFetch } from '../../hooks/messaging/useMessageFetch';
+import { getWebSocketService, ConnectionState } from '../../services/messaging/websocketService';
+import { useCallTimeline } from '../../hooks/messaging/useLiveCall';
 import { isJumpFailure, useJumpToMessage } from '../../hooks/messaging/useJumpToMessage';
 import { focusComposerIfLost } from '../Chat/chatSurface';
 import { useChatController } from '../../hooks/messaging/useChatController';
 import { useReadMarker } from '../../hooks/messaging/useReadMarker';
 import { useEditLastMessage } from '../../hooks/messaging/useEditLastMessage';
 import { apiFetch, safeJson } from '../../services/system/apiClient';
+import { apiPath } from '../../services/system/apiPath';
 import {
   useVoiceStore,
   channelVoiceMemberFromApi,
@@ -57,7 +51,7 @@ import { useExpirationPolicy } from '../../hooks/messaging/useExpirationPolicy';
 import MessageExpirationEditor from '../Expiration/MessageExpirationEditor';
 import { expirationClause, expirationControlLabel } from '../Chat/MessageExpirationIndicator';
 import { useHoverIntent } from '../../hooks/ui/useHoverIntent';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from '../Voice/VoiceDisconnectBadge';
 import MemberProfileCard, { type ProfileCardMember } from '../Members/MemberProfileCard';
 import {
   resolveDMCallParticipants,
@@ -67,6 +61,9 @@ import {
 import type { AttachmentSummary, ChatContext } from '../../types/chat';
 import type { DMThreadRemovalTarget } from './DMThreadRemovalDialog';
 import './DirectMessages.css';
+
+const VOICE_ROSTER_FALLBACK_DELAY_MS = 1_500;
+const pendingVoiceParticipantProbes = new Map<string, Promise<void>>();
 
 interface DMChatAreaProps {
   selectedThreadId: string | null;
@@ -166,7 +163,6 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const disconnectedCount = participants.filter((p) => p.isDisconnected).length;
-  const allDisconnected = participants.length > 0 && disconnectedCount === participants.length;
   const hasOverflow = participants.length > DM_CALL_ROSTER_BAR_MAX_VISIBLE;
   const visibleParticipants =
     expanded || !hasOverflow ? participants : participants.slice(0, DM_CALL_ROSTER_BAR_MAX_VISIBLE);
@@ -179,15 +175,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
   return (
     <div className="dm-call-roster-bar">
       <div className="dm-call-roster-bar__summary">
-        {allDisconnected ? (
-          <WifiOff
-            size={14}
-            aria-hidden="true"
-            className="dm-call-roster-bar__icon dm-call-roster-bar__icon--disconnected"
-          />
-        ) : (
-          <Volume2 size={14} aria-hidden="true" className="dm-call-roster-bar__icon" />
-        )}
+        <Volume2 size={14} aria-hidden="true" className="dm-call-roster-bar__icon" />
         <span>{countText}</span>
       </div>
       <div className="dm-call-roster-bar__chips">
@@ -195,7 +183,7 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
           <button
             key={p.userId}
             type="button"
-            className={`dm-call-roster-bar__chip${p.isDisconnected ? ' dm-call-roster-bar__chip--disconnected' : ''}`}
+            className="dm-call-roster-bar__chip"
             title={
               p.isDisconnected
                 ? `${p.displayName} — Disconnected — waiting to reconnect…`
@@ -212,11 +200,10 @@ const DMCallRosterBar: React.FC<DMCallRosterBarProps> = ({
                 disconnected={p.isDisconnected}
               />
             </span>
-            <VoiceDisconnectNameChip
+            <VoiceDisconnectName
               displayName={p.displayName}
               disconnected={p.isDisconnected}
               isLocal={p.userId === currentUserId}
-              compact
             />
           </button>
         ))}
@@ -375,45 +362,95 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // `disconnected_at`, `disconnect_expires_at`) when seeding `activeDMCalls`.
   const activeConvId = activeConv?.id;
   const activeConvIsGroup = activeConv?.isGroup;
-  const activeConvMemberCount = activeConv?.participants.length ?? 0;
   useEffect(() => {
     if (!activeConvId) return;
     if (useVoiceStore.getState().hasVoiceRosterSnapshot) return;
     let cancelled = false;
-    void (async () => {
-      // Snapshot the roster entry BEFORE the probe. applyDMVoiceState installs a
-      // NEW entry object on every live delta, so a referential change after the
-      // await means a join raced in while the probe was in flight (#1568 Gitar
-      // race fix) — never wipe or clobber a live roster on a racing probe response.
-      const before = useVoiceStore.getState().activeDMCalls[activeConvId];
-      try {
-        const res = await apiFetch(`/api/v1/dm/conversations/${activeConvId}/voice/participants`);
-        if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
-        const body = await safeJson<{ participants?: ApiVoiceParticipant[] }>(res);
-        const members = (body.participants ?? []).map((p) =>
-          channelVoiceMemberFromApi({ ...p, username: p.username ?? '' })
-        );
-        const ids = members.map((m) => m.userId);
-        if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
-        if (useVoiceStore.getState().activeDMCalls[activeConvId] !== before) return;
-        if (ids.length > 0) {
-          useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, activeConvMemberCount, {
-            isGroup: activeConvIsGroup,
-            participants: members,
-          });
-        } else {
-          // No live delta replaced the roster during the probe → safe to clear a
-          // genuinely-ended call. If a join raced in, leave the live roster intact.
-          useVoiceStore.getState().clearActiveDMCall(activeConvId);
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeRoster: (() => void) | null = null;
+    let activeProbe: Promise<void> | null = null;
+    const probeController = new AbortController();
+
+    const runProbe = () => {
+      if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+      const probeKey = `${authGeneration}:${activeConvId}`;
+      const existing = pendingVoiceParticipantProbes.get(probeKey);
+      if (existing) return;
+
+      const probe = (async () => {
+        // Snapshot the roster entry BEFORE the probe. applyDMVoiceState installs a
+        // NEW entry object on every live delta, so a referential change after the
+        // await means a join raced in while the probe was in flight (#1568 Gitar
+        // race fix) — never wipe or clobber a live roster on a racing probe response.
+        const before = useVoiceStore.getState().activeDMCalls[activeConvId];
+        try {
+          const res = await apiFetch(
+            apiPath`/api/v1/dm/conversations/${activeConvId}/voice/participants`,
+            { signal: probeController.signal }
+          );
+          if (!res.ok || cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+          const body = await safeJson<{ participants?: ApiVoiceParticipant[] }>(res);
+          const members = (body.participants ?? []).map((p) =>
+            channelVoiceMemberFromApi({ ...p, username: p.username ?? '' })
+          );
+          const ids = members.map((m) => m.userId);
+          if (cancelled || useVoiceStore.getState().hasVoiceRosterSnapshot) return;
+          if (useVoiceStore.getState().activeDMCalls[activeConvId] !== before) return;
+          if (ids.length > 0) {
+            const memberCount =
+              useDMStore.getState().conversations.find((c) => c.id === activeConvId)?.participants
+                .length ?? 0;
+            useVoiceStore.getState().seedActiveDMCall(activeConvId, ids, memberCount, {
+              isGroup: activeConvIsGroup,
+              participants: members,
+            });
+          } else {
+            // No live delta replaced the roster during the probe → safe to clear a
+            // genuinely-ended call. If a join raced in, leave the live roster intact.
+            useVoiceStore.getState().clearActiveDMCall(activeConvId);
+          }
+        } catch {
+          // best-effort; live deltas still populate the roster
         }
-      } catch {
-        // best-effort; live deltas still populate the roster
-      }
-    })();
+      })();
+      activeProbe = probe;
+      pendingVoiceParticipantProbes.set(probeKey, probe);
+      void probe.finally(() => {
+        if (pendingVoiceParticipantProbes.get(probeKey) === probe) {
+          pendingVoiceParticipantProbes.delete(probeKey);
+        }
+      });
+    };
+
+    const wsState = getWebSocketService().getState();
+    if (wsState === ConnectionState.CONNECTING || wsState === ConnectionState.CONNECTED) {
+      unsubscribeRoster = useVoiceStore.subscribe((state) => {
+        if (!state.hasVoiceRosterSnapshot) return;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        probeController.abort();
+      });
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        runProbe();
+      }, VOICE_ROSTER_FALLBACK_DELAY_MS);
+    } else {
+      runProbe();
+    }
+
     return () => {
       cancelled = true;
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      unsubscribeRoster?.();
+      probeController.abort();
+      const probeKey = `${authGeneration}:${activeConvId}`;
+      if (activeProbe && pendingVoiceParticipantProbes.get(probeKey) === activeProbe) {
+        pendingVoiceParticipantProbes.delete(probeKey);
+      }
     };
-  }, [activeConvId, activeConvIsGroup, activeConvMemberCount]);
+  }, [activeConvId, activeConvIsGroup, authGeneration]);
 
   const handleCallParticipantClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>, participant: ResolvedDMCallParticipant) => {
@@ -501,7 +538,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
     const gen = (gens.get(threadId) ?? 0) + 1; // this attempt's claim, see readGensRef
     gens.set(threadId, gen);
     clearUnread(threadId);
-    apiFetch(`/api/v1/dm/conversations/${threadId}/read`, { method: 'POST' })
+    apiFetch(apiPath`/api/v1/dm/conversations/${threadId}/read`, { method: 'POST' })
       .then((res) => {
         // apiFetch resolves a non-2xx; a 429 or 500 here left the local
         // count cleared with the server marker stale.
@@ -527,6 +564,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // so focus and an open edit never cross into another panel showing messages.
   const surfaceId = useId();
   const editLastMessage = useEditLastMessage(messages, currentUserId, surfaceId);
+  const timeline = useCallTimeline(activeConv, messages, isHistoryReady);
   // Pins and reply quotes jump through the same hook as a channel; a DM has no
   // other conversation to cross into, so it passes no `switchChannel`.
   const { jump, notice } = useJumpToMessage({
@@ -554,7 +592,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
   // success.
   const { markSeen, flush: flushSeen } = useReadMarker(async () => {
     if (!selectedThreadId) return;
-    const res = await apiFetch(`/api/v1/dm/conversations/${selectedThreadId}/read`, {
+    const res = await apiFetch(apiPath`/api/v1/dm/conversations/${selectedThreadId}/read`, {
       method: 'POST',
     });
     if (!res.ok) throw new Error(`read marker rejected: HTTP ${res.status}`);
@@ -769,7 +807,7 @@ const DMChatArea: React.FC<DMChatAreaProps> = ({ selectedThreadId, onRequestRemo
             surfaceId={surfaceId}
             ref={messageListRef}
             key={selectedThreadId}
-            messages={messages}
+            messages={timeline}
             currentUserId={currentUserId}
             chatContext={chatContext}
             channelName={threadName}

@@ -161,7 +161,7 @@ export interface VideoSettings {
 
   // Screen share
   screenResolution: string;
-  screenFrameRate: number; // 0 = Native (display refresh rate), or specific FPS value
+  screenFrameRate: number; // 0 = Native (requested at 60, then clamped to the plan), or specific FPS value
   screenContentType: ScreenContentType;
   screenStreamAudio: boolean; // persisted default for ScreenShareOptions.streamAudio
   screenSharePriority: VideoPriority; // DSCP priority for screen share traffic
@@ -240,7 +240,7 @@ const defaults: VideoSettings = {
   screenSharePriority: 'medium',
   screenShareBitrate: 0, // Auto
   degradationPreference: 'balanced',
-  scalabilityMode: 'auto', // Auto = L3T3 for SVC codecs
+  scalabilityMode: 'auto', // Auto = L3T3_KEY for SVC codecs; a VP9 screen always uses L1T3
   supportSvc: true,
   supportSimulcast: true,
   autoTuneInScreenShares: false,

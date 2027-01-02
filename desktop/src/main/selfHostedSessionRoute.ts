@@ -9,10 +9,13 @@ import {
 export interface SelfHostedSessionRouteSnapshot {
   readonly apiOrigin: string;
   readonly selectedMediaOrigin: string | null;
+  readonly relayHost: string | null;
 }
 
 interface RouteOptions {
   selectedMediaOrigin: string | null;
+  /** TURN host for raw relay tunnels. It is never an origin a web request can use. */
+  relayHost?: string | null;
   isAuthorityCurrent: SelfHostedConnectBrokerOptions['isAuthorityCurrent'];
   isStillCurrent?: () => boolean;
 }
@@ -47,7 +50,7 @@ export function retireSelfHostedSessionRoute(ses: Session): Promise<void> {
 export async function prepareSelfHostedSessionRoute(
   ses: Session,
   apiOrigin: string,
-  { selectedMediaOrigin, isAuthorityCurrent, isStillCurrent }: RouteOptions
+  { selectedMediaOrigin, relayHost = null, isAuthorityCurrent, isStillCurrent }: RouteOptions
 ): Promise<SelfHostedSessionRouteSnapshot> {
   if (ses === session.defaultSession)
     throw new Error('Selected route requires a dedicated session');
@@ -63,7 +66,7 @@ export async function prepareSelfHostedSessionRoute(
   const revision = route.revision;
   const mediaOrigin = selectedMediaOrigin;
   const distinctMedia = mediaOrigin !== null && mediaOrigin !== apiOrigin ? mediaOrigin : null;
-  const snapshot = Object.freeze({ apiOrigin, selectedMediaOrigin });
+  const snapshot = Object.freeze({ apiOrigin, selectedMediaOrigin, relayHost });
   const current: RouteOptions['isAuthorityCurrent'] = (origin, decision) => {
     if (route.revision !== revision || (origin !== apiOrigin && origin !== mediaOrigin)) {
       return false;
@@ -91,6 +94,7 @@ export async function prepareSelfHostedSessionRoute(
     requireCurrent();
     const broker = await startSelfHostedConnectBroker({
       authorities: distinctMedia === null ? [apiOrigin] : [apiOrigin, distinctMedia],
+      relayHost,
       isAuthorityCurrent: current,
     });
     try {

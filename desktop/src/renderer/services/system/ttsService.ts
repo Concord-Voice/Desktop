@@ -3,9 +3,43 @@ import { useTTSSettingsStore } from '../../stores/audio/ttsSettingsStore';
 const MAX_UTTERANCE_LENGTH = 200;
 const MAX_QUEUE_SIZE = 3;
 const MIN_INTERVAL_MS = 2000;
+const MAX_TRACKED_SENDERS = 256;
+const ANONYMOUS_SENDER_KEY = '__anonymous__';
 export const TTS_PREVIEW_TEXT = 'This is a preview of text-to-speech in Concord Voice.';
 
-let lastSpeakTime = 0;
+let queuedUtteranceCount = 0;
+let ttsGeneration = 0;
+const lastSpeakBySender = new Map<string, number>();
+
+function recordSenderSpeak(senderKey: string, now: number): void {
+  lastSpeakBySender.delete(senderKey);
+  lastSpeakBySender.set(senderKey, now);
+  if (lastSpeakBySender.size > MAX_TRACKED_SENDERS) {
+    const oldest = lastSpeakBySender.keys().next().value;
+    if (oldest !== undefined) lastSpeakBySender.delete(oldest);
+  }
+}
+
+function isRateLimited(senderName: string | undefined, now: number): boolean {
+  if (senderName !== undefined && senderName.trim() !== '') {
+    const senderKey = senderName.trim().toLowerCase();
+    const prev = lastSpeakBySender.get(senderKey);
+    if (prev !== undefined && now - prev < MIN_INTERVAL_MS) return true;
+    recordSenderSpeak(senderKey, now);
+    return false;
+  }
+  const prevAnon = lastSpeakBySender.get(ANONYMOUS_SENDER_KEY);
+  if (prevAnon !== undefined && now - prevAnon < MIN_INTERVAL_MS && queuedUtteranceCount > 0) {
+    return true;
+  }
+  recordSenderSpeak(ANONYMOUS_SENDER_KEY, now);
+  return false;
+}
+
+function resetQueueTracking(): void {
+  ttsGeneration += 1;
+  queuedUtteranceCount = 0;
+}
 
 interface UtteranceSettings {
   voiceURI: string | null;
@@ -51,15 +85,10 @@ export function speak(text: string, senderName?: string): void {
   const { ttsEnabled, ttsVoice, ttsRate, ttsVolume } = useTTSSettingsStore.getState();
   if (!ttsEnabled) return;
 
-  // Rate limiting
+  if (queuedUtteranceCount >= MAX_QUEUE_SIZE) return;
+
   const now = Date.now();
-  if (now - lastSpeakTime < MIN_INTERVAL_MS) {
-    // Check queue size — drop if too many pending
-    if (globalThis.speechSynthesis.pending && getQueueSize() >= MAX_QUEUE_SIZE) {
-      return;
-    }
-  }
-  lastSpeakTime = now;
+  if (isRateLimited(senderName, now)) return;
 
   // Truncate long messages
   let utteranceText = text;
@@ -76,7 +105,23 @@ export function speak(text: string, senderName?: string): void {
     volume: ttsVolume,
   });
 
-  globalThis.speechSynthesis.speak(utterance);
+  const generation = ttsGeneration;
+  let settled = false;
+  const releaseSlot = () => {
+    if (settled || generation !== ttsGeneration) return;
+    settled = true;
+    queuedUtteranceCount = Math.max(0, queuedUtteranceCount - 1);
+  };
+  utterance.onend = releaseSlot;
+  utterance.onerror = releaseSlot;
+
+  queuedUtteranceCount += 1;
+  try {
+    globalThis.speechSynthesis.speak(utterance);
+  } catch (err) {
+    releaseSlot();
+    throw err;
+  }
 }
 
 /**
@@ -107,6 +152,7 @@ export function preview(options: TTSPreviewOptions = {}): boolean {
   utterance.onend = () => options.onEnd?.();
   utterance.onerror = () => options.onError?.();
 
+  resetQueueTracking();
   synthesis.cancel();
   synthesis.speak(utterance);
   return true;
@@ -116,8 +162,22 @@ export function preview(options: TTSPreviewOptions = {}): boolean {
  * Stop all current and queued TTS speech.
  */
 export function stop(): void {
+  resetQueueTracking();
   if (!globalThis.speechSynthesis) return;
   globalThis.speechSynthesis.cancel();
+}
+
+/**
+ * Clear queue counters and per-sender rate-limit state on account reset/logout.
+ */
+export function resetTTSState(): void {
+  lastSpeakBySender.clear();
+  stop();
+}
+
+/** Current count of queued/speaking utterances tracked locally. */
+export function getQueuedUtteranceCount(): number {
+  return queuedUtteranceCount;
 }
 
 /**
@@ -134,14 +194,4 @@ export function getVoices(): SpeechSynthesisVoice[] {
 export function isSpeaking(): boolean {
   if (!globalThis.speechSynthesis) return false;
   return globalThis.speechSynthesis.speaking;
-}
-
-// Approximate queue size (pending + speaking)
-function getQueueSize(): number {
-  // SpeechSynthesis doesn't expose exact queue size;
-  // we use the pending flag as a proxy
-  let count = 0;
-  if (globalThis.speechSynthesis.speaking) count++;
-  if (globalThis.speechSynthesis.pending) count++;
-  return count;
 }

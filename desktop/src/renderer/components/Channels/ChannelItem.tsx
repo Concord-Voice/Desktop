@@ -10,10 +10,10 @@ import {
   HeadphoneOff,
   MessageSquare,
   PenLine,
-  WifiOff,
   ShieldAlert,
 } from 'lucide-react';
-import { VoiceDisconnectAvatar, VoiceDisconnectNameChip } from '../Voice/VoiceDisconnectBadge';
+import { VoiceDisconnectAvatar, VoiceDisconnectName } from '../Voice/VoiceDisconnectBadge';
+import ScrollingName from '../common/ScrollingName';
 import type { Channel } from '../../types/chat';
 
 export interface VoiceMemberInfo {
@@ -100,19 +100,7 @@ interface VoiceSubItemsProps {
   draggingParticipantUserId?: string | null;
 }
 
-function VoiceStatusIcon({
-  p,
-  isDisconnected,
-}: Readonly<{ p: VoiceMemberInfo; isDisconnected: boolean }>) {
-  if (isDisconnected) {
-    return (
-      <WifiOff
-        size={12}
-        className="voice-channel-participant__icon--disconnected"
-        aria-hidden="true"
-      />
-    );
-  }
+function VoiceStatusIcon({ p }: Readonly<{ p: VoiceMemberInfo }>) {
   if (p.serverDeafened) {
     return (
       <span className="voice-channel-participant__icon voice-channel-participant__icon--server-enforced">
@@ -170,7 +158,6 @@ function VoiceParticipantNameButton({
     'voice-channel-participant-name',
     'voice-participant-name--interactive',
     isDragging ? 'voice-participant-name--dragging' : '',
-    isDisconnected ? 'voice-channel-participant-name--disconnected' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -195,11 +182,7 @@ function VoiceParticipantNameButton({
       }
       onDragEnd={canDragParticipant ? onParticipantDragEnd : undefined}
     >
-      {isDisconnected ? (
-        <VoiceDisconnectNameChip displayName={displayName} disconnected compact />
-      ) : (
-        displayName
-      )}
+      <VoiceDisconnectName displayName={displayName} disconnected={isDisconnected} />
     </button>
   );
 }
@@ -230,7 +213,9 @@ function VoiceParticipantRow({
       title={isDisconnected ? `${displayName} — Disconnected — waiting to reconnect…` : undefined}
     >
       <span className="voice-channel-participant__status">
-        <VoiceStatusIcon p={p} isDisconnected={isDisconnected} />
+        {/* Empty while disconnected: the avatar carries that icon. The slot stays so
+            the avatars line up. */}
+        {!isDisconnected && <VoiceStatusIcon p={p} />}
       </span>
       {/* #2360. Sibling of the name, never a child of it - an avatar inside the
           interactive <button> would join its accessible name (D1). */}
@@ -256,10 +241,9 @@ function VoiceParticipantRow({
           onParticipantDragEnd={onParticipantDragEnd}
         />
       ) : (
-        <VoiceDisconnectNameChip
+        <VoiceDisconnectName
           displayName={displayName}
           disconnected={isDisconnected}
-          compact
           className="voice-channel-participant-name"
         />
       )}
@@ -301,7 +285,7 @@ function VoiceSubItems({
           <span className="channel-type-icon">
             <MessageSquare size={12} />
           </span>
-          <span className="channel-name">{channel.name} Text Chat</span>
+          <ScrollingName className="channel-name" name={`${channel.name} Text Chat`} />
           {linkedTextUnread > 0 && !isLinkedTextActive && (
             <span className="channel-unread-badge">
               {linkedTextUnread > 99 ? '99+' : linkedTextUnread}

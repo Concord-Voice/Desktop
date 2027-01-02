@@ -4,6 +4,11 @@ import { render, screen, userEvent, waitFor } from '../../../test-utils';
 import { server } from '../../../mocks/server';
 import { resetAllStores } from '../../../helpers/store-helpers';
 import PurgeMessagesModal from '@/renderer/components/Purge/PurgeMessagesModal';
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 
 // #3455: the 'softlock' stage of a channel or server SELF-purge. The first
 // purge request trips the delete-rate soft-lock; the modal then asks for the
@@ -181,7 +186,9 @@ describe('PurgeMessagesModal — soft-lock stage', () => {
     await user.click(submit());
 
     expect(await screen.findByText('Purged 2 messages.')).toBeInTheDocument();
-    expect(mints).toEqual([{ current_password: FIXTURE_PW, purpose: 'messages.channel_purge' }]);
+    expect(mints).toEqual([
+      { current_password: proofOf(FIXTURE_PW), purpose: 'messages.channel_purge' },
+    ]);
     expect(bodies).toEqual([
       { range: '7d', include_pinned: false },
       { range: '7d', include_pinned: false, step_up_token: 'minted-token' },

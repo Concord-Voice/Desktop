@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useTransition, useMemo } from 'reac
 import { useDraftSettingsLifecycle, useDraftActions } from '../../hooks/ui/useDraftSettings';
 import { useSectionObserver } from '../../hooks/ui/useSectionObserver';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
+import { useAuthStore } from '../../stores/auth/authStore';
 import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/settingsNavStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
 import AppearanceSection from './AppearanceSection';
@@ -16,6 +17,7 @@ import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { useSettingsCollapsibleStore } from '../../stores/ui/settingsCollapsibleStore';
 import NotificationSection from './NotificationSection';
 import AboutUpdateSection from './AboutUpdateSection';
+import ConnectionsManager from '../Connections/ConnectionsManager';
 import ExpandCollapseAllButton from './ExpandCollapseAllButton';
 import './SettingsPage.css';
 
@@ -91,6 +93,35 @@ const navItems: NavItem[] = [
         />
         <circle cx="9" cy="7.5" r="1.5" stroke="currentColor" strokeWidth="1.5" />
         <path d="M9 9v3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'connections',
+    label: 'Connections',
+    enabled: true,
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <rect
+          x="2"
+          y="3"
+          width="14"
+          height="4.5"
+          rx="1.2"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <rect
+          x="2"
+          y="10.5"
+          width="14"
+          height="4.5"
+          rx="1.2"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <circle cx="5" cy="5.25" r="0.85" fill="currentColor" />
+        <circle cx="5" cy="12.75" r="0.85" fill="currentColor" />
       </svg>
     ),
   },
@@ -238,6 +269,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   // React commit; conditional targets can arrive later with their server response.
   const focusRequest = useSettingsNavStore((s) => s.focusRequest);
   const clearFocusRequest = useSettingsNavStore((s) => s.clearFocusRequest);
+  const hasMfaEnabled = useAuthStore((s) => s.hasMfaEnabled);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -340,6 +372,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         );
       case 'security':
         return <SecuritySection />;
+      case 'connections':
+        return <ConnectionsManager mode="settings" />;
       case 'notifications':
         return <NotificationSection />;
       case 'voice':
@@ -417,6 +451,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         >
                           <span className="settings-nav-item-icon">{item.icon}</span>
                           {item.label}
+                          {item.id === 'security' && hasMfaEnabled === false && (
+                            <span
+                              className="settings-nav-badge settings-nav-badge--warning"
+                              title="Two-factor authentication is not enabled"
+                              aria-hidden="true"
+                            >
+                              !
+                            </span>
+                          )}
                           {!item.enabled && <span className="settings-nav-badge">Soon</span>}
                         </button>
 

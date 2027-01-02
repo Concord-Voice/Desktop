@@ -13,6 +13,10 @@ import { installStepUpApi, jsonResponse, readOffers } from '../../../helpers/ste
 // "Mutant:" comments name the production change each case exists to turn red.
 
 const mockApiFetch = vi.fn();
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiClientModule>()),
   apiFetch: (...args: unknown[]) => mockApiFetch(...args),
@@ -865,5 +869,141 @@ describe('closing focus', () => {
       )
     ).not.toThrow();
     expect(focusFallback).toHaveBeenCalled();
+  });
+});
+
+describe('DangerousActionStepUpDialog allowPasswordMint', () => {
+  const onSuccess = vi.fn();
+  const onClose = vi.fn();
+  const describeFailure = vi.fn(() => 'Could not complete.');
+  const focusFallback = vi.fn(() => null);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockApiFetch.mockReset();
+    installStepUpApi(mockApiFetch, {
+      requirements: {
+        password_required: true,
+        mfa_required: false,
+        methods: [],
+        mfa_enrollment_required: false,
+      },
+    });
+  });
+
+  it('mints a password step-up token bound to purpose and sends stepUpToken without current_password', async () => {
+    const user = userEvent.setup();
+    mockApiFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/mfa/step-up') {
+        return new Response(
+          JSON.stringify({
+            password_required: true,
+            mfa_required: false,
+            methods: [],
+            mfa_enrollment_required: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ step_up_token: 'minted-tok-1', expires_in: 60 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const sendStepUp = vi.fn().mockResolvedValue({ kind: 'ok' });
+
+    render(
+      <DangerousActionStepUpDialog
+        isOpen
+        purpose="dm.group_delete"
+        allowPasswordMint
+        seed={{ kind: 'passwordRequired' }}
+        intro="Confirm it's you to permanently delete this group."
+        primaryLabel="Delete Group"
+        busyLabel="Deleting…"
+        sendStepUp={sendStepUp}
+        describeFailure={describeFailure}
+        onSuccess={onSuccess}
+        onClose={onClose}
+        focusFallback={focusFallback}
+      />
+    );
+
+    const pwdInput = await screen.findByLabelText(/password/i);
+    await user.type(pwdInput, 'hunter2-secret');
+    await user.click(screen.getByRole('button', { name: 'Delete Group' }));
+
+    await waitFor(() => {
+      expect(sendStepUp).toHaveBeenCalledWith({ stepUpToken: 'minted-tok-1' }, expect.anything());
+    });
+    expect(onSuccess).toHaveBeenCalled();
+    const mintCall = mockApiFetch.mock.calls.find(
+      (call) => call[0] === '/api/v1/auth/step-up/password'
+    );
+    expect(mintCall).toBeDefined();
+    expect(String((mintCall?.[1] as RequestInit | undefined)?.body ?? '')).toContain(
+      '"purpose":"dm.group_delete"'
+    );
+  });
+
+  it('handles invalid password, mfaRequired, and generic mint refusals without calling sendStepUp', async () => {
+    const user = userEvent.setup();
+    const cases: Array<{ body: unknown; status: number; expectText: RegExp }> = [
+      { status: 403, body: { error: 'Invalid password' }, expectText: /incorrect|not correct/i },
+      {
+        status: 403,
+        body: { mfa_required: true, methods: ['totp'] },
+        expectText: /authenticator app code|add an authenticator app or security key/i,
+      },
+      { status: 429, body: { error: 'Too many requests' }, expectText: /too many/i },
+    ];
+
+    for (const tc of cases) {
+      mockApiFetch.mockImplementation(async (url: string) => {
+        if (url === '/api/v1/mfa/step-up') {
+          return new Response(
+            JSON.stringify({
+              password_required: true,
+              mfa_required: false,
+              methods: [],
+              mfa_enrollment_required: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify(tc.body), {
+          status: tc.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+      const sendStepUp = vi.fn().mockResolvedValue({ kind: 'ok' });
+
+      const { unmount } = render(
+        <DangerousActionStepUpDialog
+          isOpen
+          purpose="dm.group_delete"
+          allowPasswordMint
+          seed={{ kind: 'passwordRequired' }}
+          intro="Confirm it's you to permanently delete this group."
+          primaryLabel="Delete Group"
+          busyLabel="Deleting…"
+          sendStepUp={sendStepUp}
+          describeFailure={describeFailure}
+          onSuccess={onSuccess}
+          onClose={onClose}
+          focusFallback={focusFallback}
+        />
+      );
+
+      const pwdInput = await screen.findByLabelText(/password/i);
+      await user.type(pwdInput, 'hunter2-secret');
+      await user.click(screen.getByRole('button', { name: 'Delete Group' }));
+
+      await waitFor(() => {
+        expect(screen.getByText(tc.expectText)).toBeInTheDocument();
+      });
+      expect(sendStepUp).not.toHaveBeenCalled();
+      unmount();
+    }
   });
 });

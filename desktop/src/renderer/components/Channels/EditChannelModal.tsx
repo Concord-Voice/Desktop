@@ -308,6 +308,7 @@ const EditChannelModal: React.FC<EditChannelModalProps> = ({
               Channel Group
             </label>
             <CustomSelect
+              id="edit-channel-group"
               options={[
                 { value: '', label: 'Uncategorized' },
                 ...channelGroups.map((g) => ({ value: g.id, label: g.name })),

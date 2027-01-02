@@ -16,6 +16,7 @@ import {
   isEntryCurrentlyMuted,
 } from '../../stores/ui/notificationPrefsStore';
 import { isTrayAction, type TrayAction } from '../../../shared/trayStatus';
+import { requestUpdateInstall } from './updateInstallGuard';
 
 /**
  * Applies a tray-menu action by calling the same functions the in-app controls
@@ -174,6 +175,9 @@ export function handleTrayAction(action: TrayAction): void {
       return;
     case 'open-unread':
       openUnread();
+      return;
+    case 'confirm-update-restart':
+      requestUpdateInstall();
       return;
   }
 }

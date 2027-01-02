@@ -1,3 +1,4 @@
+import { proofOf } from '../../../helpers/fakeConfirmPassword';
 import { act, render, screen } from '../../../test-utils';
 import { vi } from 'vitest';
 import {
@@ -49,6 +50,10 @@ const mockSecurityGetFetch = vi.fn(async () => ({
   json: async () => ({ password_login_disabled: false, trust_sso_security: false }),
   text: async () => JSON.stringify({ password_login_disabled: false, trust_sso_security: false }),
 }));
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/apiClient', () => ({
   apiFetch: (...args: unknown[]) => {
     const [path, init] = args;
@@ -74,7 +79,10 @@ vi.mock('@/renderer/stores/auth/authStore', () => ({
   ),
 }));
 vi.mock('@/renderer/stores/auth/userStore', () => ({
-  useUserStore: vi.fn((s) => s({ logout: vi.fn() })),
+  useUserStore: Object.assign(
+    vi.fn((s) => s({ logout: vi.fn() })),
+    { getState: vi.fn(() => ({ setPasswordChangeOutcome: vi.fn() })) }
+  ),
 }));
 // One state object for every render. A fresh `vi.fn()` per render gave the
 // section's mount effect a new `fetchPrivacy` dependency on every render, so
@@ -283,7 +291,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     );
     // TOTPDisable binds the code as `code`, not `mfa_code`.
     expect(lastBodyFor('/api/v1/mfa/totp/disable')).toEqual({
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       code: '123456',
     });
   });
@@ -355,7 +363,9 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       expect.objectContaining({ context: expect.anything() })
     );
     // The route verifies the password alone.
-    expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-1')).toEqual({ password: 'pw' }); // pragma: allowlist secret
+    expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-1')).toEqual({
+      password: proofOf('pw'),
+    });
     expect(signal).toHaveBeenCalledWith(
       expect.objectContaining({ rpId: 'localhost', userId: expect.anything() })
     );
@@ -376,7 +386,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       ).resolves.toMatchObject({ kind: 'accepted' });
       expect(signal).toHaveBeenCalledWith(expect.objectContaining({ rpId: 'voice.example.test' }));
       expect(lastBodyFor('/api/v1/mfa/webauthn/credentials/cred-selected')).toEqual({
-        password: 'pw',
+        password: proofOf('pw'),
       }); // pragma: allowlist secret
     } finally {
       resetRuntimeServerBase();
@@ -441,7 +451,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
       expect.objectContaining({ context: expect.anything() })
     );
     expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -450,7 +460,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     const h = await renderAndCaptureHandlers();
     mockApiFetch.mockResolvedValueOnce(ok({}));
     await h.onDisableEmailSms('pw', '', ctx());
-    expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({ password: 'pw' }); // pragma: allowlist secret
+    expect(lastBodyFor('/api/v1/mfa/email-sms/disable')).toEqual({ password: proofOf('pw') }); // pragma: allowlist secret
   });
 
   it('onDisableEmailSms maps a step-up refusal instead of throwing', async () => {
@@ -476,7 +486,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     );
     expect(lastBodyFor('/api/v1/mfa/backup-email')).toEqual({
       email: 'new@example.com',
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -487,7 +497,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     await h.onSetBackupEmail('new@example.com', 'pw', '', ctx());
     expect(lastBodyFor('/api/v1/mfa/backup-email')).toEqual({
       email: 'new@example.com',
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
     });
   });
 
@@ -499,7 +509,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
   });
 
-  it('onToggleRecoveryHardened PUTs {enabled, password, mfa_code} and resolves accepted', async () => {
+  it('onToggleRecoveryHardened PUTs the scoped email_phone policy with its step-up proof', async () => {
     const h = await renderAndCaptureHandlers();
     mockApiFetch.mockResolvedValueOnce(ok({ recovery_hardened: true }));
     await expect(h.onToggleRecoveryHardened(true, 'pw', '123456', ctx())).resolves.toEqual({
@@ -508,7 +518,8 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
     expect(lastBodyFor('/api/v1/mfa/recovery-hardened')).toEqual({
       enabled: true,
-      password: 'pw', // pragma: allowlist secret
+      scope: 'email_phone',
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });
@@ -544,7 +555,7 @@ describe('PrivacySecuritySection — MFA action handlers (#1516)', () => {
     });
     expect(lastBodyFor('/api/v1/mfa/recovery-only')).toEqual({
       methods: ['totp'],
-      password: 'pw', // pragma: allowlist secret
+      password: proofOf('pw'), // pragma: allowlist secret
       mfa_code: '123456',
     });
   });

@@ -756,19 +756,12 @@ describe('useWebSocketMessages — coverage boost', () => {
     });
 
     it.each([
-      ['message_update', 'success', 'channel_id', 'channel-unloaded'],
-      ['message_update', 'failure', 'channel_id', 'channel-unloaded'],
-      ['dm_message_update', 'success', 'conversation_id', 'dm-unloaded'],
-      ['dm_message_update', 'failure', 'conversation_id', 'dm-unloaded'],
+      ['message_update', 'channel_id', 'channel-unloaded'],
+      ['dm_message_update', 'conversation_id', 'dm-unloaded'],
     ] as const)(
-      'removes stale indexed plaintext for an unloaded %s decrypt %s',
-      async (eventName, settlement, scopeField, scopeId) => {
+      'removes stale indexed plaintext without decrypting for an unloaded %s',
+      async (eventName, scopeField, scopeId) => {
         const { handler } = setupHandler(eventName);
-        if (settlement === 'success') {
-          mockDecryptForChannelWithVersion.mockResolvedValueOnce('updated plaintext');
-        } else {
-          mockDecryptForChannelWithVersion.mockRejectedValueOnce(new Error('decrypt failed'));
-        }
 
         await act(async () => {
           handler({
@@ -783,6 +776,8 @@ describe('useWebSocketMessages — coverage boost', () => {
           });
         });
 
+        expect(mockDecryptForChannel).not.toHaveBeenCalled();
+        expect(mockDecryptForChannelWithVersion).not.toHaveBeenCalled();
         expect(mockIndexMessage).not.toHaveBeenCalled();
         expect(mockRemoveMessage).toHaveBeenCalledWith('unloaded-edit');
       }
@@ -1449,6 +1444,25 @@ describe('useWebSocketMessages — coverage boost', () => {
           user_id: 'user-3',
           username: 'newmember',
         })
+      );
+    });
+
+    it.each([
+      ['admin', 'admin'],
+      ['other', 'member'],
+    ])('stores role %s as %s', (role, expected) => {
+      useServerStore.getState().setActiveServer('server-1');
+      const { handler } = setupHandler('member_joined');
+
+      act(() => {
+        handler({
+          type: 'member_joined',
+          data: { server_id: 'server-1', user_id: 'user-3', username: 'newmember', role },
+        });
+      });
+
+      expect(useMemberStore.getState().members.find((m) => m.user_id === 'user-3')?.role).toBe(
+        expected
       );
     });
 
@@ -2215,6 +2229,23 @@ describe('useWebSocketMessages — coverage boost', () => {
   });
 
   describe('unread_notify — edge cases', () => {
+    it('ignores a late notify for a server the user has left', () => {
+      useServerStore.getState().addServer(mockServer);
+      useServerStore.getState().setActiveServer('server-1');
+      const { handler } = setupHandler('unread_notify');
+
+      act(() => {
+        handler({
+          type: 'unread_notify',
+          data: { server_id: 'server-gone', channel_id: 'ch-5', mentioned: true },
+        });
+      });
+
+      const { serverUnreadSet, serverMentionSet } = useUnreadStore.getState();
+      expect(serverUnreadSet.has('server-gone')).toBe(false);
+      expect(serverMentionSet.has('server-gone')).toBe(false);
+    });
+
     it('marks server unread for non-active server', () => {
       useServerStore.getState().setActiveServer('server-1');
       const { handler } = setupHandler('unread_notify');

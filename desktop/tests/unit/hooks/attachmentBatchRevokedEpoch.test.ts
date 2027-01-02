@@ -14,11 +14,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import {
-  generateRegistrationKeys,
-  generateChannelKey,
-  wrapChannelKey,
-} from '@/renderer/utils/crypto/crypto';
+import { generateChannelKey, wrapChannelKey } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { decryptFile } from '@/renderer/utils/crypto/attachmentCrypto';
 import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
@@ -71,7 +68,6 @@ async function opens(blob: ArrayBuffer, key: CryptoKey): Promise<boolean> {
 describe('attachment batch across a mid-batch key_revocation', () => {
   beforeEach(() => {
     e2eeService.clearKeys();
-    (e2eeService as unknown as { rateLimitedUntil: number }).rateLimitedUntil = 0;
     useE2EEStore.getState().reset();
     h.apiFetch.mockReset();
     h.sealed.length = 0;

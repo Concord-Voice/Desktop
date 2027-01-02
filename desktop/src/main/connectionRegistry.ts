@@ -29,9 +29,9 @@
 //    lives on one Session for its whole life, so re-binding it to another
 //    connection would let a document on A's session speak with B's authority;
 //    `bindSender` throws instead, and it also refuses to bind one connection's
-//    primary webContents to another connection (or as a PiP) before that primary
-//    has been bound itself. Admission additionally requires that the binding
-//    agrees with the record's own membership (`boundRecordFor`).
+//    primary webContents to another connection before that primary has been bound
+//    itself. Admission additionally requires that the binding agrees with the
+//    record (`boundRecordFor`).
 //
 // 4. LISTENERS SEE EACH CONNECTION'S TRANSITIONS IN ORDER. A listener that itself
 //    advances a generation (a credential-end that disposes, say) has its write land
@@ -56,6 +56,7 @@ import {
 } from '../shared/connectionIdentity';
 import { dirKeyForApiBase, serviceIdForApiBase } from './selfHostedProfile';
 import type { ProfileCustody } from './tokenManager';
+import type { ServiceDescriptorSnapshot } from '../shared/serviceDescriptor';
 
 /**
  * At most this many connections are live at once. Spec §9 item 2 requires >= 3
@@ -76,10 +77,13 @@ export interface ServiceRecord {
   readonly session: Session;
   readonly custody: ProfileCustody;
   /**
-   * What the service says it supports (#87 §3.7). Self-Hosted#112 owns the producer;
-   * nothing sets it yet. Only an explicit `media: false` refuses capture.
+   * What the service says it supports (#87 §3.7). Populated by Self-Hosted#112
+   * from the validated service descriptor or legacy adapter.
+   * Only an explicit `media: false` refuses capture.
    */
   readonly capabilities?: { readonly media?: boolean };
+  /** Validated descriptor summary bound to this canonical origin (Self-Hosted#112). */
+  readonly descriptor?: ServiceDescriptorSnapshot | null;
 }
 
 export type ConnectionState = 'loading' | 'ready' | 'disposed';
@@ -91,11 +95,10 @@ export interface ConnectionRecord {
   readonly generation: Generation;
   view: WebContentsView | null;
   readonly webContents: WebContents;
-  readonly pips: Set<WebContents>;
   state: ConnectionState;
 }
 
-export type BindingRole = 'primary' | 'pip';
+export type BindingRole = 'primary';
 
 export interface SenderBinding {
   readonly connectionId: ConnectionId;
@@ -150,8 +153,6 @@ const services = new Map<ServiceId, ServiceRecord>();
 const serviceByOrigin = new Map<string, ServiceId>();
 const connections = new Map<ConnectionId, ConnectionEntry>();
 let bindings = new WeakMap<WebContents, SenderBinding>();
-/** The remote-SPA origin main loaded each PiP from, fixed when it is bound. */
-let pipSpaOrigins = new WeakMap<WebContents, string>();
 let foregroundId: ConnectionId | null = null;
 const listeners = new Set<GenerationListener>();
 const foregroundListeners = new Set<ForegroundListener>();
@@ -233,6 +234,28 @@ export function getService(id: ServiceId): ServiceRecord | undefined {
   return services.get(id);
 }
 
+/**
+ * Attach a validated descriptor snapshot and its `capabilities.media` flag to
+ * an already-registered service without mutating identity, session, or custody
+ * (Self-Hosted#112).
+ */
+export function updateServiceDescriptor(
+  id: ServiceId,
+  descriptor: ServiceDescriptorSnapshot
+): boolean {
+  const service = services.get(id);
+  if (!service) return false;
+  services.set(
+    id,
+    Object.freeze({
+      ...service,
+      capabilities: Object.freeze({ media: descriptor.capabilities.media }),
+      descriptor: Object.freeze(descriptor),
+    })
+  );
+  return true;
+}
+
 /** `capabilities.media` of the live connection's service; `undefined` when not stated. */
 export function serviceMediaCapability(id: ConnectionId): boolean | undefined {
   const record = connections.get(id)?.record;
@@ -272,7 +295,6 @@ function createEntry(
     },
     view,
     webContents,
-    pips: new Set<WebContents>(),
     state: 'loading' as ConnectionState,
   });
   const advance = (): readonly [Generation, Generation] => {
@@ -288,7 +310,7 @@ function createEntry(
 function webContentsInUse(webContents: WebContents): boolean {
   if (bindings.has(webContents)) return true;
   for (const { record } of connections.values()) {
-    if (record.webContents === webContents || record.pips.has(webContents)) return true;
+    if (record.webContents === webContents) return true;
   }
   return false;
 }
@@ -325,45 +347,25 @@ export function openConnection(
  * Bind `wc` to a live connection. Idempotent for the same binding; throws for an
  * unknown connection, for a webContents already bound differently, and for one
  * that is a live connection's primary unless this is that primary's own binding
- * (invariant 3). A PiP joins its opener's `record.pips`.
- *
- * `pipSpaOrigin` is the remote-SPA origin main loaded a PiP from (null: bundled or
- * cached). It is written once, with the binding, and read only for role `'pip'`:
- * it records the origin main loaded into the PiP, and admission requires it to equal
- * the current remote-SPA origin (`pipSpaOriginFor`). Never renderer-supplied.
+ * (invariant 3).
  */
-export function bindSender(
-  wc: WebContents,
-  connectionId: ConnectionId,
-  role: BindingRole,
-  pipSpaOrigin: string | null = null
-): void {
-  const entry = connections.get(connectionId);
-  if (!entry) throw new Error('bindSender: unknown connection');
+export function bindSender(wc: WebContents, connectionId: ConnectionId, role: BindingRole): void {
+  if (!connections.has(connectionId)) throw new Error('bindSender: unknown connection');
   const existing = bindings.get(wc);
   if (existing) {
     if (existing.connectionId === connectionId && existing.role === role) return;
     throw new Error('bindSender: webContents is already bound to another connection or role');
   }
   for (const { record } of connections.values()) {
-    if (record.webContents === wc && (record.connectionId !== connectionId || role !== 'primary')) {
+    if (record.webContents === wc && record.connectionId !== connectionId) {
       throw new Error("bindSender: webContents is another connection's primary");
     }
   }
   bindings.set(wc, Object.freeze({ connectionId, role }));
-  if (role === 'pip') {
-    entry.record.pips.add(wc);
-    if (pipSpaOrigin !== null) pipSpaOrigins.set(wc, pipSpaOrigin);
-  }
 }
 
 export function bindingFor(wc: WebContents): SenderBinding | undefined {
   return bindings.get(wc);
-}
-
-/** The remote-SPA origin `wc` was bound with as a PiP, or null (bundled, cached, unknown). */
-export function pipSpaOriginFor(wc: WebContents): string | null {
-  return bindings.get(wc)?.role === 'pip' ? (pipSpaOrigins.get(wc) ?? null) : null;
 }
 
 export function recordFor(id: ConnectionId): ConnectionRecord | undefined {
@@ -371,9 +373,9 @@ export function recordFor(id: ConnectionId): ConnectionRecord | undefined {
 }
 
 /**
- * The live record `wc` speaks for, only when its binding agrees with the record's
- * own membership: a primary must BE `record.webContents`, a PiP must be in
- * `record.pips`. A binding that disagrees (a main-process bug) admits nothing.
+ * The live record `wc` speaks for, only when its binding agrees with the record: `wc`
+ * must BE `record.webContents`. A binding that disagrees (a main-process bug) admits
+ * nothing.
  */
 export function boundRecordFor(
   wc: WebContents
@@ -382,8 +384,7 @@ export function boundRecordFor(
   if (!binding) return undefined;
   const record = connections.get(binding.connectionId)?.record;
   if (!record || record.state === 'disposed') return undefined;
-  const member = binding.role === 'primary' ? record.webContents === wc : record.pips.has(wc);
-  return member ? { record, role: binding.role } : undefined;
+  return record.webContents === wc ? { record, role: binding.role } : undefined;
 }
 
 /** A fresh frozen snapshot; never the record itself. */
@@ -482,11 +483,10 @@ export function foreground(): ConnectionRecord | null {
 
 /**
  * advanceGeneration('disposed') → state 'disposed' → clear foreground if it was this
- * one → drop its bindings and the record → announce the foreground clear (#87).
+ * one → drop its binding and the record → announce the foreground clear (#87).
  * Idempotent: an unknown id is a no-op, and so is a call made from a listener while
  * this connection is already being disposed, so `'disposed'` is announced once. The
- * caller still owns destroying the PiPs (`record.pips` is left intact for it),
- * removing the view and closing the webContents (§3.9 dispose order).
+ * caller still owns removing the view and closing the webContents (§3.9 dispose order).
  */
 export function disposeConnection(id: ConnectionId): void {
   const entry = connections.get(id);
@@ -498,10 +498,6 @@ export function disposeConnection(id: ConnectionId): void {
   const wasForeground = foregroundId === id;
   if (wasForeground) foregroundId = null;
   bindings.delete(record.webContents);
-  for (const pip of record.pips) {
-    bindings.delete(pip);
-    pipSpaOrigins.delete(pip);
-  }
   connections.delete(id);
   // Announced once the record is gone, so a listener sees the settled registry.
   if (wasForeground) deliver({ kind: 'foreground', prev: record, next: null });
@@ -525,7 +521,6 @@ export function _resetConnectionRegistryForTesting(): void {
   serviceByOrigin.clear();
   connections.clear();
   bindings = new WeakMap<WebContents, SenderBinding>();
-  pipSpaOrigins = new WeakMap<WebContents, string>();
   foregroundId = null;
   listeners.clear();
   foregroundListeners.clear();

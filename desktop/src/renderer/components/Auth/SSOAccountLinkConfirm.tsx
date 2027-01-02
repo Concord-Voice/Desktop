@@ -3,8 +3,9 @@
  *
  * Reached when the SSO callback returns `account_link_available`: the email
  * returned by the OAuth IdP matches an existing password-authenticated Concord
- * account. To prove ownership of that existing account, the user enters their
- * Concord password; the server then permanently links the SSO identity to it.
+ * account. To prove ownership of that existing account, the user enters its
+ * sign-in name and password (this screen knows only a masked address, and the
+ * login secret needs the settings of the full name); the server then permanently links the SSO identity to it.
  *
  * Submitting calls `POST /api/v1/auth/sso/{provider}/complete-link` via the
  * `completeSSOLink` service helper. The server spends the single-use SSO token
@@ -24,7 +25,8 @@
  * hasn't yet routed to it.
  *
  * Privacy: the secret never enters logs or telemetry — it is held only in
- * component state, passed once to `completeSSOLink`, then released when the
+ * component state, and only the login secret derived from it goes to
+ * `completeSSOLink` (ADR-0051). It is released when the
  * component unmounts on phase transition.
  */
 
@@ -48,10 +50,22 @@ import {
   captureRuntimeServerSelection,
   runtimeServerSelectionIsCurrent,
 } from '../../services/system/runtimeServerBase';
+import {
+  SignInStoppedError,
+  fetchCredentialSettings,
+  signInName,
+} from '../../services/auth/credentialSettings';
+import { useRegistrationPolicy } from '../../stores/ui/clientConfigStore';
+import { deriveSplitCredential } from '../../utils/crypto/splitCredential';
+import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
+import { VersionCheckError } from '../../utils/runtime/clientVersion';
 import type { CredentialOwner } from '../../../main/ipcContract';
 import './SSOAccountLinkConfirm.css';
 
-const INVALID_CREDENTIALS_MESSAGE = 'Wrong password. Sign in again to try once more.';
+const INVALID_CREDENTIALS_MESSAGE =
+  'Wrong sign-in name or password. Sign in again to try once more.';
+const UPGRADE_FIRST =
+  'Your account must be updated first. Go back and sign in with your password once. Then you can link it.';
 const LOCKED = 'Too many failed attempts. Try again in 15 minutes.';
 
 // Copy by `error_code`: the server's complete-link codes, then the two main
@@ -89,8 +103,15 @@ interface LinkError {
  * complexity (S3776).
  */
 function mapCompleteLinkError(err: unknown): LinkError {
+  // Nothing was sent yet.
+  if (err instanceof VersionCheckError || err instanceof SignInStoppedError) {
+    return { message: err.message, terminal: false };
+  }
   if (!(err instanceof SSOServiceError) || err.status === 0) {
     return { message: LINK_RETRYABLE_ERROR, terminal: false };
+  }
+  if (err.body?.credential_upgrade_required === true) {
+    return { message: UPGRADE_FIRST, terminal: true };
   }
   const code = err.body?.error_code;
   if (typeof code === 'string' && Object.hasOwn(LINK_ERRORS, code)) {
@@ -106,20 +127,23 @@ const SSOAccountLinkConfirm: React.FC = () => {
   const state = useSSOStore((s) => s.state);
   const setSSOState = useSSOStore((s) => s.setState);
 
+  const { emailPolicy } = useRegistrationPolicy();
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [terminal, setTerminal] = useState(false);
 
-  // Defensive: only render in the link_required phase. Any other phase
-  // routing is the responsibility of AuthFlow (Task 21).
-  if (state.phase !== 'link_required') {
+  // Defensive: only render in the link_required phase for linkable providers.
+  // CVNet SSO never offers password-account linking.
+  if (state.phase !== 'link_required' || state.provider === 'cvnet') {
     return null;
   }
+  const linkProvider = state.provider;
 
   const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (submitting || terminal || password.length === 0) {
+    if (submitting || terminal || !name.trim() || password.length === 0) {
       return;
     }
     const requestSelection = captureRuntimeServerSelection();
@@ -208,11 +232,18 @@ const SSOAccountLinkConfirm: React.FC = () => {
     };
 
     try {
+      await requireSupportedVersion(requestSelection);
+      const settings = await fetchCredentialSettings(
+        signInName(name, emailPolicy),
+        requestSelection
+      );
+      const { auth } = await deriveSplitCredential(password, settings.descriptor);
+      if (!requestIsCurrent()) return;
       const result = await completeSSOLink(
         {
-          provider: state.provider,
+          provider: linkProvider,
           ssoToken: state.ssoToken,
-          password,
+          auth,
         },
         requestSelection
       );
@@ -281,9 +312,24 @@ const SSOAccountLinkConfirm: React.FC = () => {
       <form onSubmit={handleSubmit} className="sso-link-confirm__form" noValidate>
         <h2 className="sso-link-confirm__title">Link your Google account</h2>
         <p className="sso-link-confirm__intro">
-          An account with the email <strong>{state.maskedEmail}</strong> already exists. Enter your
-          Concord password to link your Google account.
+          An account with the email <strong>{state.maskedEmail}</strong> already exists. Enter its
+          sign-in name and your Concord password to link your Google account.
         </p>
+
+        <div className="sso-link-confirm__field">
+          <label htmlFor="sso-link-name" className="sso-link-confirm__label">
+            {emailPolicy === 'required' ? 'Email' : 'Email or username'}
+          </label>
+          <input
+            id="sso-link-name"
+            type="text"
+            className="sso-link-confirm__input"
+            value={name}
+            onChange={(ev) => setName(ev.target.value)}
+            autoComplete="username"
+            disabled={submitting || terminal}
+          />
+        </div>
 
         <div className="sso-link-confirm__field">
           <label htmlFor="sso-link-password" className="sso-link-confirm__label">
@@ -319,7 +365,7 @@ const SSOAccountLinkConfirm: React.FC = () => {
             <button
               type="submit"
               className="sso-link-confirm__submit"
-              disabled={submitting || password.length === 0}
+              disabled={submitting || !name.trim() || password.length === 0}
             >
               {submitting ? (
                 <>

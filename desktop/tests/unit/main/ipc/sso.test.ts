@@ -60,10 +60,12 @@ const mocked = vi.hoisted(() => {
     fakeHandles.push(handle);
     return handle;
   });
-  return { handleSpy, onSpy, fakeHandles, startLoopback };
+  const app = { isPackaged: true };
+  return { app, handleSpy, onSpy, fakeHandles, startLoopback };
 });
 
 vi.mock('electron', () => ({
+  app: mocked.app,
   ipcMain: {
     handle: mocked.handleSpy,
     on: mocked.onSpy,
@@ -260,6 +262,12 @@ import {
   loopbackCount,
   registerSSOIPC,
 } from '@/main/ipc/sso';
+import {
+  _resetFirstPartyApiOriginForTesting,
+  pinFirstPartyApiOrigin,
+} from '@/main/firstPartyOrigin';
+import { loadGoogleClientSecret } from '@/main/oauth/google/clientSecret';
+import { HOSTED_API_ORIGIN, PACKAGED_OAUTH_POLICY } from '@/main/oauth/hostedOAuthPolicy';
 import type { ConnectionId } from '@/shared/connectionIdentity';
 
 interface FakeInvokeEvent {
@@ -278,16 +286,19 @@ const registrationPayload = {
   provider: 'apple' as const,
   ssoToken: 'sso-token-1',
   username: 'alice',
-  passphrase: 'correct horse battery staple', // pragma: allowlist secret
+  auth: 'A'.repeat(43),
+  credentialDescriptor: 'descriptor',
   wrappedPrivateKey: 'wrapped-key', // pragma: allowlist secret
   keyDerivationSalt: 'salt',
   publicKey: 'public-key',
+  termsAccepted: true,
+  privacyAccepted: true,
 };
 
 const linkPayload = {
   provider: 'apple' as const,
   ssoToken: 'sso-token-1',
-  password: 'account-password', // pragma: allowlist secret
+  auth: 'A'.repeat(43),
 };
 
 describe('sso IPC handlers', () => {
@@ -391,6 +402,8 @@ describe('sso IPC handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tokenMocks.reset();
+    mocked.app.isPackaged = true;
+    _resetFirstPartyApiOriginForTesting();
     mocked.fakeHandles.length = 0;
     _resetConnectionRegistryForTesting();
     _resetIpcRegistryForTesting();
@@ -651,19 +664,27 @@ describe('sso IPC handlers', () => {
       await appleSignInHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE);
       const deps = appleMocks.runAppleSignIn.mock.calls[0][0];
       const netFetch = vi.mocked(net.fetch);
+      netFetch.mockResolvedValue(new Response('', { status: 200 }));
 
-      await deps.controlPlaneFetch('https://api.test/a');
-      await deps.controlPlaneFetch(new URL('https://api.test/b'));
-      await deps.controlPlaneFetch({ url: 'https://api.test/c' }); // Request-shaped
+      await deps.controlPlaneFetch(`${SAAS_API_BASE}/a`);
+      await deps.controlPlaneFetch(new URL(`${SAAS_API_BASE}/b`));
+      await deps.controlPlaneFetch({ url: `${SAAS_API_BASE}/c` }); // Request-shaped
 
       expect(netFetch.mock.calls.map((c) => c[0])).toEqual([
-        'https://api.test/a',
-        'https://api.test/b',
-        'https://api.test/c',
+        `${SAAS_API_BASE}/a`,
+        `${SAAS_API_BASE}/b`,
+        `${SAAS_API_BASE}/c`,
       ]);
       for (const call of netFetch.mock.calls) {
-        expect((call[1] as RequestInit).credentials).toBe('include');
+        const init = call[1] as RequestInit;
+        expect(init.credentials).toBe('include');
+        expect(init.redirect).toBe('error');
+        expect(init.signal).toBeInstanceOf(AbortSignal);
       }
+
+      await expect(deps.controlPlaneFetch('https://other.example/x')).rejects.toThrow(
+        /request origin mismatch/
+      );
     });
 
     it('revokes a malformed successful /session response by captured cookie-bound session ID', async () => {
@@ -693,6 +714,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
@@ -735,6 +757,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer stale-access',
             'X-Refresh-Token': 'stale-refresh',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -839,14 +862,19 @@ describe('sso IPC handlers', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
+          redirect: 'error',
           signal: expect.any(AbortSignal),
           body: JSON.stringify({
             sso_token: registrationPayload.ssoToken,
             username: registrationPayload.username,
-            password: registrationPayload.passphrase,
+            password: registrationPayload.auth,
+            credential_descriptor: 'descriptor',
+            key_derivation_alg: 'split-auth-wrap-v1',
             wrapped_private_key: registrationPayload.wrappedPrivateKey,
             key_derivation_salt: registrationPayload.keyDerivationSalt,
             public_key: registrationPayload.publicKey,
+            terms_accepted: registrationPayload.termsAccepted,
+            privacy_accepted: registrationPayload.privacyAccepted,
           }),
         }
       );
@@ -1231,6 +1259,40 @@ describe('sso IPC handlers', () => {
       expect(tokenMocks.storeRefreshTokenIfOwner).toHaveBeenCalledTimes(1);
     });
 
+    it('refuses to send anything but a login secret as the password', async () => {
+      const event = { senderFrame: { url: TRUSTED } };
+      for (const auth of ['Correct-Horse-1', `${'A'.repeat(42)}!`, 'A'.repeat(44), undefined]) {
+        await expect(
+          completeRegistrationHandler(event, SAAS_API_BASE, {
+            ...registrationPayload,
+            auth,
+          } as typeof registrationPayload)
+        ).resolves.toMatchObject({ kind: 'error', status: 400 });
+        await expect(
+          completeLinkHandler(event, SAAS_API_BASE, { ...linkPayload, auth } as typeof linkPayload)
+        ).resolves.toMatchObject({ kind: 'error', status: 400 });
+      }
+      expect(net.fetch).not.toHaveBeenCalled();
+    });
+
+    it('passes the upgrade flag of a refused link on', async () => {
+      await beginAppleCompletion('account_link');
+      vi.mocked(net.fetch).mockResolvedValueOnce(
+        Response.json(
+          { error_code: 'invalid_credentials', credential_upgrade_required: true },
+          { status: 401 }
+        )
+      );
+      await expect(
+        completeLinkHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, linkPayload)
+      ).resolves.toEqual({
+        kind: 'error',
+        status: 401,
+        code: 'invalid_credentials',
+        body: { error_code: 'invalid_credentials', credential_upgrade_required: true },
+      });
+    });
+
     it('returns only allowlisted server error fields and never leaks refresh material', async () => {
       await beginAppleCompletion();
       vi.mocked(net.fetch).mockResolvedValueOnce(
@@ -1385,10 +1447,37 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
       expect(tokenMocks.clearTokensIfOwner).toHaveBeenCalledWith(41);
+    });
+
+    it('refuses a redirected or cross-origin SSO completion response before storing tokens', async () => {
+      await beginAppleCompletion();
+      const crossOrigin = new Response(
+        JSON.stringify({
+          access_token: 'evil-access',
+          refresh_token: 'evil-refresh',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/sso/apple/complete-registration',
+      });
+      vi.mocked(net.fetch).mockResolvedValueOnce(crossOrigin);
+
+      await expect(
+        completeRegistrationHandler(
+          { senderFrame: { url: TRUSTED } },
+          SAAS_API_BASE,
+          registrationPayload
+        )
+      ).resolves.toEqual({ kind: 'error', status: 0, code: 'sso_complete-registration_failed' });
+      expect(net.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
     });
 
     it('revokes a delayed completion that loses the credential-owner race', async () => {
@@ -1436,6 +1525,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer stale-access',
             'X-Refresh-Token': 'stale-refresh',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -1557,6 +1647,7 @@ describe('sso IPC handlers', () => {
           'X-Machine-Id': TEST_MACHINE_ID,
         },
         credentials: 'include',
+        redirect: 'error',
         body: JSON.stringify({
           mfa_challenge_token: 'mfa-tok-1',
           method: 'totp',
@@ -1592,6 +1683,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Machine-Id': TEST_MACHINE_ID },
         credentials: 'include',
+        redirect: 'error',
         body: JSON.stringify({
           mfa_challenge_token: 'mfa-tok-1',
           method: 'webauthn',
@@ -1599,6 +1691,28 @@ describe('sso IPC handlers', () => {
         }),
         signal: expect.any(AbortSignal),
       });
+    });
+
+    it('refuses a redirected or cross-origin MFA verify response before storing tokens', async () => {
+      await beginGoogleMFA();
+      const crossOrigin = new Response(
+        JSON.stringify({
+          access_token: 'evil-mfa-access',
+          refresh_token: 'evil-mfa-refresh',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+      Object.defineProperty(crossOrigin, 'url', {
+        value: 'https://evil.example/api/v1/auth/mfa/verify',
+      });
+      vi.mocked(net.fetch).mockResolvedValueOnce(crossOrigin);
+
+      await expect(
+        completeMFAHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, totpPayload)
+      ).resolves.toEqual({ kind: 'error', status: 0, code: 'sso_mfa_verify_failed' });
+      expect(net.fetch).toHaveBeenCalledTimes(1);
+      expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
     });
 
     // A proof in flight disables the challenge's Cancel, so the verify must
@@ -1618,7 +1732,7 @@ describe('sso IPC handlers', () => {
       );
 
       expect(timeout).toHaveBeenCalledWith(30_000);
-      expect(vi.mocked(net.fetch).mock.calls[0][1]?.signal).toBe(timeout.mock.results[0].value);
+      expect(vi.mocked(net.fetch).mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
       expect(result).toEqual({ kind: 'error', status: 0, code: 'sso_mfa_verify_failed' });
       expect(tokenMocks.storeRefreshTokenIfOwner).not.toHaveBeenCalled();
       expect(tokenMocks.clearTokensIfOwner).not.toHaveBeenCalled();
@@ -1693,6 +1807,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(tokenMocks.clearTokensIfOwner).toHaveBeenCalledWith(41);
@@ -1834,6 +1949,7 @@ describe('sso IPC handlers', () => {
         {
           method: 'POST',
           headers: { Authorization: 'Bearer stale-access', 'X-Refresh-Token': 'stale-refresh' },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -2027,6 +2143,7 @@ describe('sso IPC handlers', () => {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Session-ID': SESSION_ID },
+        redirect: 'error',
         signal: expect.any(AbortSignal),
       });
       expect(guardedMocks.guardedRequest).toHaveBeenCalledWith(
@@ -2068,6 +2185,27 @@ describe('sso IPC handlers', () => {
       expect(typeof deps.controlPlaneFetch).toBe('function');
     });
 
+    it.each(['google', 'apple'] as const)(
+      'passes a %s service invite code on',
+      async (provider) => {
+        const [handler, run] =
+          provider === 'google'
+            ? [googleSignInHandler, googleMocks.runGoogleSignIn]
+            : [appleSignInHandler, appleMocks.runAppleSignIn];
+        await handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, '  cvsi1.code  ');
+        expect(run).toHaveBeenLastCalledWith(
+          expect.objectContaining({ serviceInviteCode: 'cvsi1.code' })
+        );
+        run.mockClear();
+        for (const bad of [42, null, {}, '', '   ', 'x'.repeat(257)]) {
+          await expect(
+            (async () => handler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE, bad))()
+          ).rejects.toThrow(/invalid service invite code/i);
+        }
+        expect(run).not.toHaveBeenCalled();
+      }
+    );
+
     it('does not let an older provider completion overwrite a newer credential', async () => {
       let finishApple!: (result: {
         kind: 'tokens';
@@ -2106,6 +2244,7 @@ describe('sso IPC handlers', () => {
             Authorization: 'Bearer old-at',
             'X-Refresh-Token': 'old-rt',
           },
+          maxRedirects: 0,
           isOriginApproved: expect.any(Function),
         }
       );
@@ -2119,6 +2258,147 @@ describe('sso IPC handlers', () => {
     it('sso:googleCancel silently no-ops for untrusted frames', () => {
       googleCancelHandler({ senderFrame: { url: UNTRUSTED } });
       expect(googleMocks.cancelActiveGoogleFlow).not.toHaveBeenCalled();
+    });
+
+    it('passes clientSecret only for SAAS_API_BASE and strips it for SELF_HOSTED_API_BASE', async () => {
+      await googleSignInHandler({ senderFrame: { url: TRUSTED } }, SAAS_API_BASE);
+      expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          apiBase: SAAS_API_BASE,
+          clientSecret: 'test-google-client-secret', // pragma: allowlist secret
+        })
+      );
+
+      vi.mocked(loadGoogleClientSecret).mockClear();
+      await googleSignInHandler({ senderFrame: { url: TRUSTED } }, SELF_HOSTED_API_BASE);
+      expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          apiBase: SELF_HOSTED_API_BASE,
+          clientSecret: undefined,
+        })
+      );
+      expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+    });
+
+    it('ignores CONCORD_DEV_* and GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP when app.isPackaged is true', async () => {
+      const prevEnv = {
+        appleId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+        googleId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+        appleCallback: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+        googleSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP,
+      };
+      process.env.CONCORD_DEV_APPLE_CLIENT_ID = 'dev.apple.signin';
+      process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
+      process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
+        'https://dev.concordvoice.chat/auth/sso/apple/callback';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = 'dev-only-secret'; // pragma: allowlist secret
+      try {
+        mocked.app.isPackaged = true;
+        await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(appleMocks.runAppleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: PACKAGED_OAUTH_POLICY,
+          })
+        );
+
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: PACKAGED_OAUTH_POLICY,
+            clientSecret: undefined,
+          })
+        );
+      } finally {
+        if (prevEnv.appleId === undefined) delete process.env.CONCORD_DEV_APPLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_APPLE_CLIENT_ID = prevEnv.appleId;
+        if (prevEnv.googleId === undefined) delete process.env.CONCORD_DEV_GOOGLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = prevEnv.googleId;
+        if (prevEnv.appleCallback === undefined)
+          delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
+        else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
+        if (prevEnv.googleSecret === undefined)
+          delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
+      }
+    });
+
+    it('passes devFirstPartyOrigin, CONCORD_DEV_* env vars, and env-only Google secret when unpackaged', async () => {
+      const prevEnv = {
+        appleId: process.env.CONCORD_DEV_APPLE_CLIENT_ID,
+        googleId: process.env.CONCORD_DEV_GOOGLE_CLIENT_ID,
+        appleCallback: process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK,
+        googleSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP,
+      };
+      process.env.CONCORD_DEV_APPLE_CLIENT_ID = 'dev.apple.signin';
+      process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = 'dev-google.apps.googleusercontent.com';
+      process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK =
+        'https://dev.concordvoice.chat/auth/sso/apple/callback';
+      process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = '  dev-only-secret  ';
+      try {
+        mocked.app.isPackaged = false;
+        _resetFirstPartyApiOriginForTesting();
+        expect(pinFirstPartyApiOrigin()).toBe(DEV_API_BASE);
+
+        const expectedPolicy = {
+          isPackaged: false,
+          devFirstPartyOrigin: DEV_API_BASE,
+          devAppleClientId: 'dev.apple.signin',
+          devGoogleClientId: 'dev-google.apps.googleusercontent.com',
+          devAppleRedirectUri: 'https://dev.concordvoice.chat/auth/sso/apple/callback',
+        };
+
+        await appleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(appleMocks.runAppleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+          })
+        );
+
+        vi.mocked(loadGoogleClientSecret).mockClear();
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+            clientSecret: 'dev-only-secret', // pragma: allowlist secret
+          })
+        );
+        expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+
+        delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        await googleSignInHandler({ senderFrame: { url: TRUSTED } }, DEV_API_BASE);
+        expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiBase: DEV_API_BASE,
+            oauthPolicy: expectedPolicy,
+            clientSecret: undefined,
+          })
+        );
+        expect(loadGoogleClientSecret).not.toHaveBeenCalled();
+      } finally {
+        mocked.app.isPackaged = true;
+        _resetFirstPartyApiOriginForTesting();
+        if (prevEnv.appleId === undefined) delete process.env.CONCORD_DEV_APPLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_APPLE_CLIENT_ID = prevEnv.appleId;
+        if (prevEnv.googleId === undefined) delete process.env.CONCORD_DEV_GOOGLE_CLIENT_ID;
+        else process.env.CONCORD_DEV_GOOGLE_CLIENT_ID = prevEnv.googleId;
+        if (prevEnv.appleCallback === undefined)
+          delete process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK;
+        else process.env.CONCORD_DEV_APPLE_BRIDGE_CALLBACK = prevEnv.appleCallback;
+        if (prevEnv.googleSecret === undefined)
+          delete process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP;
+        else process.env.GOOGLE_OAUTH_CLIENT_SECRET_DESKTOP = prevEnv.googleSecret;
+      }
+    });
+
+    it('keeps HOSTED_API_ORIGIN aligned with PRODUCTION_API_BASE', async () => {
+      const actualApiBaseUrl = await vi.importActual<
+        typeof import('../../../../src/main/apiBaseUrl')
+      >('../../../../src/main/apiBaseUrl');
+      expect(HOSTED_API_ORIGIN).toBe(new URL(actualApiBaseUrl.PRODUCTION_API_BASE).origin);
     });
   });
 });
@@ -2328,6 +2608,8 @@ describe('sso owner-scoping and session fetch (#86 7B)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tokenMocks.reset();
+    mocked.app.isPackaged = true;
+    _resetFirstPartyApiOriginForTesting();
     mocked.fakeHandles.length = 0;
     profileMocks.isValidatedSelfHostedApiBase.mockImplementation(() => true);
     profileMocks.isTier2DialApproved.mockImplementation(() => true);
@@ -2373,6 +2655,8 @@ describe('sso owner-scoping and session fetch (#86 7B)', () => {
       method: 'POST',
       headers: { h: '1' },
       credentials: 'include',
+      redirect: 'error',
+      signal: expect.any(AbortSignal),
     });
     expect(vi.mocked(net.fetch)).not.toHaveBeenCalled();
   });
@@ -2602,6 +2886,21 @@ describe('sso one loopback per connection (#87 Task 5)', () => {
     expect(loopbackCount() - base).toBe(1);
   });
 
+  it('accepts a valid expectedState and rejects short or non-string values', async () => {
+    const valid = 'valid-state-value-123456';
+    const res = (await handler('sso:startLoopback')(ev(A.wc), valid)) as {
+      port: number;
+      state: string;
+    };
+    expect(res.state).toBe(valid);
+    await expect(handler('sso:startLoopback')(ev(A.wc), 'short')).rejects.toThrow(
+      'invalid expectedState'
+    );
+    await expect(handler('sso:startLoopback')(ev(A.wc), 12345)).rejects.toThrow(
+      'invalid expectedState'
+    );
+  });
+
   it("the superseded handle's late settle does not delete its successor", async () => {
     await start(A.wc);
     const second = await start(A.wc);
@@ -2704,5 +3003,597 @@ describe('sso one loopback per connection (#87 Task 5)', () => {
         warn.mockRestore();
       }
     });
+  });
+});
+
+import type { PendingSSOAgeAssurance } from '../../../../src/shared/sso';
+
+describe('sso:consumePendingAgeAssurance (Desktop#50)', () => {
+  const sessionFetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  const sampleAssurance: PendingSSOAgeAssurance = {
+    provider: 'apple',
+    validAge: true,
+    nsfwAuth: false,
+    assuredDate: '2026-06-19',
+    subHash: 'a'.repeat(64),
+  };
+  const supervisedAssurance: PendingSSOAgeAssurance = {
+    provider: 'google',
+    validAge: true,
+    nsfwAuth: false,
+    assuredDate: '2026-06-19',
+    subHash: 'b'.repeat(64),
+    parentalSupervision: true,
+  };
+
+  const bound = (origin: string, id: number) => {
+    const r = registerService(origin, {
+      makeSession: () => ({ fetch: sessionFetch }) as never,
+      makeCustody: () => tokenMocks as never,
+      isValidatedSelfHostedApiBase: () => true,
+    });
+    if (!r.ok) throw new Error(r.reason);
+    const wc = { id, mainFrame: { frameTreeNodeId: id } } as never;
+    const o = openConnection(r.service.serviceId, wc, null);
+    if (!o.ok) throw new Error(o.reason);
+    bindSender(wc, o.record.connectionId, 'primary');
+    return { wc, record: o.record };
+  };
+
+  const ev = (
+    wc: unknown,
+    frameOverrides: Partial<{
+      url: string;
+      parent: unknown;
+      frameTreeNodeId: number;
+      detached: boolean;
+    }> | null = {}
+  ) => {
+    const id = (wc as { mainFrame: { frameTreeNodeId: number } }).mainFrame.frameTreeNodeId;
+    return {
+      sender: wc,
+      senderFrame:
+        frameOverrides === null
+          ? null
+          : {
+              url: 'app://concord/index.html',
+              parent: null,
+              frameTreeNodeId: id,
+              detached: false,
+              ...frameOverrides,
+            },
+    };
+  };
+
+  const handler = (channel: string) => {
+    const c = [...mocked.handleSpy.mock.calls, ...mocked.onSpy.mock.calls].find(
+      (x) => x[0] === channel
+    );
+    if (!c) throw new Error(`${channel} not registered`);
+    return c[1] as (...a: unknown[]) => Promise<unknown>;
+  };
+
+  let A: ReturnType<typeof bound>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tokenMocks.reset();
+    sessionFetch.mockReset();
+    sessionFetch.mockImplementation(async () => new Response('{}', { status: 200 }));
+    _resetConnectionRegistryForTesting();
+    _resetIpcRegistryForTesting();
+    setRemoteSpaOriginSource(() => null);
+    A = bound(SAAS_API_BASE, 101);
+    setForeground(A.record.connectionId);
+    registerSSOIPC();
+  });
+
+  it('strips ageAssurance from SSOSignInResult across tokens, mfa_challenge, and sso_token variants', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    const appleTokens = await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(appleTokens).toEqual({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      sessionId: 'sid-1',
+      credentialOwner: 41,
+    });
+    expect(Object.hasOwn(appleTokens as object, 'ageAssurance')).toBe(false);
+    expect(JSON.stringify(appleTokens)).not.toContain(sampleAssurance.subHash);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const googleMfa = await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(googleMfa).toEqual({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      credentialOwner: 42,
+    });
+    expect(Object.hasOwn(googleMfa as object, 'ageAssurance')).toBe(false);
+    expect(JSON.stringify(googleMfa)).not.toContain(supervisedAssurance.subHash);
+
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'reg-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    const appleNewUser = await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(appleNewUser).toEqual({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'reg-1',
+      email: 'alice@example.com',
+    });
+    expect(Object.hasOwn(appleNewUser as object, 'ageAssurance')).toBe(false);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'link-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const googleLink = await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+    expect(googleLink).toEqual({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'link-1',
+      maskedEmail: 'a***@example.com',
+    });
+    expect(Object.hasOwn(googleLink as object, 'ageAssurance')).toBe(false);
+  });
+
+  it('rejects untrusted sender frames without deleting pending assurance', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    // Foreign origin
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { url: UNTRUSTED }))
+    ).rejects.toThrow(/untrusted/i);
+    // Non-main frame (subframe)
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { parent: { frameTreeNodeId: 99 } }))
+    ).rejects.toThrow(/untrusted/i);
+    // Detached frame
+    await expect(
+      handler('sso:consumePendingAgeAssurance')(ev(A.wc, { detached: true }))
+    ).rejects.toThrow(/untrusted/i);
+    // Null senderFrame
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc, null))).rejects.toThrow(
+      /untrusted/i
+    );
+    // PiP webContents bound to A
+    const pipWc = { id: 202, mainFrame: { frameTreeNodeId: 202 } } as never;
+    bindSender(pipWc, A.record.connectionId, 'pip');
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(pipWc))).rejects.toThrow(
+      /untrusted/i
+    );
+    // Unbound webContents
+    const unboundWc = { id: 303, mainFrame: { frameTreeNodeId: 303 } } as never;
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(unboundWc))).rejects.toThrow(
+      /untrusted/i
+    );
+
+    // Pending assurance survived all refused calls and is consumable by the trusted primary.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('consumes pending age assurance single-use only', async () => {
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at',
+      refreshToken: 'g-rt',
+      sessionId: 'g-sid',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('fences consume while pendingCompletion (new_user) is active, then returns it after completeRegistration', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'sso-token-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    // Pre-completion fence: returns null without deleting.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'reg-at',
+          refresh_token: 'reg-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeRegistration')(ev(A.wc), SAAS_API_BASE, registrationPayload)
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('preserves pending assurance across completeLink', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'link-at',
+          refresh_token: 'link-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, linkPayload)
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('fences consume across link-MFA holdLinkChallenge and completeMFA, then returns it', async () => {
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ mfa_challenge_token: 'link-mfa-tok', methods: ['totp'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, { ...linkPayload, provider: 'google' })
+    ).resolves.toMatchObject({ kind: 'mfa_challenge', credentialOwner: 41 });
+
+    // Still fenced while pendingMFA is active.
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    // Non-terminal verify error keeps both pendingMFA and pendingAgeAssurance alive.
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error_code: 'mfa_code_invalid' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'link-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '000000',
+      })
+    ).resolves.toMatchObject({ kind: 'error', status: 401, code: 'mfa_code_invalid' });
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'mfa-at',
+          refresh_token: 'mfa-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'link-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+  });
+
+  it('fences consume across direct mfa_challenge until completeMFA succeeds', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'direct-mfa-tok',
+      methods: ['totp'],
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+
+    sessionFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: 'mfa-at',
+          refresh_token: 'mfa-rt',
+          session_id: SUCCESS_SESSION_ID,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'apple',
+        mfaChallengeToken: 'direct-mfa-tok',
+        credentialOwner: 41,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toMatchObject({ kind: 'tokens', credentialOwner: 41 });
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      sampleAssurance
+    );
+  });
+
+  it('clears pending assurance on onGenerationAdvanced', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    advanceGeneration(A.record.connectionId, 'document');
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+  });
+
+  it('clears prior pending assurance on a superseding signIn', async () => {
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'at-1',
+      refreshToken: 'rt-1',
+      sessionId: 'sid-1',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at-2',
+      refreshToken: 'g-rt-2',
+      sessionId: 'g-sid-2',
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+  });
+
+  it('clears pending assurance on sso:abandonReservation only when released=true, preserving when released=false', async () => {
+    // released=true: reservation is active during sso_token/mfa_challenge -> abandon clears pendingAgeAssurance
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-1',
+      methods: ['totp'],
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    expect(handler('sso:abandonReservation')(ev(A.wc))).toBe(true);
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // released=false: tokens already published -> abandon is a no-op and preserves pendingAgeAssurance
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'tokens',
+      accessToken: 'g-at',
+      refreshToken: 'g-rt',
+      sessionId: 'g-sid',
+      ageAssurance: supervisedAssurance,
+    } as never);
+    await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE);
+
+    expect(handler('sso:abandonReservation')(ev(A.wc))).toBe(false);
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toEqual(
+      supervisedAssurance
+    );
+  });
+
+  it('clears pending assurance on terminal completion errors (completeRegistration / holdLinkChallenge / completeMFA)', async () => {
+    // 1. Terminal malformed 2xx on completeRegistration
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'new_user',
+      ssoToken: 'sso-token-1',
+      email: 'alice@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: 'partial-only' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeRegistration')(ev(A.wc), SAAS_API_BASE, registrationPayload)
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // 2. Terminal fail-closed on holdLinkChallenge (empty methods)
+    appleMocks.runAppleSignIn.mockResolvedValueOnce({
+      kind: 'sso_token',
+      branch: 'account_link',
+      ssoToken: 'sso-token-1',
+      maskedEmail: 'a***@example.com',
+      ageAssurance: sampleAssurance,
+    } as never);
+    await handler('sso:appleSignIn')(ev(A.wc), SAAS_API_BASE);
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ mfa_challenge_token: 'mfa-bad', methods: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeLink')(ev(A.wc), SAAS_API_BASE, linkPayload)
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+
+    // 3. Terminal malformed 2xx on completeMFA
+    googleMocks.runGoogleSignIn.mockResolvedValueOnce({
+      kind: 'mfa_challenge',
+      mfaChallengeToken: 'mfa-tok',
+      methods: ['totp'],
+      ageAssurance: supervisedAssurance,
+    } as never);
+    const startedMfa = (await handler('sso:googleSignIn')(ev(A.wc), SAAS_API_BASE)) as {
+      credentialOwner: number;
+    };
+    sessionFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: 'missing-refresh-and-sid' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(
+      handler('sso:completeMFA')(ev(A.wc), SAAS_API_BASE, {
+        provider: 'google',
+        mfaChallengeToken: 'mfa-tok',
+        credentialOwner: startedMfa.credentialOwner,
+        method: 'totp',
+        code: '123456',
+      })
+    ).resolves.toEqual({ kind: 'error', status: 502, code: 'sso_session_rejected' });
+    tokenMocks.credentialOwnerIsCurrent.mockClear();
+    await expect(handler('sso:consumePendingAgeAssurance')(ev(A.wc))).resolves.toBeNull();
+    expect(tokenMocks.credentialOwnerIsCurrent).not.toHaveBeenCalled();
+  });
+});
+
+describe('sso:googleSignIn cold-cache secret loading', () => {
+  it('does not call loadGoogleClientSecret for self-hosted origins even on a cold cache', async () => {
+    vi.resetModules();
+    mocked.handleSpy.mockClear();
+    mocked.onSpy.mockClear();
+    mocked.app.isPackaged = true;
+
+    const freshClientSecret = await import('../../../../src/main/oauth/google/clientSecret');
+    const freshReg = await import('../../../../src/main/connectionRegistry');
+    const freshIpcReg = await import('../../../../src/main/ipc/registry');
+    const freshSso = await import('../../../../src/main/ipc/sso');
+
+    vi.mocked(freshClientSecret.loadGoogleClientSecret).mockClear();
+    freshReg._resetConnectionRegistryForTesting();
+    freshIpcReg._resetIpcRegistryForTesting();
+    freshIpcReg.setRemoteSpaOriginSource(() => null);
+
+    const bind = (origin: string, id: number) => {
+      const r = freshReg.registerService(origin, {
+        makeSession: () => ({ fetch: vi.fn() }) as never,
+        makeCustody: () => tokenMocks as never,
+        isValidatedSelfHostedApiBase: () => true,
+      });
+      if (!r.ok) throw new Error(r.reason);
+      const wc = { id, mainFrame: { frameTreeNodeId: id } } as never;
+      const o = freshReg.openConnection(r.service.serviceId, wc, null);
+      if (!o.ok) throw new Error(o.reason);
+      freshReg.bindSender(wc, o.record.connectionId, 'primary');
+      return { wc, connectionId: o.record.connectionId, id };
+    };
+
+    const saas = bind(SAAS_API_BASE, 91);
+    const selfHosted = bind(SELF_HOSTED_API_BASE, 92);
+    freshSso.registerSSOIPC();
+
+    const googleCall = mocked.handleSpy.mock.calls.find((c) => c[0] === 'sso:googleSignIn');
+    if (!googleCall) throw new Error('sso:googleSignIn not registered');
+    const googleSignIn = googleCall[1] as (e: unknown, apiBase: string) => Promise<unknown>;
+
+    const eventFor = (target: { wc: unknown; id: number }) => ({
+      sender: target.wc,
+      senderFrame: {
+        url: TRUSTED,
+        parent: null,
+        frameTreeNodeId: target.id,
+        detached: false,
+      },
+    });
+
+    freshReg.setForeground(selfHosted.connectionId);
+    await googleSignIn(eventFor(selfHosted), SELF_HOSTED_API_BASE);
+    expect(freshClientSecret.loadGoogleClientSecret).not.toHaveBeenCalled();
+    expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ apiBase: SELF_HOSTED_API_BASE, clientSecret: undefined })
+    );
+
+    freshReg.setForeground(saas.connectionId);
+    await googleSignIn(eventFor(saas), SAAS_API_BASE);
+    expect(freshClientSecret.loadGoogleClientSecret).toHaveBeenCalledTimes(1);
+    expect(googleMocks.runGoogleSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        apiBase: SAAS_API_BASE,
+        clientSecret: 'test-google-client-secret', // pragma: allowlist secret
+      })
+    );
   });
 });

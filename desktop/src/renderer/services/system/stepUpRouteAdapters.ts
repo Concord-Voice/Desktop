@@ -152,3 +152,48 @@ export function adaptDangerousActionRefusal(
   if (status === 401) return { kind: 'sessionExpired' };
   return null;
 }
+
+function ownRuleActionForbidden(refusal: StepUpRefusal): StepUpFactorRefusal | null {
+  switch (refusal.kind) {
+    case 'enrollmentRequired':
+    case 'mfaRequired':
+    case 'invalidMfaCode':
+    case 'passwordRequired':
+    case 'invalidPassword':
+      return refusal;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A refusal of `POST /users/me/password`. This route asks for a second factor
+ * with `error: 'mfa_required'` and without the `mfa_required` flag that
+ * `classifyStepUpRefusal` reads, so the flag is added here.
+ */
+export function withPasswordChangeMfaFlag(body: unknown): unknown {
+  return errorOf(body) === 'mfa_required' ? { ...(body as object), mfa_required: true } : body;
+}
+
+/**
+ * A refusal from an own-rule step-up route (`dm.expiration`, `dm.group_delete`).
+ * Matches the same flagged 429/503 and 401 handling as `adaptDangerousActionRefusal`,
+ * and also admits `passwordRequired` (preserving `tokenExpired`) and `invalidPassword`
+ * on 403.
+ */
+export function adaptOwnRuleActionRefusal(
+  status: number,
+  body: unknown
+): StepUpFactorRefusal | null {
+  const flags = flagsOf(body);
+  if (status === 429) {
+    return flags.step_up_budget_exhausted === true ? { kind: 'rateLimited' } : null;
+  }
+  if (status === 503) {
+    const owned = flags.step_up_budget_unavailable === true || flags.lock_conflict === true;
+    return owned ? { kind: 'unavailable' } : null;
+  }
+  if (status === 403) return ownRuleActionForbidden(classifyStepUpRefusal(403, body));
+  if (status === 401) return { kind: 'sessionExpired' };
+  return null;
+}

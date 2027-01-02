@@ -21,9 +21,14 @@ import { useClientConfigStore } from '@/renderer/stores/ui/clientConfigStore';
 import { signInRefreshableSession } from '../../helpers/refreshReplay';
 
 import type * as StepUpTokenModule from '@/renderer/services/system/stepUpToken';
+import { proofOf } from '../../helpers/fakeConfirmPassword';
 // The copy of a refused password exchange is wrapped so one case can reword it:
 // the challenge's `refusal` must be read from the wire and the mint's reason,
 // never from the text a view happens to carry.
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
 vi.mock('@/renderer/services/system/stepUpToken', async (importOriginal) => {
   const actual = await importOriginal<typeof StepUpTokenModule>();
   return {
@@ -273,7 +278,7 @@ describe('purgeMessages request shape', () => {
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toEqual({
       range: '7d',
-      current_password: FIXTURE_PW,
+      current_password: proofOf(FIXTURE_PW),
       mfa_code: FIXTURE_OTP,
       include_pinned: false,
     });
@@ -700,7 +705,7 @@ describe('purgeMessages soft-lock (#3455)', () => {
 
         expect(wire.mint).toEqual([
           {
-            current_password: MINT_PW,
+            current_password: proofOf(MINT_PW),
             purpose: context === 'channel' ? 'messages.channel_purge' : 'messages.server_purge',
           },
         ]);

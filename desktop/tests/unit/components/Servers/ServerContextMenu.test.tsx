@@ -348,7 +348,12 @@ describe('ServerContextMenu caller regression (#3773)', () => {
           await act(async () => {
             serverB.resolve(
               new Response(
-                JSON.stringify({ unreads: [{ channel_id: 'channel-b1', unread_count: 2 }] })
+                JSON.stringify({
+                  unreads: [
+                    { channel_id: 'channel-b1', unread_count: 2 },
+                    { channel_id: 'channel-b-control', unread_count: 4 },
+                  ],
+                })
               )
             );
           });

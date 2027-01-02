@@ -48,7 +48,9 @@ import { e2eeService } from '@/renderer/services/e2ee/e2eeService';
 import { E2EEInitTeardownError } from '@/renderer/services/e2ee/e2eeErrors';
 import { nuclearReset, recoveryReset } from '@/renderer/services/system/resetService';
 import { useE2EEStore } from '@/renderer/stores/auth/e2eeStore';
-import { generateRegistrationKeys } from '@/renderer/utils/crypto/crypto';
+import { newAccountKey } from '@/renderer/services/auth/passwordProof';
+import { isAesGcmFailure } from '@/renderer/utils/crypto/crypto';
+import { generateRegistrationKeys } from '../../helpers/legacyKeys';
 import { resetAllStores } from '../../helpers/store-helpers';
 
 describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
@@ -163,6 +165,8 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
       staleKeys.wrappedPrivateKey,
       staleKeys.keyDerivationSalt
     );
+    // Attached now: the stale attempt can reject before the successor is done.
+    const staleRejection = expect(stalePromise).rejects.toBeInstanceOf(E2EEInitTeardownError);
 
     // Successor attempt starts (bumping the attempt sequence synchronously at
     // entry) and runs to completion while the stale one is still pending.
@@ -175,10 +179,24 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
     if (!successorSession) throw new Error('expected successor session keys');
 
     // The stale attempt rejects and must NOT have overwritten the successor.
-    await expect(stalePromise).rejects.toBeInstanceOf(E2EEInitTeardownError);
+    await staleRejection;
     expect(e2eeService.getSessionKeys()).toEqual(successorSession);
     expect(e2eeService.isInitialized).toBe(true);
     expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  it('reports a teardown during a failed unwrap as a teardown, not a wrong password', async () => {
+    const keys = await generateRegistrationKeys(password);
+    const unwrap = vi.spyOn(crypto.subtle, 'unwrapKey').mockImplementationOnce(async () => {
+      nuclearReset();
+      throw new DOMException('unwrap failed', 'OperationError');
+    });
+    await expect(
+      e2eeService.initialize(password, keys.wrappedPrivateKey, keys.keyDerivationSalt)
+    ).rejects.toBeInstanceOf(E2EEInitTeardownError);
+    expect(unwrap).toHaveBeenCalledOnce();
+    unwrap.mockRestore();
+    expect(e2eeService.isInitialized).toBe(false);
   });
 
   it('a stale continuation must NOT cancel a valid newer sign-in (Codex P1, PR #2337)', async () => {
@@ -330,5 +348,90 @@ describe('e2eeService fresh-login init/teardown race (#2199 / CWE-212)', () => {
 
     expect(e2eeService.isInitialized).toBe(true);
     expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  it('guard-declined initializeFromStoredKeys does not abort an in-flight initialize()', async () => {
+    const { wrappedPrivateKey, keyDerivationSalt } = await generateRegistrationKeys(password);
+    const storedKeys = {
+      wrappingKeyBase64: btoa('0123456789abcdef0123456789abcdef'),
+      preferencesKeyBase64: btoa('fedcba9876543210fedcba9876543210'),
+      wrappedPrivateKeyBase64: wrappedPrivateKey, // pragma: allowlist secret
+    };
+
+    const initPromise = e2eeService.initialize(password, wrappedPrivateKey, keyDerivationSalt);
+
+    // Stale restore with an already-false guard must bail before claiming initAttemptSequence.
+    await e2eeService.initializeFromStoredKeys(storedKeys, {
+      signal: new AbortController().signal,
+      isCurrent: () => false,
+    });
+
+    await expect(initPromise).resolves.not.toBeNull();
+    expect(e2eeService.isInitialized).toBe(true);
+    expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  it('initializeFromStoredKeys rejects with E2EEInitTeardownError on stale sinceEpoch without aborting successor', async () => {
+    const staleEpoch = e2eeService.captureTeardownEpoch();
+    e2eeService.clearKeys();
+    const { wrappedPrivateKey, keyDerivationSalt } = await generateRegistrationKeys(password);
+    const storedKeys = {
+      wrappingKeyBase64: btoa('0123456789abcdef0123456789abcdef'),
+      preferencesKeyBase64: btoa('fedcba9876543210fedcba9876543210'),
+      wrappedPrivateKeyBase64: wrappedPrivateKey, // pragma: allowlist secret
+    };
+
+    const initPromise = e2eeService.initialize(password, wrappedPrivateKey, keyDerivationSalt);
+
+    await expect(
+      e2eeService.initializeFromStoredKeys(storedKeys, undefined, staleEpoch)
+    ).rejects.toBeInstanceOf(E2EEInitTeardownError);
+
+    await expect(initPromise).resolves.not.toBeNull();
+    expect(e2eeService.isInitialized).toBe(true);
+    expect(useE2EEStore.getState().ready).toBe(true);
+  });
+
+  describe('initializeFromDerivedKeys', () => {
+    const REALM = '11111111-1111-4111-8111-111111111111';
+    const account = async () => {
+      const made = await newAccountKey(password, REALM, 1);
+      return {
+        keys: { ...made.credential, descriptor: made.descriptorText },
+        wrapped: made.wrapped,
+      };
+    };
+
+    it('commits the derived keys with their descriptor, and restores from them', async () => {
+      const { keys, wrapped } = await account();
+      const receipt = await e2eeService.initializeFromDerivedKeys(keys, wrapped);
+      expect(receipt).not.toBeNull();
+      const stored = e2eeService.getSessionKeys();
+      if (!stored) throw new Error('expected session keys');
+      expect(stored).toMatchObject({
+        credentialDescriptor: keys.descriptor,
+        wrappedPrivateKeyBase64: wrapped,
+      });
+      e2eeService.clearKeys();
+      await e2eeService.initializeFromStoredKeys(stored);
+      expect(e2eeService.getSessionKeys()?.credentialDescriptor).toBe(keys.descriptor);
+    });
+
+    it('rejects a key that does not open, as the one failure that offers a reset', async () => {
+      const [{ keys }, { wrapped }] = [await account(), await account()];
+      const error = await e2eeService.initializeFromDerivedKeys(keys, wrapped).catch((e) => e);
+      expect(isAesGcmFailure(error)).toBe(true);
+      await expectFullyCleared();
+    });
+
+    it('commits nothing after a teardown or for a stale caller', async () => {
+      const { keys, wrapped } = await account();
+      const pending = e2eeService.initializeFromDerivedKeys(keys, wrapped);
+      nuclearReset();
+      await expect(pending).rejects.toBeInstanceOf(E2EEInitTeardownError);
+      const stale = { signal: new AbortController().signal, isCurrent: () => false };
+      expect(await e2eeService.initializeFromDerivedKeys(keys, wrapped, stale)).toBeNull();
+      await expectFullyCleared();
+    });
   });
 });

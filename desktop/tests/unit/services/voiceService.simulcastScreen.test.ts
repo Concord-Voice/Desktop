@@ -447,6 +447,40 @@ describe('voiceService.pickScreenCodec — explicit codec preference survives th
     expect(encodings[0].scalabilityMode).toBeTruthy();
   });
 
+  // libvpx rejects a VP9 screen share that has more than one spatial layer: the encoder never
+  // starts, no error reaches JavaScript, and viewers get a black picture. Measured in Electron 45
+  // (Chromium 156) on Linux and macOS: L3T3_KEY and L2T3_KEY encode 0 frames, L1T3 encodes all.
+  it.each(
+    (['0', '2'] as const).flatMap((profile) =>
+      (['auto', 'L1T3', 'L2T3', 'L3T3'] as const).map((scalabilityMode) => ({
+        profile,
+        scalabilityMode,
+      }))
+    )
+  )(
+    'VP9 profile $profile screen with depth $scalabilityMode publishes one spatial layer',
+    ({ profile, scalabilityMode }) => {
+      useVideoSettingsStore.setState({ supportSvc: true, scalabilityMode });
+
+      const { encodings } = svc.pickScreenCodec({
+        mimeType: 'video/VP9',
+        kind: 'video',
+        clockRate: 90000,
+        parameters: { 'profile-id': profile },
+      });
+      expect(encodings).toHaveLength(1);
+      expect(encodings[0].scalabilityMode).toBe('L1T3');
+    }
+  );
+
+  it('AV1 screen keeps its spatial layers', () => {
+    useVideoSettingsStore.setState({ supportSvc: true });
+
+    const { codec, encodings } = svc.pickScreenCodec();
+    expect(codec?.mimeType).toBe('video/AV1');
+    expect(encodings[0].scalabilityMode).toBe('L3T3_KEY');
+  });
+
   // Preference rejected by the codec floor: the preferred codec (VP8) is excluded from
   // `codecFloor`, so `findPreferredCandidate` fails and Auto restarts at candidate zero, landing
   // on AV1 by rank — never on the excluded preference. Contrast with the VP8 + gate ON row above

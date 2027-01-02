@@ -1588,9 +1588,8 @@ describe('MessageExpirationEditor shortening step-up swap', () => {
     expect(writes).toHaveLength(1);
   });
 
-  // Mutant: the `scope.kind === 'channel'` guard dropped in `mutationResult`, so a DM route's
-  // 403 body is read as the gate and the DM shortening opens a dialog the DM route cannot satisfy.
-  it("never gates a DM-scope shortening: the refusal stays the editor's own", async () => {
+  // Own-rule step-up (`dm.expiration`): a DM-scope shortening opens the step-up dialog.
+  it('gates a DM-scope shortening with the step-up dialog', async () => {
     const user = userEvent.setup();
     const writes = stubGatedWrite({
       method: 'patch',
@@ -1600,9 +1599,8 @@ describe('MessageExpirationEditor shortening step-up swap', () => {
     render(<ApiEditor scope={{ kind: 'dm', id: 'conv-1' }} />);
     await confirmShortening(user);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('The server refused this change.');
-    expect(stepUpDialog()).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(CODE_LABEL)).not.toBeInTheDocument();
+    expect(await screen.findByLabelText(CODE_LABEL)).toBeInTheDocument();
+    expect(stepUpDialog()).toBeInTheDocument();
     expect(writes).toHaveLength(1);
   });
 

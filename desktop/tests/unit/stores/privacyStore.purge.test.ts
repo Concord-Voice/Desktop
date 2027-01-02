@@ -4,6 +4,11 @@ import { resetAllStores } from '../../helpers/store-helpers';
 import { server } from '../../mocks/server';
 import { http, HttpResponse } from 'msw';
 
+vi.mock(
+  '@/renderer/services/auth/confirmPassword',
+  () => import('../../helpers/fakeConfirmPassword')
+);
+
 const API_BASE = 'http://localhost:8080';
 const PRIVACY_ENDPOINT = `${API_BASE}/api/v1/users/me/privacy`;
 

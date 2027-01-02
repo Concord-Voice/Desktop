@@ -9,6 +9,38 @@
 import type { CredentialOwner } from '../main/ipcContract';
 import type { PhoneMfaOffer } from './phoneMfaOffer';
 
+export type AgeAssuranceProvider = 'apple' | 'google';
+
+export type SSOProvider = 'google' | 'apple' | 'cvnet';
+export type LinkableSSOProvider = 'google' | 'apple';
+export type CVNetSSOIntent = 'sign_in' | 'create';
+
+export interface CVNetSSOSignInOptions {
+  intent: CVNetSSOIntent;
+  serviceInviteCode?: string;
+}
+
+/**
+ * Derived, renderer-safe SSO age assurance (Desktop#50). Contains zero raw
+ * provider tokens, zero numeric age bounds, and zero raw OIDC `sub`.
+ */
+export interface PendingSSOAgeAssurance {
+  readonly provider: AgeAssuranceProvider;
+  readonly validAge: boolean;
+  readonly nsfwAuth: boolean;
+  readonly assuredDate: string; // UTC YYYY-MM-DD
+  readonly subHash: string; // 64 lowercase hex SHA-256
+  readonly parentalSupervision?: boolean;
+}
+
+/** Optional metadata attached to PUT /api/v1/age/claim for SSO-assured claims (Self-Hosted#61 seam). */
+export interface AgeClaimAssuranceMetadata {
+  readonly provider: AgeAssuranceProvider;
+  readonly assuredDate: string;
+  readonly subHash: string;
+  readonly parentalSupervision?: boolean;
+}
+
 export type SSOSignInErrorCode =
   | 'sso_initiate_failed'
   | 'sso_cancelled'
@@ -16,6 +48,9 @@ export type SSOSignInErrorCode =
   | 'sso_state_expired'
   | 'sso_rate_limited'
   | 'sso_session_rejected'
+  // Invite-only servers
+  | 'service_invite_required'
+  | 'service_invite_invalid'
   // Apple-specific (#974)
   | 'apple_exchange_rejected'
   | 'apple_unavailable'
@@ -25,7 +60,15 @@ export type SSOSignInErrorCode =
   | 'google_exchange_rejected'
   | 'google_unavailable'
   | 'google_verification_unavailable'
-  | 'google_id_token_invalid';
+  | 'google_id_token_invalid'
+  // CVNet OIDC self-hosted SSO (Desktop#90)
+  | 'cvnet_exchange_rejected'
+  | 'cvnet_unavailable'
+  | 'cvnet_verification_unavailable'
+  | 'cvnet_id_token_invalid'
+  | 'cvnet_sso_disabled'
+  | 'oauth_email_unverified'
+  | 'account_disabled';
 
 export type SSOSignInResult =
   | {
@@ -33,6 +76,7 @@ export type SSOSignInResult =
       accessToken: string;
       sessionId: string;
       credentialOwner: CredentialOwner;
+      existingAccountFallback?: true;
     }
   | {
       kind: 'mfa_challenge';
@@ -50,25 +94,33 @@ export type SSOSignInResult =
       // credential under that exact owner — the raw refresh token never returns
       // to the renderer.
       credentialOwner: CredentialOwner;
+      existingAccountFallback?: true;
     }
   | { kind: 'sso_token'; branch: 'new_user'; ssoToken: string; email: string; name?: string }
   | { kind: 'sso_token'; branch: 'account_link'; ssoToken: string; maskedEmail: string }
   | { kind: 'error'; code: SSOSignInErrorCode };
 
 export interface SSOCompleteRegistrationPayload {
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   ssoToken: string;
   username: string;
-  passphrase: string;
+  /** The login secret of the split credential (ADR-0051), never the passphrase. */
+  auth: string;
+  credentialDescriptor: string;
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   publicKey: string;
+  termsAccepted: boolean;
+  privacyAccepted: boolean;
+  /** Forwarded as `age_acknowledged: true` when self-hosted AGE_POLICY=enabled. */
+  ageAcknowledged?: boolean;
 }
 
 export interface SSOCompleteLinkPayload {
-  provider: 'google' | 'apple';
+  provider: LinkableSSOProvider;
   ssoToken: string;
-  password: string;
+  /** The login secret of the split credential (ADR-0051), never the password. */
+  auth: string;
 }
 
 /**
@@ -77,10 +129,10 @@ export interface SSOCompleteLinkPayload {
  * `/api/v1/auth/mfa/verify`, and conditionally stores the resulting credential
  * under that owner — no refresh token crosses back to the renderer. `code` is
  * the TOTP/backup value; `assertion` is the WebAuthn assertion collected by the
- * renderer's ceremony (main cannot perform `navigator.credentials.get`).
+ * renderer's ceremony, through main's security-key window on the bundled origins.
  */
 export interface SSOCompleteMFAPayload {
-  provider: 'google' | 'apple';
+  provider: SSOProvider;
   mfaChallengeToken: string;
   credentialOwner: CredentialOwner;
   method: string;
@@ -90,6 +142,8 @@ export interface SSOCompleteMFAPayload {
 
 export interface SSOCompletionErrorBody {
   error_code?: string;
+  /** The account has no split credential yet: only a password sign-in can upgrade it. */
+  credential_upgrade_required?: true;
   error?: string;
   detail?: string;
   attempts_remaining?: number;
@@ -103,6 +157,7 @@ export type SSOCompletionResult =
       accessToken: string;
       sessionId: string;
       credentialOwner: CredentialOwner;
+      existingAccountFallback?: true;
     }
   | {
       kind: 'mfa_challenge';

@@ -1,5 +1,10 @@
 import { render, screen, fireEvent } from '../../../test-utils';
 import ServerActionModal from '@/renderer/components/Servers/ServerActionModal';
+import {
+  ServerCapabilitiesSchema,
+  useClientConfigStore,
+} from '@/renderer/stores/ui/clientConfigStore';
+import { resetAllStores } from '../../../helpers/store-helpers';
 
 describe('ServerActionModal', () => {
   const mockOnClose = vi.fn();
@@ -8,6 +13,7 @@ describe('ServerActionModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAllStores();
   });
 
   it('renders nothing when closed', () => {
@@ -90,5 +96,25 @@ describe('ServerActionModal', () => {
     fireEvent.click(screen.getByText('Explore Airspace'));
     expect(mockOnClose).toHaveBeenCalled();
     expect(mockExplore).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides Explore Airspace on a server that does not advertise airspaceSupported', () => {
+    useClientConfigStore.setState({
+      serverCapabilities: ServerCapabilitiesSchema.parse({
+        auth: { oauthProviders: [] },
+        features: {},
+      }),
+    });
+    render(
+      <ServerActionModal
+        isOpen={true}
+        onClose={mockOnClose}
+        onCreateServer={mockOnCreateServer}
+        onJoinServer={mockOnJoinServer}
+        onExploreAirspace={vi.fn()}
+      />
+    );
+    expect(screen.queryByText('Explore Airspace')).not.toBeInTheDocument();
+    expect(screen.getByText('Create a Server')).toBeInTheDocument();
   });
 });

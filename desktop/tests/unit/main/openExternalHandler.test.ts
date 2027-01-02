@@ -13,7 +13,7 @@ vi.mock('electron', () => {
 });
 
 import { shell, ipcMain } from 'electron';
-import { bindSender, setForeground } from '@/main/connectionRegistry';
+import { setForeground } from '@/main/connectionRegistry';
 import { registerOpenExternalHandler } from '@/main/ipc/openExternal';
 import { bindTestSender, type BoundSenderFixture } from './ipc/boundSenderFixture';
 
@@ -144,26 +144,27 @@ describe('openExternal IPC handler', () => {
       warn.mockRestore();
     });
 
-    // Pins the PiP decision: a PiP was refused under connection-bound (primary only) and
-    // stays refused, even the foreground connection's own PiP.
-    it("refuses the foreground connection's PiP", async () => {
+    // A call pop-out has no binding, so it is refused even while its connection is in front.
+    // The frame URL matches the primary's, so the missing binding is the only difference.
+    it('refuses a call pop-out while the foreground primary still opens', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const pipWc = { id: 11, mainFrame: { frameTreeNodeId: 11 } } as never;
-      bindSender(pipWc, fx.connectionId, 'pip');
-      const pipEvent = {
-        sender: pipWc,
+      const popoutEvent = {
+        sender: { id: 11, mainFrame: { frameTreeNodeId: 11 } },
         senderFrame: {
-          url: 'app://concord/pip.html',
+          url: 'app://concord/index.html',
           parent: null,
           frameTreeNodeId: 11,
           detached: false,
         },
       } as never;
-      expect(await handler(pipEvent, 'https://example.com')).toEqual({
+      expect(await handler(popoutEvent, 'https://example.com')).toEqual({
         ok: false,
         reason: 'untrusted-sender',
       });
       expect(mockShell.openExternal).not.toHaveBeenCalled();
+
+      expect(await handler(fx.event(), 'https://example.com')).toEqual({ ok: true });
+      expect(mockShell.openExternal).toHaveBeenCalledWith('https://example.com');
       warn.mockRestore();
     });
   });

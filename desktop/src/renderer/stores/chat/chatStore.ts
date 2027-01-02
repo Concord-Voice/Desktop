@@ -9,6 +9,7 @@ import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 import type { MessageWithStatus } from '../../types/chat';
 import type { ServerTag } from '../../types/server';
+import { insertByTime } from '../../utils/messaging/liveCall';
 import { applyEmbedSuppressionRatchet } from '../../utils/messaging/messageSanitizer';
 
 export interface EditingMessage {
@@ -125,7 +126,12 @@ export const useChatStore = wrapStore(
               state.messagesByChannel.set(channelId, updatedMessages);
             } else {
               // Add new message (append to end, newest last)
-              state.messagesByChannel.set(channelId, [...messages, message]);
+              state.messagesByChannel.set(
+                channelId,
+                message.type === 'call_event'
+                  ? insertByTime(messages, message)
+                  : [...messages, message]
+              );
             }
 
             return {

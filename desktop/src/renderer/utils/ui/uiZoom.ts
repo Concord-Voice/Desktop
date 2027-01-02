@@ -10,8 +10,8 @@
  *    queries and pointer coordinates stay consistent. `--ui-scale` is then pinned
  *    to 1, or text would be scaled twice.
  *  - An older shell keeps the pre-#2367 behaviour exactly: `--ui-scale` carries the
- *    choice, clamped to the legacy 0.85–1.3 band. `SPA_MIN_CONTRACT` stays 19
- *    because this degrades rather than demands.
+ *    choice, clamped to the legacy 0.85–1.3 band. This
+ *    degrades, so it did not raise `SPA_MIN_CONTRACT`.
  */
 
 /** Narrowest window, in unzoomed CSS px, the layout is known to survive. It is
@@ -55,13 +55,6 @@ export function getZoomBridge(): SetZoomFactor | null {
 
 export function hasZoomBridge(): boolean {
   return getZoomBridge() !== null;
-}
-
-/** PiP windows (`#/pip/…`, the check `App.tsx` uses) never apply zoom: a 160 px
- *  tile at 50 % or 200 % is broken, and page zoom does not propagate between
- *  windows, so leaving it alone keeps it at 1x. */
-export function isPipWindow(): boolean {
-  return globalThis.location?.hash?.startsWith('#/pip/') ?? false;
 }
 
 /** The pre-#2367 `--ui-scale` value for a chosen scale. Total: a non-finite

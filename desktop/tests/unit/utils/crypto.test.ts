@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   generateSalt,
-  deriveKeyFromPassword,
+  deriveKeyArgon2id,
   generateKeyPair,
   wrapPrivateKey,
   unwrapPrivateKey,
@@ -10,8 +10,6 @@ import {
   importPublicKey,
   arrayBufferToBase64,
   base64ToArrayBuffer,
-  generateRegistrationKeys,
-  unwrapLoginKeys,
   generateChannelKey,
   exportChannelKey,
   importChannelKey,
@@ -19,7 +17,6 @@ import {
   decryptMessage,
   encryptBlob,
   decryptBlob,
-  derivePreferencesKey,
   base58Encode,
   base58Decode,
   generateRecoveryKey,
@@ -27,6 +24,7 @@ import {
   wrapWithRecoveryKey,
   unwrapWithRecoveryKey,
   deriveKeyArgon2idExportable,
+  derivePreferencesKeyArgon2idExportable,
 } from '@/renderer/utils/crypto/crypto';
 
 describe('crypto utilities', () => {
@@ -60,24 +58,6 @@ describe('crypto utilities', () => {
     });
   });
 
-  describe('deriveKeyFromPassword', () => {
-    it('derives a CryptoKey', async () => {
-      const salt = generateSalt();
-      const key = await deriveKeyFromPassword('testpassword', salt);
-      expect(key).toBeDefined();
-      expect(key.type).toBe('secret');
-      expect(key.algorithm.name).toBe('AES-GCM');
-    });
-
-    it('same password + salt produces same key', async () => {
-      const salt = generateSalt();
-      const key1 = await deriveKeyFromPassword('testpassword', salt);
-      const key2 = await deriveKeyFromPassword('testpassword', salt);
-      // Can't compare CryptoKey directly, but they should both work for wrapping
-      expect(key1.algorithm.name).toBe(key2.algorithm.name);
-    });
-  });
-
   describe('generateKeyPair', () => {
     it('generates an RSA-OAEP key pair', { timeout: 30_000 }, async () => {
       const keyPair = await generateKeyPair();
@@ -91,7 +71,7 @@ describe('crypto utilities', () => {
   describe('wrapPrivateKey / unwrapPrivateKey', () => {
     it('round-trips private key', { timeout: 30_000 }, async () => {
       const salt = generateSalt();
-      const wrappingKey = await deriveKeyFromPassword('testpassword', salt);
+      const wrappingKey = await deriveKeyArgon2id('testpassword', salt);
       const keyPair = await generateKeyPair();
 
       const wrapped = await wrapPrivateKey(keyPair.privateKey, wrappingKey);
@@ -126,33 +106,6 @@ describe('crypto utilities', () => {
       );
       const exported = await exportPublicKey(weak.publicKey);
       await expect(importPublicKey(exported)).rejects.toThrow('Invalid public key.');
-    });
-  });
-
-  describe('generateRegistrationKeys', () => {
-    it('returns all required key material', { timeout: 30_000 }, async () => {
-      const keys = await generateRegistrationKeys('MySecurePassword123!');
-      expect(keys.publicKey).toBeDefined();
-      expect(keys.privateKey).toBeDefined();
-      expect(typeof keys.wrappedPrivateKey).toBe('string');
-      expect(typeof keys.keyDerivationSalt).toBe('string');
-      expect(keys.wrappedPrivateKey.length).toBeGreaterThan(0);
-      expect(keys.keyDerivationSalt.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe('unwrapLoginKeys', () => {
-    it('unwraps keys generated during registration', { timeout: 30_000 }, async () => {
-      const password = 'MySecurePassword123!';
-      const regKeys = await generateRegistrationKeys(password);
-
-      const privateKey = await unwrapLoginKeys(
-        password,
-        regKeys.wrappedPrivateKey,
-        regKeys.keyDerivationSalt,
-        regKeys.keyDerivationAlg
-      );
-      expect(privateKey.algorithm.name).toBe('RSA-OAEP');
     });
   });
 
@@ -214,7 +167,7 @@ describe('crypto utilities', () => {
   describe('encryptBlob / decryptBlob', () => {
     it('round-trips a JSON object', async () => {
       const salt = generateSalt();
-      const key = await derivePreferencesKey('password', salt);
+      const key = await derivePreferencesKeyArgon2idExportable('password', salt);
       const data = { theme: 'dark', fontSize: 14, nested: { enabled: true } };
 
       const encrypted = await encryptBlob(data, key);
@@ -343,44 +296,7 @@ describe('crypto utilities', () => {
     }, 60000);
   });
 
-  describe('derivePreferencesKey', () => {
-    it('derives a key for preferences encryption', async () => {
-      const salt = generateSalt();
-      const key = await derivePreferencesKey('password', salt);
-      expect(key.algorithm.name).toBe('AES-GCM');
-    });
-
-    it('produces different key than deriveKeyFromPassword (domain separation)', async () => {
-      const salt = generateSalt();
-      const wrappingKey = await deriveKeyFromPassword('password', salt);
-      const prefsKey = await derivePreferencesKey('password', salt);
-      // Both are non-extractable, but we can verify they work independently
-      expect(wrappingKey.algorithm.name).toBe('AES-GCM');
-      expect(prefsKey.algorithm.name).toBe('AES-GCM');
-    });
-  });
-
   // ── Exportable key variants ──
-
-  describe('deriveKeyFromPasswordExportable', () => {
-    it('derives an extractable AES-GCM key', async () => {
-      const { deriveKeyFromPasswordExportable } = await import('@/renderer/utils/crypto/crypto');
-      const salt = generateSalt();
-      const key = await deriveKeyFromPasswordExportable('password', salt);
-      expect(key.algorithm.name).toBe('AES-GCM');
-      expect(key.extractable).toBe(true);
-    });
-  });
-
-  describe('derivePreferencesKeyExportable', () => {
-    it('derives an extractable AES-GCM preferences key', async () => {
-      const { derivePreferencesKeyExportable } = await import('@/renderer/utils/crypto/crypto');
-      const salt = generateSalt();
-      const key = await derivePreferencesKeyExportable('password', salt);
-      expect(key.algorithm.name).toBe('AES-GCM');
-      expect(key.extractable).toBe(true);
-    });
-  });
 
   // ── Channel key wrapping ──
 
@@ -473,13 +389,13 @@ describe('crypto utilities', () => {
     it('round-trips preferences key through recovery wrapping', async () => {
       const {
         generateRecoveryKey,
-        derivePreferencesKeyExportable,
+        derivePreferencesKeyArgon2idExportable,
         wrapPrefsKeyWithRecoveryKey,
         unwrapPrefsKeyWithRecoveryKey,
       } = await import('@/renderer/utils/crypto/crypto');
 
       const salt = generateSalt();
-      const prefsKey = await derivePreferencesKeyExportable('password', salt);
+      const prefsKey = await derivePreferencesKeyArgon2idExportable('password', salt);
       const recoveryKey = generateRecoveryKey();
 
       // Export prefs key to base64 for wrapping
