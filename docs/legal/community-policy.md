@@ -243,9 +243,9 @@ the responsibility of server owners, administrators, and moderators.**
   access NSFW-flagged channels or join NSFW-labeled servers.
 - **Users aged 18+** who complete the privacy-preserving on-device age check
   receive an authorization flag (`nsfw_auth`) that unlocks NSFW spaces.
-  Concord Voice does not store your date of birth on our servers; users who
-  start at 16–17 become eligible to unlock NSFW access automatically upon
-  turning 18 based on their attestation or assurance signal.
+  Concord Voice does not store your date of birth on our servers and keeps no
+  birthday countdown; after turning 18, a user must re-run the on-device age
+  check to obtain `nsfw_auth`.
 - **Server owners must be 18+** (with completed NSFW Content Access
   Attestation) to enable NSFW channels or operate an NSFW server.
 
@@ -486,19 +486,22 @@ an Official Client. (People without an account can also email us via
 1. **You initiate the report:** Select the report category (such as an NSFW
    labeling failure, behavioral violation, prohibited content, or illegal
    activity) and write a brief description of what happened.
-2. **You choose the evidence:** Your Official Client fetches and decrypts
-   **only the messages you choose to include**, using the channel keys already
-   on your device. **Messages are fetched and decrypted when you initiate the
-   report, not retroactively scanned by our servers.**
+2. **You choose the evidence:** When you open an in-app report, your Official
+   Client fetches and decrypts a bounded snapshot of recent messages **locally
+   on your device** using the channel keys you already hold so you can review
+   them. **Only the specific messages you select are transmitted to Trust &
+   Safety.** Messages are decrypted locally when you initiate the report, not
+   retroactively scanned by our servers.
 3. **Optional screenshots:** You may optionally attach supporting screenshots.
    Camera, device, and location (EXIF) metadata is stripped when screenshots
    are processed.
 
-**This is the sole, voluntary, user-initiated exception to our end-to-end
-encryption guarantee.** Concord Voice has no backdoor, master key, or silent
-channel access. We cannot request, compel, or trigger client-side decryption
-remotely. Every report containing decrypted evidence is encrypted at rest,
-access-audited, and governed by the retention limits in our
+**Voluntary user-initiated reporting (either in-app or by email via
+[Report Abuse](https://concordvoice.com/report-abuse)) is the only way Concord
+Voice receives readable message content.** Concord Voice has no backdoor,
+master key, or silent channel access. We cannot request, compel, or trigger
+client-side decryption remotely. Every report containing decrypted evidence is
+encrypted at rest, access-audited, and governed by the retention limits in our
 [Privacy Policy](https://concordvoice.com/privacy-policy).
 
 ### 6.2 Cryptographic Integrity (Honest Explanation)
@@ -548,13 +551,17 @@ For servers hosting unlabeled NSFW content in spaces accessible to users under
 
 For zero-tolerance violations listed in Section 5, our enforcement sequence is:
 
-1. **Law enforcement referral first:** Where content constitutes a crime or
-   serious safety threat involving real or seemingly real people, we refer the
-   report to the appropriate authorities first. For apparent CSAM, we report to
-   the National Center for Missing & Exploited Children (NCMEC) as required by
-   18 U.S.C. § 2258A (or the equivalent body in the relevant jurisdiction). For
-   other serious criminal conduct, we refer to the FBI, local law enforcement,
-   or the appropriate authority.
+1. **Law enforcement referral first:** Where content triggers a mandatory
+   reporting duty or involves an imminent threat to life or physical safety, we
+   refer the report to the appropriate authorities first. For apparent CSAM, we
+   report to the National Center for Missing & Exploited Children (NCMEC) as
+   required by 18 U.S.C. § 2258A (or the equivalent body in the relevant
+   jurisdiction). For imminent threats to life or physical safety, we may
+   disclose necessary information to law enforcement as described in our
+   [Terms of Service](https://concordvoice.com/terms#18-law-enforcement-and-legal-process)
+   and
+   [Privacy Policy](https://concordvoice.com/privacy-policy#17-law-enforcement-and-legal-process).
+   Other disclosures to law enforcement require valid legal process.
 2. **Legal evidence preservation holds:** When required by valid legal process
    or requested to support an active investigation, we preserve relevant
    metadata, account records, ciphertext, timestamps, and submitted report

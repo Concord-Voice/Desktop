@@ -259,16 +259,18 @@ If you use our application(s), we may also process the following:
 - **Content safety reports (Concord Voice Network only).** If you are a
   signed-in user on the Hosted Service and voluntarily submit an in-app
   content report under our
-  [Community Policy](https://concordvoice.com/community-policy), your
-  device decrypts only the messages you choose to include and sends them
-  to Trust & Safety along with your report category, description, signed
-  cryptographic digests, and any optional screenshots you attach (camera,
-  device, and location metadata is stripped when screenshots are
-  processed). Content safety reports are **private**: they are never
-  posted to our public issue tracker and never sent to third-party AI
-  assistants. They are encrypted at rest, access-audited, and kept only
-  as described in [Section 10](#10-how-long-do-we-keep-your-information).
-  Concord Voice cannot remotely trigger decryption.
+  [Community Policy](https://concordvoice.com/community-policy), opening
+  the report dialog fetches and decrypts a bounded snapshot of recent
+  messages **locally on your device** so you can review them; **only the
+  specific messages you select** are sent to Trust & Safety along with
+  your report category, description, signed cryptographic digests, and
+  any optional screenshots you attach (camera, device, and location
+  metadata is stripped when screenshots are processed). Content safety
+  reports are **private**: they are never posted to our public issue
+  tracker and never sent to third-party AI assistants. They are encrypted
+  at rest, access-audited, and kept only as described in
+  [Section 10](#10-how-long-do-we-keep-your-information). Concord Voice
+  cannot remotely trigger decryption.
 - **Security records.** To protect the Services we keep limited,
   pseudonymous security event records (event type, severity, outcome, and
   an opaque reference). These records do not contain message or call
@@ -541,9 +543,12 @@ our servers. **It does not prevent**:
 - A user with access to the message (you or another recipient) from
   voluntarily sharing the decrypted content with us (for example, by
   initiating an in-app content report under our
-  [Community Policy](https://concordvoice.com/community-policy); messages
-  are fetched and decrypted on the reporter's device at report initiation,
-  and Concord Voice cannot remotely trigger decryption).
+  [Community Policy](https://concordvoice.com/community-policy) — opening
+  the report dialog decrypts a bounded recent-message snapshot locally on
+  the reporter's device, only selected messages are transmitted, and
+  Concord Voice cannot remotely trigger decryption — or emailing a
+  description or screenshot via
+  [Report Abuse](https://concordvoice.com/report-abuse)).
 - A user from voluntarily exporting their conversation history outside
   the Service.
 - A bot or integration that someone adds to a conversation from
