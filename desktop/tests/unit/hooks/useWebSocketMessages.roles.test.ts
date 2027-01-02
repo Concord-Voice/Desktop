@@ -429,7 +429,7 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
     const ws = createMockWsService();
     const effectiveKey = `${CH_1}|role:${ROLE_A}`;
     const existingEffective = {
-      status: 'ready' as const,
+      status: 'ok' as const,
       without: 1n,
       with: 3n,
       overridesIgnored: false,
