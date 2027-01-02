@@ -35,6 +35,7 @@ import { useAgeStatusStore } from '../../stores/auth/ageStatusStore';
 import { useJurisdictionGateStore } from '../../stores/auth/jurisdictionGateStore';
 import { useAirspaceStore } from '../../stores/directory/airspaceStore';
 import { useLinkPreviewStore } from '../../stores/ui/linkPreviewStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import { useMemberStore } from '../../stores/chat/memberStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
@@ -148,6 +149,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useFriendOrgStore.getState().reset();
   useSavedGifsStore.getState().reset();
   useLinkPreviewStore.getState().reset();
+  useContentReportStore.getState().reset();
   void globalThis.electron?.linkPreview?.clearCache?.();
   useNotificationPrefsStore.getState().clearAll();
 
@@ -179,6 +181,7 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   useInviteStore.getState().clearInvites();
   klipyClient.resetSession();
   useMemberStore.getState().clearMembers();
+  useMemberStore.getState().setMemberListScope('channel');
   // #3406: roles, effective permissions, overrides and the record of override
   // writes in flight all belong to the account that is ending. The in-flight
   // record would otherwise lock the next account's settings modals behind the

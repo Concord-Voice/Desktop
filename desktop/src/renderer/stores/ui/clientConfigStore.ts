@@ -148,6 +148,10 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this control plane serves the Airspace public server directory.
      *  Absent on older self-hosted servers, which have no directory routes. */
     airspaceSupported: z.boolean().optional(),
+    /** Whether this control plane supports Concord Voice Network content
+     *  reporting (#605). Absent or false on standalone self-hosted servers;
+     *  callers must fail closed. */
+    contentReportingSupported: z.boolean().optional(),
     /** Versioned member-management supplement and pruning contract. Unsupported
      *  versions still parse so they cannot discard unrelated capabilities. */
     memberManagement: z.number().int().nonnegative().optional(),
@@ -235,6 +239,13 @@ export function mfaEnforcementCapabilityOf(
 
 /** Group DM limit of a server that does not state one. */
 const LEGACY_MAX_GROUP_DM_MEMBERS = 10;
+
+/** Returns true only when the connected server explicitly advertises
+ *  Concord Voice Network content reporting support. Fails closed on null,
+ *  absent, or false. */
+export function isContentReportingSupported(capabilities: ServerCapabilities | null): boolean {
+  return capabilities?.features.contentReportingSupported === true;
+}
 
 /** Most participants a group DM may hold on this server, the creator included. */
 export const selectMaxGroupDMMembers = (state: { maxGroupDMMembers?: number }): number =>
@@ -566,4 +577,10 @@ export function useAttachmentLimitSetting(): { value: number; default: number } 
       s.customizedSettings?.find((c) => c?.setting === 'attachmentMaxBytes')
     ) ?? undefined
   );
+}
+
+/** Selective hook returning true only when the server advertises content
+ *  reporting support (#605). Fails closed when null, absent, or false. */
+export function useContentReportingSupported(): boolean {
+  return useClientConfigStore((s) => isContentReportingSupported(s.serverCapabilities));
 }

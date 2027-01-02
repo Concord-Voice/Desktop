@@ -190,8 +190,11 @@ describe('useWebSocketMessages — roles_reordered (#2859)', () => {
     await dispatchEvent(ws, 'role_deleted', { server_id: ACTIVE_SERVER, role_id: ROLE_B });
     await settleRolesJitter();
 
-    expect(apiFetch).toHaveBeenCalledTimes(1);
-    expect(apiFetch).toHaveBeenCalledWith(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
+    const roleCalls = vi
+      .mocked(apiFetch)
+      .mock.calls.filter(([url]) => String(url).endsWith('/roles'));
+    expect(roleCalls).toHaveLength(1);
+    expect(roleCalls[0][0]).toBe(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
   });
 
   it('cancels a pending roles refetch on unmount', async () => {
@@ -457,5 +460,148 @@ describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)
 
     expect(ws.handlers.get('role_assigned')).toBeUndefined();
     expect(ws.handlers.get('role_unassigned')).toBeUndefined();
+  });
+});
+
+describe('useWebSocketMessages — live RBAC/SBAC events', () => {
+  const CH_1 = 'eeeeeee1-eeee-4eee-8eee-eeeeeeeeeeee';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useServerStore.setState({ activeServerId: ACTIVE_SERVER });
+    useMemberStore.setState({ membersServerId: ACTIVE_SERVER, memberListScope: 'channel' });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      'role_updated',
+      { server_id: ACTIVE_SERVER, role_id: ROLE_A, role: rolePayload(ROLE_A, ACTIVE_SERVER) },
+    ],
+    [
+      'ownership_transferred',
+      { server_id: ACTIVE_SERVER, old_owner_id: ROLE_A, new_owner_id: ROLE_B },
+    ],
+    ['ownership_transfer_reversed', { server_id: ACTIVE_SERVER, owner_id: ROLE_A }],
+  ])('%s triggers a debounced live RBAC refresh', async (type, data) => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchEvent(ws, type, data);
+    act(() => {
+      vi.advanceTimersByTime(MEMBER_REFETCH_DEBOUNCE_MS);
+    });
+
+    const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/permissions`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/members`);
+  });
+
+  it('channel_permissions_updated refreshes channel list, overrides, and effective overrides live', async () => {
+    const ws = createMockWsService();
+    const effectiveKey = `${CH_1}|role:${ROLE_A}`;
+    const existingEffective = {
+      status: 'ok' as const,
+      without: 1n,
+      with: 3n,
+      overridesIgnored: false,
+    };
+    const fetchChannelOverridesSpy = vi.fn().mockResolvedValue(undefined);
+    const fetchEffectivePermissionsSpy = vi.fn().mockResolvedValue(undefined);
+    usePermissionStore.setState({
+      channelOverrides: { [CH_1]: [] },
+      effectivePermissions: { [effectiveKey]: existingEffective },
+      fetchChannelOverrides: fetchChannelOverridesSpy,
+      fetchEffectivePermissions: fetchEffectivePermissionsSpy,
+    });
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchEvent(ws, 'channel_permissions_updated', {
+      server_id: ACTIVE_SERVER,
+      channel_ids: [CH_1],
+    });
+    act(() => {
+      vi.advanceTimersByTime(MEMBER_REFETCH_DEBOUNCE_MS);
+    });
+
+    const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
+    expect(fetchChannelOverridesSpy).toHaveBeenCalledWith(CH_1);
+    expect(fetchEffectivePermissionsSpy).toHaveBeenCalledWith(
+      { kind: 'channel', id: CH_1 },
+      { type: 'role', id: ROLE_A }
+    );
+    // Existing entry is kept visible during the live re-fetch (never deleted).
+    expect(usePermissionStore.getState().effectivePermissions[effectiveKey]).toEqual(
+      existingEffective
+    );
+  });
+
+  it('invalidates cached channel rosters for inactive servers on member events', async () => {
+    const CH_ACTIVE = 'eeeeeee1-eeee-4eee-8eee-eeeeeeeeeeee';
+    const CH_OTHER = 'fffffff1-ffff-4fff-8fff-ffffffffffff';
+    const seed = () => {
+      useMemberStore.setState({
+        membersServerId: ACTIVE_SERVER,
+        channelMembersByChannel: {
+          [CH_ACTIVE]: [],
+          [CH_OTHER]: [],
+        },
+        channelMembersServerByChannel: {
+          [CH_ACTIVE]: ACTIVE_SERVER,
+          [CH_OTHER]: OTHER_SERVER,
+        },
+      });
+    };
+
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    seed();
+    await dispatchEvent(ws, 'member_joined', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+      username: 'alice',
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
+
+    seed();
+    await dispatchEvent(ws, 'member_removed', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
+
+    seed();
+    await dispatchEvent(ws, 'member_timeout', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+      timed_out_until: null,
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
+  });
+
+  it('unregisters the new RBAC/SBAC handlers on unmount', () => {
+    const ws = createMockWsService();
+    const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+    expect(ws.handlers.get('role_updated')).toBeDefined();
+    expect(ws.handlers.get('channel_permissions_updated')).toBeDefined();
+    expect(ws.handlers.get('ownership_transferred')).toBeDefined();
+    expect(ws.handlers.get('ownership_transfer_reversed')).toBeDefined();
+
+    unmount();
+
+    expect(ws.handlers.get('role_updated')).toBeUndefined();
+    expect(ws.handlers.get('channel_permissions_updated')).toBeUndefined();
+    expect(ws.handlers.get('ownership_transferred')).toBeUndefined();
+    expect(ws.handlers.get('ownership_transfer_reversed')).toBeUndefined();
   });
 });

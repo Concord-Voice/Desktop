@@ -26,6 +26,7 @@
 
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useChannelStore } from '../../stores/chat/channelStore';
+import { useMemberStore } from '../../stores/chat/memberStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useServerStore } from '../../stores/chat/serverStore';
 import { fullJitter } from '../messaging/websocketService';
@@ -39,6 +40,18 @@ export const ROLES_REFRESH_JITTER_MS = 1500;
 
 /** Trailing-edge debounce for the account-wide event. */
 export const OWN_REFRESH_DEBOUNCE_MS = 300;
+
+/** Short coalescing debounce for live RBAC/SBAC updates (no MFA jitter). */
+export const RBAC_REFRESH_DEBOUNCE_MS = 120;
+
+export interface RbacRefreshOptions {
+  refreshRoles?: boolean;
+  refreshServerPerms?: boolean;
+  refreshChannels?: boolean;
+  refreshServers?: boolean;
+  refreshMembers?: boolean;
+  refreshChannelMembers?: boolean;
+}
 
 /**
  * One coalesced, jittered, cancellable re-read: the contract of the per-server
@@ -87,6 +100,10 @@ export interface PermissionRefresh {
   rolesChanged: (serverId: string) => void;
   /** `permissions_changed` for the signed-in account. */
   ownPermissionsChanged: () => void;
+  /** Live RBAC change (role_updated/deleted/assigned/unassigned, ownership transfer). */
+  rbacChanged: (serverId: string, options: RbacRefreshOptions) => void;
+  /** Viewer-projected SBAC change for specific channel IDs in one server. */
+  channelPermissionsUpdated: (serverId: string, channelIds: readonly string[]) => void;
   /** Cancel every pending timer and stop watching the account. */
   dispose: () => void;
 }
@@ -100,6 +117,119 @@ function activeChannelOf(serverId: string): string | null {
   const { activeChannelId, channelIdsByServer } = useChannelStore.getState();
   if (activeChannelId === null) return null;
   return (channelIdsByServer[serverId] ?? []).includes(activeChannelId) ? activeChannelId : null;
+}
+
+function activeChannelMatches(serverId: string, affectedIds: ReadonlySet<string>): string | null {
+  const activeChannelId = activeChannelOf(serverId);
+  if (activeChannelId === null) return null;
+  if (affectedIds.has(activeChannelId)) return activeChannelId;
+  const activeChannel = useChannelStore
+    .getState()
+    .channels.find((channel) => channel.id === activeChannelId);
+  if (
+    activeChannel?.linked_voice_channel_id &&
+    affectedIds.has(activeChannel.linked_voice_channel_id)
+  ) {
+    return activeChannelId;
+  }
+  return null;
+}
+
+async function refetchServersAfterInFlight(): Promise<void> {
+  const lifecycle = captureAuthLifecycle();
+  if (useServerStore.getState().isLoading) await serverFetchSettled();
+  if (!isSameAuthLifecycle(lifecycle)) return;
+  await useServerStore.getState().fetchServers();
+}
+
+function evictInactiveRbacCaches(
+  serverId: string,
+  serverChannelIds: readonly string[],
+  options: RbacRefreshOptions
+): void {
+  const permissions = usePermissionStore.getState();
+  const members = useMemberStore.getState();
+  if (options.refreshServerPerms) permissions.evictServerPermissions([serverId]);
+  if (options.refreshServerPerms || options.refreshChannels) {
+    permissions.evictChannelPermissions(serverChannelIds);
+  }
+  if (options.refreshChannelMembers) members.invalidateChannelMembers(serverChannelIds);
+}
+
+function refreshActiveRbacMembers(
+  serverId: string,
+  activeChannelId: string | null,
+  serverChannelIds: readonly string[],
+  options: RbacRefreshOptions
+): void {
+  const permissions = usePermissionStore.getState();
+  const members = useMemberStore.getState();
+  const matchesServer =
+    members.membersServerId === serverId || members.membersLoadingServerId === serverId;
+  if (options.refreshMembers && matchesServer) {
+    void members.fetchMembers(serverId);
+  }
+  if (!options.refreshChannelMembers) return;
+  members.invalidateChannelMembers(serverChannelIds);
+  if (
+    activeChannelId !== null &&
+    permissions.channelMembersCapability[serverId] === true &&
+    members.memberListScope === 'channel'
+  ) {
+    void members.fetchChannelMembers(activeChannelId, serverId);
+  }
+}
+
+function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void {
+  const permissions = usePermissionStore.getState();
+  const channelStore = useChannelStore.getState();
+  const serverStore = useServerStore.getState();
+  const serverChannelIds = channelStore.channelIdsByServer[serverId] ?? [];
+
+  if (options.refreshRoles) void permissions.fetchRoles(serverId);
+  if (options.refreshServers) void refetchServersAfterInFlight();
+
+  if (serverStore.activeServerId !== serverId) {
+    evictInactiveRbacCaches(serverId, serverChannelIds, options);
+    return;
+  }
+
+  const activeChannelId = activeChannelOf(serverId);
+  if (options.refreshServerPerms) {
+    const others = serverChannelIds.filter((channelId) => channelId !== activeChannelId);
+    permissions.evictChannelPermissions(others);
+    void permissions.fetchServerPermissions(serverId);
+    if (activeChannelId !== null) void permissions.fetchChannelPermissions(activeChannelId);
+  }
+  if (options.refreshChannels) void channelStore.fetchChannels(serverId);
+  refreshActiveRbacMembers(serverId, activeChannelId, serverChannelIds, options);
+}
+
+function executeChannelPermissionsRefresh(serverId: string, channelIds: readonly string[]): void {
+  if (channelIds.length === 0) return;
+  const affected = new Set(channelIds);
+  const permissions = usePermissionStore.getState();
+  const members = useMemberStore.getState();
+  const channelStore = useChannelStore.getState();
+  const isActive = useServerStore.getState().activeServerId === serverId;
+  const activeChannelId = isActive ? activeChannelMatches(serverId, affected) : null;
+
+  const toEvict = channelIds.filter((channelId) => channelId !== activeChannelId);
+  if (toEvict.length > 0) permissions.evictChannelPermissions(toEvict);
+  permissions.refreshCachedOverrides(channelIds);
+  members.invalidateChannelMembers(channelIds);
+
+  if (!isActive) return;
+  void channelStore.fetchChannels(serverId);
+  if (activeChannelId !== null) {
+    void permissions.fetchChannelPermissions(activeChannelId);
+    if (
+      permissions.channelMembersCapability[serverId] === true &&
+      members.memberListScope === 'channel'
+    ) {
+      void members.fetchChannelMembers(activeChannelId, serverId);
+    }
+  }
 }
 
 /**
@@ -180,6 +310,14 @@ async function refreshOwn(): Promise<void> {
 export function createPermissionRefresh(options: PermissionRefreshOptions = {}): PermissionRefresh {
   const serverRefetches = new Map<string, JitteredRefetch>();
   const roleRefetches = new Map<string, JitteredRefetch>();
+  const rbacPending = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; opts: RbacRefreshOptions }
+  >();
+  const channelPending = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; channelIds: Set<string> }
+  >();
   let ownTimer: ReturnType<typeof setTimeout> | null = null;
 
   const cancelAll = () => {
@@ -187,6 +325,10 @@ export function createPermissionRefresh(options: PermissionRefreshOptions = {}):
     serverRefetches.clear();
     for (const refetch of roleRefetches.values()) refetch.cancel();
     roleRefetches.clear();
+    for (const pending of rbacPending.values()) clearTimeout(pending.timer);
+    rbacPending.clear();
+    for (const pending of channelPending.values()) clearTimeout(pending.timer);
+    channelPending.clear();
     if (ownTimer !== null) clearTimeout(ownTimer);
     ownTimer = null;
   };
@@ -226,6 +368,39 @@ export function createPermissionRefresh(options: PermissionRefreshOptions = {}):
         ownTimer = null;
         void refreshOwn();
       }, OWN_REFRESH_DEBOUNCE_MS);
+    },
+    rbacChanged: (serverId, nextOpts) => {
+      const existing = rbacPending.get(serverId);
+      if (existing) clearTimeout(existing.timer);
+      const merged: RbacRefreshOptions = {
+        refreshRoles: Boolean(existing?.opts.refreshRoles || nextOpts.refreshRoles),
+        refreshServerPerms: Boolean(
+          existing?.opts.refreshServerPerms || nextOpts.refreshServerPerms
+        ),
+        refreshChannels: Boolean(existing?.opts.refreshChannels || nextOpts.refreshChannels),
+        refreshServers: Boolean(existing?.opts.refreshServers || nextOpts.refreshServers),
+        refreshMembers: Boolean(existing?.opts.refreshMembers || nextOpts.refreshMembers),
+        refreshChannelMembers: Boolean(
+          existing?.opts.refreshChannelMembers || nextOpts.refreshChannelMembers
+        ),
+      };
+      const timer = setTimeout(() => {
+        rbacPending.delete(serverId);
+        executeRbacRefresh(serverId, merged);
+      }, RBAC_REFRESH_DEBOUNCE_MS);
+      rbacPending.set(serverId, { timer, opts: merged });
+    },
+    channelPermissionsUpdated: (serverId, channelIds) => {
+      if (channelIds.length === 0) return;
+      const existing = channelPending.get(serverId);
+      const merged = existing?.channelIds ?? new Set<string>();
+      for (const channelId of channelIds) merged.add(channelId);
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        channelPending.delete(serverId);
+        executeChannelPermissionsRefresh(serverId, Array.from(merged));
+      }, RBAC_REFRESH_DEBOUNCE_MS);
+      channelPending.set(serverId, { timer, channelIds: merged });
     },
     dispose: () => {
       unsubscribeAuth();

@@ -9,6 +9,7 @@ import AirspacePage from './components/Airspace/AirspacePage';
 import ContextMenuProvider from './components/ui/ContextMenuProvider';
 import ConnectionLostOverlay from './components/ui/ConnectionLostOverlay';
 import SettingsOverlayHost from './components/Settings/SettingsOverlayHost';
+import ContentReportModalHost from './components/Reporting/ContentReportModalHost';
 import { SpaFallbackOverlay } from './components/SpaFallbackOverlay/SpaFallbackOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import ForceUpdateOverlay from './components/ui/ForceUpdateOverlay';
@@ -876,6 +877,9 @@ function App() {
             <>
               <ErrorBoundary fallback={<SettingsFallback />}>
                 <SettingsOverlayHost key={authGeneration} />
+              </ErrorBoundary>
+              <ErrorBoundary fallback={null}>
+                <ContentReportModalHost key={`report-${authGeneration}`} />
               </ErrorBoundary>
               <ErrorBoundary fallback={null}>
                 <VoiceRejoinPrompt />

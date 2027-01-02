@@ -194,6 +194,14 @@ Settings ▸ Account ▸ NSFW Content Access controls `nsfw_access_enabled`, a s
 - **Unverified or under-18 accounts:** The toggle remains disabled (`aria-disabled="true"`), NSFW channels show an age-verification or age-restriction gate before loading content, and NSFW servers are excluded from Airspace results.
 - **Opted-out 18+ accounts:** Turning the preference off hides the Airspace NSFW filter toggle, clears any remembered local Airspace NSFW filter state, and gates NSFW-marked channels behind an inline prompt to re-enable access in Account Settings.
 
+## Content reporting and Community Policy
+
+On servers that belong to the **Concord Voice Network** (`features.contentReportingSupported === true`), you can report Community Policy violations, unlabeled NSFW channels or servers, and prohibited content directly from a message, channel, server, member, or DM context menu.
+
+- **Voluntary E2EE disclosure:** Only the messages and optional screenshots you explicitly select are decrypted locally and sent to Concord Voice solely for policy review. Channel and DM encryption keys are never shared, and your reporter identity is not shared with the reported user or server.
+- **Standalone self-hosted servers:** Reporting controls are hidden and disabled on standalone self-hosted instances, which do not run Concord Voice Trust & Safety services.
+- **Policy & appeals:** Review the [Community Policy](https://concordvoice.com/community-policy) for details on prohibited content, good-faith reporting, and abuse cooldowns.
+
 ## Related
 
 - [Self-Hosted Desktop Client](self-hosted-client.md) — connecting to a

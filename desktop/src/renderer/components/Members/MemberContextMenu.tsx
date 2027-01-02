@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, TimerOff } from 'lucide-react';
+import { Clock, Flag, TimerOff } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { ServerMember, useMemberStore } from '../../stores/chat/memberStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useDMStore } from '../../stores/chat/dmStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useVoiceStore } from '../../stores/voice/voiceStore';
+import { useContentReportingSupported } from '../../stores/ui/clientConfigStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import {
   Permissions,
   MUTE_MEMBERS,
@@ -69,6 +71,7 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
 
   const navigate = useNavigate();
   const currentUserId = useUserStore((s) => s.user?.id);
+  const reportingSupported = useContentReportingSupported();
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
   const serverRoles = usePermissionStore((s) => s.serverRoles[serverId]);
   const fetchRoles = usePermissionStore((s) => s.fetchRoles);
@@ -474,6 +477,26 @@ const MemberContextMenu: React.FC<MemberContextMenuProps> = ({
               }}
             />
           )}
+        </>
+      )}
+
+      {reportingSupported && !isSelf && (
+        <>
+          <ContextMenu.Separator />
+          <ContextMenu.Item
+            icon={<Flag size={16} />}
+            label="Report User"
+            danger
+            onClick={() => {
+              useContentReportStore.getState().openReport({
+                contextType: 'user',
+                contextId: member.user_id,
+                targetUserId: member.user_id,
+                label: member.display_name || member.username,
+              });
+              onClose();
+            }}
+          />
         </>
       )}
 
