@@ -325,7 +325,8 @@ contextBridge.exposeInMainWorld('electron', {
           typeof data === 'object' &&
           data !== null &&
           typeof (data as { section?: unknown }).section === 'string' &&
-          typeof (data as { generation?: unknown }).generation === 'number'
+          Number.isSafeInteger((data as { generation?: unknown }).generation) &&
+          (data as { generation: number }).generation >= 1
         ) {
           callback(data as { section: string; generation: number });
         }

@@ -112,6 +112,13 @@ describe('settingsOwnershipRegistry (Self-Hosted#113)', () => {
       validateClientGlobalPatch({ audioSettingsStore: { perParticipantVolume: {} } })
     ).toBeNull();
     expect(validateClientGlobalPatch('not-an-object')).toBeNull();
+    // Unsafe / non-finite / oversized values must be rejected.
+    expect(
+      validateClientGlobalPatch({ audioSettingsStore: { inputVolume: Number.NaN } })
+    ).toBeNull();
+    expect(
+      validateClientGlobalPatch({ 'settingsStore.appearance': { theme: 'x'.repeat(2049) } })
+    ).toBeNull();
   });
 
   it('validates service preference patches and refuses silent coercion on incompatible copies', () => {
@@ -128,6 +135,11 @@ describe('settingsOwnershipRegistry (Self-Hosted#113)', () => {
     expect(
       mergeServicePreferences(DEFAULT_SERVICE_PREFERENCES_V1, {
         privacy: { dmPrivacyLevel: 99 },
+      })
+    ).toBeNull();
+    expect(
+      mergeServicePreferences(DEFAULT_SERVICE_PREFERENCES_V1, {
+        linkPreview: { allowDomains: ['bad domain with spaces', 'a..b.com'] },
       })
     ).toBeNull();
 

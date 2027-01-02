@@ -41,7 +41,9 @@ export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ ac
 
   const activeId = currentServiceId();
   const activeEntry = catalog.entries.find((e) => e.serviceId === activeId) ?? catalog.entries[0];
-  const otherEntries = catalog.entries.filter((e) => e.serviceId !== activeEntry.serviceId);
+  const otherEntries = catalog.entries.filter(
+    (e) => e.serviceId !== activeEntry.serviceId && e.isLive && e.hasActiveSession
+  );
 
   if (sectionScope === 'client-global') {
     return (
@@ -108,11 +110,9 @@ export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ ac
           targetConstraints={targetConstraints}
           sources={otherEntries}
           onClose={() => setCopyOpen(false)}
-          onApplied={(doc) => {
-            const store = useServicePreferencesStore.getState();
-            if (doc) {
-              const gen = store.beginOwnerSwitch();
-              store.applyDocument(doc, gen);
+          onApplied={(doc, expectedGen) => {
+            if (doc && typeof expectedGen === 'number') {
+              useServicePreferencesStore.getState().applyDocument(doc, expectedGen);
             }
           }}
         />

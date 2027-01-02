@@ -14,7 +14,7 @@ import { apiFetch } from './apiClient';
 import { errorMessage } from '../../utils/runtime/redactError';
 import { isValidPalette } from '../../utils/ui/colorUtils';
 import type { AppearanceSettings } from '../../stores/ui/settingsStore';
-import { getLastAcceptedGlobalRevision } from './clientGlobalPreferencesSync';
+import { getLastAcceptedGlobalRevision } from './clientGlobalRevision';
 import {
   deriveLegacySidebarProfiles,
   migrateLegacySidebarState,

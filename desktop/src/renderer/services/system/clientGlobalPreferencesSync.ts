@@ -7,7 +7,10 @@
 // NEVER includes service-owned preferences, entity IDs, participant volumes,
 // update/capture/security authority, connection lists, or vault mode.
 
-import type { ClientGlobalPreferencesV1 } from '../../../shared/settingsOwnershipRegistry';
+import {
+  validateClientGlobalPatch,
+  type ClientGlobalPreferencesV1,
+} from '../../../shared/settingsOwnershipRegistry';
 import {
   extractGlobalAudioPatch,
   useAudioSettingsStore,
@@ -18,6 +21,13 @@ import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/setti
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { useVideoSettingsStore } from '../../stores/voice/videoSettingsStore';
+import {
+  getLastAcceptedGlobalRevision,
+  resetLastAcceptedGlobalRevision,
+  setLastAcceptedGlobalRevision,
+} from './clientGlobalRevision';
+
+export { getLastAcceptedGlobalRevision };
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
@@ -31,14 +41,9 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'about',
 ]);
 
-let lastAcceptedGlobalRevision = 0;
 let applyingRemote = false;
 let unsubscribeBroadcast: (() => void) | null = null;
 let unsubscribeOpenSection: (() => void) | null = null;
-
-export function getLastAcceptedGlobalRevision(): number {
-  return lastAcceptedGlobalRevision;
-}
 
 function isSnapshot(value: unknown): value is ClientGlobalPreferencesV1 {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -60,12 +65,22 @@ function isSnapshot(value: unknown): value is ClientGlobalPreferencesV1 {
  */
 export function applyClientGlobalSnapshot(raw: unknown): boolean {
   if (!isSnapshot(raw)) return false;
-  if (raw.revision <= lastAcceptedGlobalRevision) return false;
-  lastAcceptedGlobalRevision = raw.revision;
+  if (raw.revision <= getLastAcceptedGlobalRevision()) return false;
+  const sanitizedInput: Record<string, Record<string, unknown>> = {};
+  for (const [storeName, storeVal] of Object.entries(raw.patch)) {
+    if (typeof storeVal !== 'object' || storeVal === null || Array.isArray(storeVal)) continue;
+    sanitizedInput[storeName] =
+      storeName === 'audioSettingsStore'
+        ? extractGlobalAudioPatch(storeVal as Record<string, unknown>)
+        : (storeVal as Record<string, unknown>);
+  }
+  const validatedPatch = validateClientGlobalPatch(sanitizedInput);
+  if (!validatedPatch) return false;
+  setLastAcceptedGlobalRevision(raw.revision);
 
   applyingRemote = true;
   try {
-    const patch = raw.patch;
+    const patch = validatedPatch;
     const appearancePatch = patch['settingsStore.appearance'];
     if (appearancePatch) {
       useSettingsStore.setState((state) => ({
@@ -145,6 +160,7 @@ export function startClientGlobalPreferencesListener(): () => void {
   const onOpenSection = globalThis.electron?.preferences?.onOpenSection;
   if (typeof onOpenSection === 'function') {
     unsubscribeOpenSection = onOpenSection((payload) => {
+      if (!Number.isSafeInteger(payload?.generation) || payload.generation < 1) return;
       const section = payload?.section as SettingsSection;
       if (!VALID_SETTINGS_SECTIONS.has(section)) return;
       useSettingsNavStore.getState().requestFocus(section, '');
@@ -167,6 +183,6 @@ export function stopClientGlobalPreferencesListener(): void {
 
 export function _resetClientGlobalPreferencesSyncForTesting(): void {
   stopClientGlobalPreferencesListener();
-  lastAcceptedGlobalRevision = 0;
+  resetLastAcceptedGlobalRevision();
   applyingRemote = false;
 }

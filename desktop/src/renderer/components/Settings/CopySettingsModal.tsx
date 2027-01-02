@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   COPY_EXCLUDED_CATEGORIES,
   type CopyResolution,
@@ -6,6 +6,7 @@ import {
   type ServicePreferencesDocumentV1,
 } from '../../../shared/settingsOwnershipRegistry';
 import type { ConnectionCatalogEntry } from '../../../shared/connectionCatalog';
+import { useServicePreferencesStore } from '../../stores/ui/servicePreferencesStore';
 
 interface CopySettingsModalProps {
   readonly open: boolean;
@@ -16,7 +17,7 @@ interface CopySettingsModalProps {
   };
   readonly sources: readonly ConnectionCatalogEntry[];
   readonly onClose: () => void;
-  readonly onApplied: (document?: ServicePreferencesDocumentV1) => void;
+  readonly onApplied: (document?: ServicePreferencesDocumentV1, expectedGen?: number) => void;
 }
 
 function sourceDisplayLabel(entry: ConnectionCatalogEntry): string {
@@ -38,13 +39,24 @@ export const CopySettingsModal: React.FC<CopySettingsModalProps> = ({
   onClose,
   onApplied,
 }) => {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [selectedSourceId, setSelectedSourceId] = useState<string>(sources[0]?.serviceId ?? '');
   const [previewState, setPreviewState] = useState<{
     key: string;
     preview: ServicePreferenceCopyPreview | null;
     error: string | null;
   }>({ key: '', preview: null, error: null });
-  const [resolutions, setResolutions] = useState<Record<string, CopyResolution>>({});
+  const [resolutionsState, setResolutionsState] = useState<{
+    key: string;
+    values: Record<string, CopyResolution>;
+  }>({ key: '', values: {} });
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
 
@@ -58,6 +70,7 @@ export const CopySettingsModal: React.FC<CopySettingsModalProps> = ({
   const isCurrent = previewState.key === requestKey;
   const preview = isCurrent ? previewState.preview : null;
   const previewError = isCurrent ? previewState.error : null;
+  const resolutions = resolutionsState.key === requestKey ? resolutionsState.values : {};
   const loading = Boolean(requestKey) && !isCurrent;
   const error = applyError ?? previewError;
 
@@ -132,22 +145,34 @@ export const CopySettingsModal: React.FC<CopySettingsModalProps> = ({
     if (typeof applyFn !== 'function') return;
     setApplying(true);
     setApplyError(null);
+    const expectedGen = useServicePreferencesStore.getState().ownerGeneration;
     try {
       const res = (await applyFn({
         sourceServiceId: effectiveSourceId,
         targetConstraints: { emailPolicy, agePolicy },
         resolutions,
       })) as { status?: string; document?: ServicePreferencesDocumentV1; detail?: string };
+      if (
+        !mountedRef.current ||
+        useServicePreferencesStore.getState().ownerGeneration !== expectedGen
+      ) {
+        return;
+      }
       if (res.status === 'ok') {
-        onApplied(res.document);
+        onApplied(res.document, expectedGen);
         onClose();
       } else {
         setApplyError(res.detail ?? 'Could not copy settings. Neither profile was changed.');
       }
     } catch {
-      setApplyError('Could not copy settings. Neither profile was changed.');
+      if (
+        mountedRef.current &&
+        useServicePreferencesStore.getState().ownerGeneration === expectedGen
+      ) {
+        setApplyError('Could not copy settings. Neither profile was changed.');
+      }
     } finally {
-      setApplying(false);
+      if (mountedRef.current) setApplying(false);
     }
   };
 
@@ -178,7 +203,7 @@ export const CopySettingsModal: React.FC<CopySettingsModalProps> = ({
           value={effectiveSourceId}
           onChange={(e) => {
             setSelectedSourceId(e.target.value);
-            setResolutions({});
+            setResolutionsState({ key: '', values: {} });
             setApplyError(null);
           }}
           disabled={applying || sources.length === 0}
@@ -228,7 +253,13 @@ export const CopySettingsModal: React.FC<CopySettingsModalProps> = ({
                 onChange={(e) => {
                   const value = e.target.value;
                   if (value === 'use-default' || value === 'skip') {
-                    setResolutions((prev) => ({ ...prev, [field.fieldPath]: value }));
+                    setResolutionsState((prev) => ({
+                      key: requestKey,
+                      values: {
+                        ...(prev.key === requestKey ? prev.values : {}),
+                        [field.fieldPath]: value,
+                      },
+                    }));
                   }
                 }}
               >

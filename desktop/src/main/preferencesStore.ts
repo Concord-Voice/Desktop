@@ -58,16 +58,28 @@ export function getClientGlobalPreferences(): ClientGlobalPreferencesV1 {
   return result.value;
 }
 
-export function updateClientGlobalPreferences(
-  rawPatch: unknown
-):
+const MAX_CLIENT_GLOBAL_BYTES = 64 * 1024;
+const MAX_REVISION = 2147483647;
+
+export function updateClientGlobalPreferences(rawPatch: unknown):
   | { readonly status: 'ok'; readonly snapshot: ClientGlobalPreferencesV1 }
-  | { readonly status: 'rejected'; readonly reason: 'invalid-patch' | 'write-failed' } {
+  | {
+      readonly status: 'rejected';
+      readonly reason: 'invalid-patch' | 'unreadable' | 'write-failed';
+    } {
   const validated = validateClientGlobalPatch(rawPatch);
   if (!validated) {
     return { status: 'rejected', reason: 'invalid-patch' };
   }
-  const current = getClientGlobalPreferences();
+  const existing = readStrictJson(CLIENT_GLOBAL_PREFS_FILE, isValidClientGlobalDoc);
+  if (existing.status !== 'ok' && existing.status !== 'missing') {
+    // Fail closed so a damaged/unreadable file never resets revision back to 0.
+    return { status: 'rejected', reason: 'unreadable' };
+  }
+  const current = existing.status === 'ok' ? existing.value : EMPTY_CLIENT_GLOBAL;
+  if (current.revision >= MAX_REVISION) {
+    return { status: 'rejected', reason: 'write-failed' };
+  }
   const nextPatch: Record<string, Record<string, unknown>> = {};
   for (const [store, fields] of Object.entries(current.patch)) {
     nextPatch[store] = { ...fields };
@@ -81,6 +93,9 @@ export function updateClientGlobalPreferences(
     updatedAt: new Date().toISOString(),
     patch: nextPatch,
   };
+  if (Buffer.byteLength(JSON.stringify(nextDoc), 'utf8') > MAX_CLIENT_GLOBAL_BYTES) {
+    return { status: 'rejected', reason: 'invalid-patch' };
+  }
   if (!writeStrictJson(CLIENT_GLOBAL_PREFS_FILE, nextDoc)) {
     return { status: 'rejected', reason: 'write-failed' };
   }

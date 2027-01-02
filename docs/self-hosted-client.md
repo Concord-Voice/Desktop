@@ -493,13 +493,15 @@ connections ([Self-Hosted#113](https://github.com/Concord-Voice/Self-Hosted/issu
 [Settings Ownership Matrix](settings-ownership-matrix.md)):
 
 - **Shared client/device settings (`This device`):** Application Appearance,
-  Layout docks, Client Behavior, Audio processing & master volumes, Video, TTS,
-  and device-local notification toggles/volumes/quiet hours are stored in
+  Client Behavior, Audio processing & master volumes, Video, TTS, and
+  device-local notification toggles/volumes/quiet hours are stored in
   `<userData>/client-global-preferences.json` with a monotonic trusted-client
-  `revision` and broadcast live across open connections. Arbitrary service
-  timestamps or preference payloads cannot override newer client-global edits,
-  update channels, capture protection, security authority, the connection list,
-  or a device's vault Restore / Start Fresh choice.
+  `revision` and broadcast live across open connections. Layout dock fields are
+  also classified `client-global` in the registry (not yet hydrated/applied on
+  broadcast in this phase). Arbitrary service timestamps or preference payloads
+  cannot override newer client-global edits, update channels, capture protection,
+  security authority, the connection list, or a device's vault Restore / Start
+  Fresh choice.
 - **Independent per-connection preferences (`This connection`):** Privacy,
   presence policy, link-preview policy, and account `color_scheme` decoration
   are stored independently per `(serviceId, accountKey)` under

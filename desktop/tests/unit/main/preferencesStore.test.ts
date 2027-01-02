@@ -180,4 +180,13 @@ describe('preferencesStore (Self-Hosted#113)', () => {
       })
     ).toEqual({ status: 'rejected', reason: 'same-profile' });
   });
+
+  it('fails closed instead of resetting revision when client-global-preferences.json is damaged', () => {
+    fs.writeFileSync(path.join(tmpDir, CLIENT_GLOBAL_PREFS_FILE), '{not-valid-json', {
+      mode: 0o600,
+    });
+    expect(
+      updateClientGlobalPreferences({ 'settingsStore.appearance': { theme: 'light' } })
+    ).toEqual({ status: 'rejected', reason: 'unreadable' });
+  });
 });

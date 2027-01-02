@@ -107,10 +107,30 @@ function parseTargetConstraints(raw: unknown): TargetPolicyConstraints {
   return out;
 }
 
+function resolveTargetConstraints(
+  sender: ConnectionSender,
+  rawHint: unknown
+): TargetPolicyConstraints {
+  const hint = parseTargetConstraints(rawHint);
+  const reg = sender.service.descriptor?.registration;
+  // Main's authoritative descriptor wins; a renderer hint can never weaken a `disabled` policy.
+  const emailPolicy = reg?.emailPolicy ?? hint.emailPolicy;
+  const agePolicy = reg?.agePolicy ?? hint.agePolicy;
+  return {
+    ...(emailPolicy ? { emailPolicy } : {}),
+    ...(agePolicy ? { agePolicy } : {}),
+  };
+}
+
+const MAX_COPY_RESOLUTIONS = 64;
+
 function parseResolutions(raw: unknown): Record<string, CopyResolution> | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_COPY_RESOLUTIONS) return null;
   const out: Record<string, CopyResolution> = Object.create(null);
-  for (const [k, v] of Object.entries(raw)) {
+  for (const [k, v] of entries) {
+    if (k.length === 0 || k.length > 128) return null;
     if (v !== 'use-default' && v !== 'skip') return null;
     out[k] = v;
   }
@@ -219,7 +239,7 @@ export function registerPreferencesHandlers(deps: PreferencesIpcDeps): void {
           scope: targetScope,
           label: deps.labelForService(sender.service),
         },
-        targetConstraints: parseTargetConstraints(targetConstraints),
+        targetConstraints: resolveTargetConstraints(sender, targetConstraints),
       });
     },
     { refusal: (reason) => ({ status: 'rejected' as const, reason }) }
@@ -253,7 +273,7 @@ export function registerPreferencesHandlers(deps: PreferencesIpcDeps): void {
           scope: targetScope,
           label: deps.labelForService(sender.service),
         },
-        targetConstraints: parseTargetConstraints(targetConstraints),
+        targetConstraints: resolveTargetConstraints(sender, targetConstraints),
         resolutions: parsedResolutions,
       });
     },

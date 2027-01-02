@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SERVICE_PREFERENCES_V1 } from '../../../../src/shared/settingsOwnershipRegistry';
 import { SettingsConnectionBar } from '../../../../src/renderer/components/Settings/SettingsConnectionBar';
 import { useDraftSettingsStore } from '../../../../src/renderer/stores/ui/draftSettingsStore';
 import { useServicePreferencesStore } from '../../../../src/renderer/stores/ui/servicePreferencesStore';
@@ -68,7 +69,17 @@ describe('SettingsConnectionBar & CopySettingsModal (Self-Hosted#113)', () => {
         excludedCategories: ['Passwords, refresh tokens, session cookies, and live sessions'],
       },
     });
-    mockApplyCopy.mockResolvedValue({ status: 'ok', document: { revision: 1 } });
+    mockApplyCopy.mockResolvedValue({
+      status: 'ok',
+      document: {
+        schemaVersion: 1,
+        serviceId: 'saas',
+        accountKey: '0123456789abcdef',
+        revision: 1,
+        updatedAt: '2027-01-02T00:00:00.000Z',
+        preferences: DEFAULT_SERVICE_PREFERENCES_V1,
+      },
+    });
 
     Object.assign(globalThis.electron ?? {}, {
       connection: {

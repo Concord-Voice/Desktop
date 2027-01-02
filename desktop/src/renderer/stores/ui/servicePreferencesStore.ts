@@ -49,9 +49,12 @@ export const useServicePreferencesStore = create<ServicePreferencesState>()((set
   },
 
   applyDocument: (doc, expectedGeneration) => {
-    if (get().ownerGeneration !== expectedGeneration) return false;
+    const current = get();
+    if (current.ownerGeneration !== expectedGeneration) return false;
+    const nextOwnerKey = `${doc.serviceId}:${doc.accountKey}`;
+    if (current.ownerKey === nextOwnerKey && doc.revision < current.revision) return false;
     set({
-      ownerKey: `${doc.serviceId}:${doc.accountKey}`,
+      ownerKey: nextOwnerKey,
       revision: doc.revision,
       updatedAt: doc.updatedAt,
       preferences: doc.preferences,

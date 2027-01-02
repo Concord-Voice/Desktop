@@ -605,10 +605,33 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+const MAX_GLOBAL_STRING_LENGTH = 2048;
+const MAX_GLOBAL_ARRAY_LENGTH = 256;
+const MAX_GLOBAL_OBJECT_KEYS = 64;
+const MAX_GLOBAL_DEPTH = 4;
+
+function isSafeGlobalFieldValue(value: unknown, depth = 0): boolean {
+  if (depth > MAX_GLOBAL_DEPTH) return false;
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') return value.length <= MAX_GLOBAL_STRING_LENGTH;
+  if (Array.isArray(value)) {
+    if (value.length > MAX_GLOBAL_ARRAY_LENGTH) return false;
+    return value.every((item) => isSafeGlobalFieldValue(item, depth + 1));
+  }
+  if (isPlainRecord(value)) {
+    const keys = Object.keys(value);
+    if (keys.length > MAX_GLOBAL_OBJECT_KEYS) return false;
+    return keys.every((k) => isSafeGlobalFieldValue(value[k], depth + 1));
+  }
+  return false;
+}
+
 /**
- * Accepts only non-privileged `client-global` store/field entries.
- * Rejects unknown keys, service-account fields, authoritative fields,
- * and privileged keys (update channel, capture policy, vault mode, etc.).
+ * Accepts only non-privileged `client-global` store/field entries with safe
+ * bounded JSON values. Rejects unknown keys, service-account fields,
+ * authoritative fields, and privileged keys (update channel, capture policy,
+ * vault mode, etc.).
  */
 export function validateClientGlobalPatch(
   raw: unknown
@@ -621,6 +644,7 @@ export function validateClientGlobalPatch(
     const storeOut: Record<string, unknown> = {};
     for (const [field, val] of Object.entries(storeVal)) {
       if (!allowedFields.has(field)) return null;
+      if (!isSafeGlobalFieldValue(val)) return null;
       storeOut[field] = val;
     }
     if (Object.keys(storeOut).length > 0) {
@@ -728,11 +752,20 @@ function isBool(v: unknown): v is boolean {
   return typeof v === 'boolean';
 }
 
+const DOMAIN_ENTRY_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i;
+
 function isDomainArray(v: unknown): v is string[] {
   return (
     Array.isArray(v) &&
     v.length <= 200 &&
-    v.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 253)
+    v.every(
+      (item) =>
+        typeof item === 'string' &&
+        item.length > 0 &&
+        item.length <= 253 &&
+        !item.includes('..') &&
+        DOMAIN_ENTRY_PATTERN.test(item)
+    )
   );
 }
 
