@@ -701,7 +701,20 @@ let colorSyncInitial = true;
  * and sync to server. Called from both the settings subscriber and
  * draftSettingsStore.apply() (since the subscriber is suppressed during draft mode).
  */
+function isSelfHostConnection(): boolean {
+  return (
+    (
+      globalThis.electron as
+        { connection?: { whoAmI?: () => { kind?: string } | null } } | undefined
+    )?.connection?.whoAmI?.()?.kind === 'selfhost'
+  );
+}
+
 export function syncColorSchemeToServer() {
+  // Self-Hosted#113: never automatically push global client theme/colorScheme
+  // changes to self-hosted service accounts; account color_scheme is explicit.
+  if (isSelfHostConnection()) return;
+
   const { colorScheme, customColors, theme } = useSettingsStore.getState().appearance;
   const themeMode = resolveTheme(theme);
   let payload: string;
@@ -750,14 +763,7 @@ useSettingsStore.subscribe(
 
     // Self-Hosted#113: never automatically push global client theme/colorScheme
     // changes to self-hosted service accounts; account color_scheme is explicit.
-    if (
-      (
-        globalThis.electron as
-          { connection?: { whoAmI?: () => { kind?: string } | null } } | undefined
-      )?.connection?.whoAmI?.()?.kind === 'selfhost'
-    ) {
-      return;
-    }
+    if (isSelfHostConnection()) return;
 
     // Debounced sync
     if (colorSyncTimer) clearTimeout(colorSyncTimer);

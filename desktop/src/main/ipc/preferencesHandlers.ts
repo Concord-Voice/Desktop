@@ -143,7 +143,12 @@ function currentSenderScope(sender: ConnectionSender): PreferenceScope | null {
 
 export function registerPreferencesHandlers(deps: PreferencesIpcDeps): void {
   registerIpc('preferences:getGlobal', 'app-global-read', () => getClientGlobalPreferences(), {
-    refusal: () => getClientGlobalPreferences(),
+    refusal: () => ({
+      schemaVersion: 1 as const,
+      revision: 0,
+      updatedAt: null,
+      patch: Object.freeze({}),
+    }),
   });
 
   registerIpc(
