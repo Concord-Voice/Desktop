@@ -9,10 +9,7 @@
 import { createStore } from '../../utils/runtime/createStore';
 import { isContentReportingSupported, useClientConfigStore } from './clientConfigStore';
 import type { ReportContextType } from '../../services/system/reporting/canonicalReport';
-import {
-  captureInitiationSnapshot,
-  type SnapshottedMessage,
-} from '../../services/system/reporting/reportSnapshot';
+import type { SnapshottedMessage } from '../../services/system/reporting/reportSnapshot';
 
 export interface ReportTarget {
   contextType: ReportContextType;
@@ -89,38 +86,63 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
     const controller = new AbortController();
     activeAbortController = controller;
 
-    void captureInitiationSnapshot({
-      contextType: messageContextType,
-      contextId: target.contextId,
-      initialMessageId: target.initialMessageId,
-      signal: controller.signal,
-    }).then((result) => {
-      if (get().generation !== nextGeneration) {
-        return;
-      }
-      if (activeAbortController === controller) {
-        activeAbortController = null;
-      }
-      if (!result.ok) {
+    const loadInitiationSnapshot = async (): Promise<void> => {
+      try {
+        const { captureInitiationSnapshot } =
+          await import('../../services/system/reporting/reportSnapshot');
+        if (controller.signal.aborted || get().generation !== nextGeneration) {
+          return;
+        }
+        const result = await captureInitiationSnapshot({
+          contextType: messageContextType,
+          contextId: target.contextId,
+          initialMessageId: target.initialMessageId,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || get().generation !== nextGeneration) {
+          return;
+        }
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+        }
+        if (!result.ok) {
+          set({
+            snapshotStatus: 'error',
+            snapshots: [],
+            skippedCount: 0,
+            preselectedIds: [],
+            initialMessageMissing: false,
+            snapshotError: result.message,
+          });
+          return;
+        }
+        set({
+          snapshotStatus: 'ready',
+          snapshots: result.items,
+          skippedCount: result.skippedCount,
+          preselectedIds: result.preselectedIds,
+          initialMessageMissing: result.initialMessageMissing,
+          snapshotError: null,
+        });
+      } catch {
+        if (controller.signal.aborted || get().generation !== nextGeneration) {
+          return;
+        }
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+        }
         set({
           snapshotStatus: 'error',
           snapshots: [],
           skippedCount: 0,
           preselectedIds: [],
           initialMessageMissing: false,
-          snapshotError: result.message,
+          snapshotError: 'Could not load messages for this report.',
         });
-        return;
       }
-      set({
-        snapshotStatus: 'ready',
-        snapshots: result.items,
-        skippedCount: result.skippedCount,
-        preselectedIds: result.preselectedIds,
-        initialMessageMissing: result.initialMessageMissing,
-        snapshotError: null,
-      });
-    });
+    };
+
+    void loadInitiationSnapshot();
   },
 
   clearSnapshot: () => {
