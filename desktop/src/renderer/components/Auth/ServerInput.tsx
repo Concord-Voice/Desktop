@@ -6,6 +6,7 @@ import './ServerInput.css';
 interface ServerInputProps {
   onConnect: (serverUrl: string) => void;
   onBack: () => void;
+  initialUrl?: string;
 }
 
 // Main classifies the address; the renderer only maps a closed enum token to copy.
@@ -144,8 +145,8 @@ const PROBING_SLOW_MS = 4000;
 
 const STATUS_REGION_ID = 'server-url-status';
 
-const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack }) => {
-  const [serverUrl, setServerUrl] = useState('');
+const ServerInput: React.FC<ServerInputProps> = ({ onConnect, onBack, initialUrl }) => {
+  const [serverUrl, setServerUrl] = useState(initialUrl ?? '');
   const [serverPort, setServerPort] = useState('');
   const [state, setState] = useState<ConnectState>({ k: 'idle' });
   const inputRef = useRef<HTMLInputElement>(null);

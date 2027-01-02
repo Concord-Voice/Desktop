@@ -245,6 +245,9 @@ export class ClientConfigService {
           vanityInvitesSupported: descriptor.capabilities.vanityInvitesSupported,
           airspaceSupported: descriptor.capabilities.airspaceSupported,
           linkPreviewPolicySync: descriptor.capabilities.linkPreviewPolicySync,
+          ...(descriptor.capabilities.connectionVaultSync !== undefined
+            ? { connectionVaultSync: descriptor.capabilities.connectionVaultSync }
+            : {}),
         },
       });
       if (capParsed.success) {

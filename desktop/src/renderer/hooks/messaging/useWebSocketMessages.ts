@@ -2713,6 +2713,12 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubLinkPreviewPolicyUpdated = wsService.on('link_preview_policy_updated', (msg) => {
       void linkPreviewPolicySyncService.handleRemoteUpdate(msg.data.version);
     });
+    const unsubConnectionVaultUpdated = wsService.on('connection_vault_updated', (msg) => {
+      void import('../../services/system/connectionVaultSync').then(
+        ({ connectionVaultSyncService }) =>
+          connectionVaultSyncService.handleRemoteUpdate(msg.data.version)
+      );
+    });
 
     const unsubPresenceOverridesUpdated = wsService.on('presence_overrides_updated', (msg) => {
       void presenceOverrideSyncService.handleRemoteUpdate(msg.data.version).catch(() => {
@@ -3606,6 +3612,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubSavedGifsUpdated();
       unsubFriendOrgUpdated();
       unsubLinkPreviewPolicyUpdated();
+      unsubConnectionVaultUpdated();
       unsubPresenceOverridesUpdated();
       unsubEntitlements();
       unsubSeatInvite();
