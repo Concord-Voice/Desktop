@@ -639,9 +639,10 @@ describe('connectionVaultSyncService (Desktop#91 + Desktop#92)', () => {
     expect(useConnectionVaultStore.getState().status).toBe('conflict');
     expect(useConnectionVaultStore.getState().pendingTransitionFrom).toBe('start_fresh');
 
-    // If localStorage.setItem throws while legacy opt-in exists, fail closed for the session.
+    // If localStorage.setItem throws while legacy opt-in or stale restore_sync exists, fail closed across restart too.
     connectionVaultSyncService.reset();
     localStorage.clear();
+    localStorage.setItem(`${DEVICE_MODE_STORAGE_PREFIX}${SERVICE_UUID}:${USER_ID}`, 'restore_sync');
     localStorage.setItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${USER_ID}`, '1');
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
@@ -651,6 +652,7 @@ describe('connectionVaultSyncService (Desktop#91 + Desktop#92)', () => {
       expect(useConnectionVaultStore.getState().deviceMode).toBe('start_fresh');
       expect(useConnectionVaultStore.getState().status).toBe('error');
       expect(localStorage.getItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${USER_ID}`)).toBeNull();
+      expect(readDeviceVaultMode(SERVICE_UUID, USER_ID)).toBe('awaiting_choice');
       expect(resolveAuthorizedVaultContext('read')).toBeNull();
     } finally {
       setItemSpy.mockRestore();

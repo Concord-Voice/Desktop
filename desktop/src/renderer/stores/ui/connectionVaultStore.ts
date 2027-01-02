@@ -93,8 +93,8 @@ export function writeDeviceVaultMode(
   mode: DeviceVaultMode
 ): boolean {
   let persisted = false;
+  const key = deviceModeKey(serviceUuid, userId);
   try {
-    const key = deviceModeKey(serviceUuid, userId);
     if (mode === 'restore_sync' || mode === 'start_fresh') {
       globalThis.localStorage?.setItem(key, mode);
     } else {
@@ -103,6 +103,14 @@ export function writeDeviceVaultMode(
     persisted = true;
   } catch {
     persisted = false;
+    // Best effort: drop any stale restore_sync so a restart fails closed to awaiting_choice.
+    if (mode === 'start_fresh') {
+      try {
+        globalThis.localStorage?.removeItem(key);
+      } catch {
+        /* storage fully unavailable; session gate still applies */
+      }
+    }
   }
   try {
     globalThis.localStorage?.removeItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${userId}`);
