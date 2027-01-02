@@ -36,6 +36,7 @@ Fixes stale communities, direct messages, and notifications remaining in the sha
 
 ### Added
 
+- **Account:** Added Settings primary email update and hardened password update flows with risky-device secondary MFA, inline forgot-password fallback, `In Recovery` client lockdown with browser recovery portal handoff, and 72-hour `Post-Recovery` cooldown notices (`#606`).
 - **Billing:** Subscription settings now display the specific plan name (such as Hypersonic (Mach 1)) and included server-boost slot controls for bundled code-sourced subscriptions.
 
 ### Fixed

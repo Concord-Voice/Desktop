@@ -786,6 +786,23 @@ async function handleReattestPath(
       init?.signal
     );
   }
+  if (
+    (retryBody.errorCode === 'account_in_recovery' || retryBody.code === 'account_in_recovery') &&
+    requestLifecycleIsCurrent(lifecycle, init?.signal)
+  ) {
+    void import('./resetService')
+      .then((m) => {
+        if (
+          runtimeServerSelectionIsCurrent(serverSelection) &&
+          requestLifecycleIsCurrent(lifecycle, init?.signal)
+        ) {
+          m.enterAccountRecoveryLockdown(serverSelection.apiBase);
+        }
+      })
+      .catch(() => {
+        // Ignore dynamic import failure; server lockdown remains authoritative.
+      });
+  }
   return retryResponse;
 }
 
@@ -898,7 +915,27 @@ async function handle403Attestation(
     );
   }
 
-  // Non-attestation 403 (RBAC denial, MFA setup gate, unknown code, etc.).
+  // Non-attestation 403 (RBAC denial, MFA setup gate, account recovery, unknown code, etc.).
+  if (
+    (body.errorCode === 'account_in_recovery' || body.code === 'account_in_recovery') &&
+    requestLifecycleIsCurrent(lifecycle, init?.signal)
+  ) {
+    // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle
+    // with resetService -> stopProactiveRefresh.
+    void import('./resetService')
+      .then((m) => {
+        if (
+          runtimeServerSelectionIsCurrent(serverSelection) &&
+          requestLifecycleIsCurrent(lifecycle, init?.signal)
+        ) {
+          m.enterAccountRecoveryLockdown(serverSelection.apiBase);
+        }
+      })
+      .catch(() => {
+        // Ignore dynamic import failure; caller still receives the 403 response.
+      });
+    return response;
+  }
   if (
     (body.errorCode === 'mfa_setup_required' || body.code === 'mfa_setup_required') &&
     requestLifecycleIsCurrent(lifecycle, init?.signal)

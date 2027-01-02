@@ -41,9 +41,11 @@ import {
 } from '../../services/system/apiClient';
 import {
   captureRuntimeServerSelection,
+  getApiBase,
   runtimeServerSelectionIsCurrent,
   type RuntimeServerSelection,
 } from '../../services/system/runtimeServerBase';
+import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
 import { requireSupportedVersion } from '../../services/system/signInVersionCheck';
 import { recordChallengeIssuer } from '../../services/system/challengeIssuer';
 import type { CredentialOwner } from '../../../main/ipcContract';
@@ -705,9 +707,10 @@ const Login: React.FC<LoginProps> = ({
     }
 
     // SSO short-circuits — see helper closures below for the per-status
-    // routing (403 account_uses_sso, 500 sso_provider_lookup_failed,
-    // 500 sso_account_misconfigured).
+    // routing (403 account_uses_sso, 403 account_in_recovery,
+    // 500 sso_provider_lookup_failed, 500 sso_account_misconfigured).
     if (tryApplyAccountUsesSSO(response, data)) return;
+    if (tryApplyAccountInRecovery(response, data)) return;
     if (tryApplySSO500Error(response, data)) return;
 
     if (!response.ok) {
@@ -766,6 +769,28 @@ const Login: React.FC<LoginProps> = ({
     if (!parsed.success || parsed.data.error_code !== 'account_uses_sso') return false;
     setSsoOnlyProviders(parsed.data.providers ?? []);
     setIsSubmitting(false);
+    return true;
+  };
+
+  // 403 account_in_recovery short-circuit (#606): clear password state and
+  // transition immediately to recovery mode without storing any tokens.
+  const tryApplyAccountInRecovery = (response: Response, data: unknown): boolean => {
+    if (response.status !== 403) return false;
+    if (!isRecord(data)) return false;
+    const isRecovery =
+      data.error_code === 'account_in_recovery' || data.code === 'account_in_recovery';
+    if (!isRecovery) return false;
+    setFormData((prev) => ({ ...prev, password: '' }));
+    setPasskeyToken(null);
+    setIsSubmitting(false);
+    const apiBase = getApiBase();
+    void import('../../services/system/resetService')
+      .then((m) => m.enterAccountRecoveryLockdown(apiBase))
+      .catch(() => {
+        useAuthStore.getState().clearAccessToken();
+        e2eeService.clearKeys();
+        useAccountRecoveryStore.getState().markInRecovery(apiBase);
+      });
     return true;
   };
 

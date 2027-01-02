@@ -1,3 +1,4 @@
+import { useAccountRecoveryStore } from '../../src/renderer/stores/auth/accountRecoveryStore';
 import { useAuthStore } from '../../src/renderer/stores/auth/authStore';
 import { useUserStore } from '../../src/renderer/stores/auth/userStore';
 import { useServerStore } from '../../src/renderer/stores/chat/serverStore';
@@ -75,6 +76,7 @@ function resetToInitialState<State>(store: InitialStateStore<State>): void {
  */
 export function resetAllStores(): void {
   // Stores with explicit clear/reset methods
+  resetToInitialState(useAccountRecoveryStore);
   useAuthStore.getState().clearAccessToken();
   useAuthStore.getState().setRememberMe(true); // Reset to default
   useAuthStore.getState().setLoginNotice(null); // Not covered by clearAccessToken (by design)
