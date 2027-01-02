@@ -191,6 +191,53 @@ export async function uploadReportScreenshot(file: File): Promise<UploadReportSc
   return { ok: false, code: 'unavailable' };
 }
 
+function buildEnvelope(
+  input: SubmitContentReportInput,
+  reporterId: string,
+  keyVersion: number,
+  clientVersion: string
+): ReportEnvelope {
+  const messageDigests: DigestRef[] = input.selectedMessages.map((msg) => ({
+    id: msg.messageId.toLowerCase(),
+    sha256: msg.sha256.toLowerCase(),
+  }));
+  const screenshotDigests: DigestRef[] = input.screenshotDigests.map((ref) => ({
+    id: ref.id.toLowerCase(),
+    sha256: ref.sha256.toLowerCase(),
+  }));
+  return {
+    canonical_version: REPORT_CANONICAL_VERSION,
+    reporter_id: reporterId.toLowerCase(),
+    context_type: input.contextType,
+    context_id: input.contextId.toLowerCase(),
+    target_user_id: input.targetUserId ? input.targetUserId.toLowerCase() : undefined,
+    category: input.category,
+    nonce: generateNonceHex(),
+    timestamp: Math.floor(Date.now() / 1000),
+    key_version: keyVersion,
+    client_version: clientVersion,
+    message_digests: messageDigests.length > 0 ? messageDigests : undefined,
+    screenshot_digests: screenshotDigests.length > 0 ? screenshotDigests : undefined,
+  };
+}
+
+async function mapSubmitHttpError(res: Response): Promise<SubmitContentReportResult> {
+  const body = await parseErrorBody(res);
+  if (res.status === 403 && body.error === 'reporting_suspended') {
+    return {
+      ok: false,
+      code: 'reporting_suspended',
+      timeoutUntil: typeof body.timeout_until === 'string' ? body.timeout_until : undefined,
+    };
+  }
+  if (res.status === 409) return { ok: false, code: 'replayed_nonce' };
+  if (res.status === 401) return { ok: false, code: 'invalid_signature' };
+  if (res.status === 413) return { ok: false, code: 'request_too_large' };
+  if (res.status === 429) return { ok: false, code: 'rate_limited' };
+  if (res.status === 400) return { ok: false, code: 'invalid_request' };
+  return { ok: false, code: 'unavailable' };
+}
+
 export async function submitContentReport(
   input: SubmitContentReportInput
 ): Promise<SubmitContentReportResult> {
@@ -211,29 +258,7 @@ export async function submitContentReport(
   }
 
   const clientVersion = await getClientVersion();
-  const messageDigests: DigestRef[] = input.selectedMessages.map((msg) => ({
-    id: msg.messageId.toLowerCase(),
-    sha256: msg.sha256.toLowerCase(),
-  }));
-  const screenshotDigests: DigestRef[] = input.screenshotDigests.map((ref) => ({
-    id: ref.id.toLowerCase(),
-    sha256: ref.sha256.toLowerCase(),
-  }));
-
-  const envelope: ReportEnvelope = {
-    canonical_version: REPORT_CANONICAL_VERSION,
-    reporter_id: reporterId.toLowerCase(),
-    context_type: input.contextType,
-    context_id: input.contextId.toLowerCase(),
-    target_user_id: input.targetUserId ? input.targetUserId.toLowerCase() : undefined,
-    category: input.category,
-    nonce: generateNonceHex(),
-    timestamp: Math.floor(Date.now() / 1000),
-    key_version: keyVersion,
-    client_version: clientVersion,
-    message_digests: messageDigests.length > 0 ? messageDigests : undefined,
-    screenshot_digests: screenshotDigests.length > 0 ? screenshotDigests : undefined,
-  };
+  const envelope = buildEnvelope(input, reporterId, keyVersion, clientVersion);
 
   let canonicalBytes: Uint8Array;
   try {
@@ -276,31 +301,18 @@ export async function submitContentReport(
     return { ok: false, code: 'unavailable' };
   }
 
-  if (res.ok) {
-    try {
-      const data = await safeJson<{ report_id?: string; status?: string }>(res);
-      return {
-        ok: true,
-        reportId: typeof data.report_id === 'string' ? data.report_id : '',
-        status: typeof data.status === 'string' ? data.status : 'submitted',
-      };
-    } catch {
-      return { ok: false, code: 'unavailable' };
-    }
+  if (!res.ok) {
+    return mapSubmitHttpError(res);
   }
 
-  const body = await parseErrorBody(res);
-  if (res.status === 403 && body.error === 'reporting_suspended') {
+  try {
+    const data = await safeJson<{ report_id?: string; status?: string }>(res);
     return {
-      ok: false,
-      code: 'reporting_suspended',
-      timeoutUntil: typeof body.timeout_until === 'string' ? body.timeout_until : undefined,
+      ok: true,
+      reportId: typeof data.report_id === 'string' ? data.report_id : '',
+      status: typeof data.status === 'string' ? data.status : 'submitted',
     };
+  } catch {
+    return { ok: false, code: 'unavailable' };
   }
-  if (res.status === 409) return { ok: false, code: 'replayed_nonce' };
-  if (res.status === 401) return { ok: false, code: 'invalid_signature' };
-  if (res.status === 413) return { ok: false, code: 'request_too_large' };
-  if (res.status === 429) return { ok: false, code: 'rate_limited' };
-  if (res.status === 400) return { ok: false, code: 'invalid_request' };
-  return { ok: false, code: 'unavailable' };
 }

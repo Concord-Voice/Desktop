@@ -717,13 +717,7 @@ class E2EEService {
    * or a `CryptoKey`.
    */
   async signReportEnvelope(canonicalBytes: Uint8Array): Promise<string> {
-    const signKey = await this.deriveSigningKey();
-    const signature = await crypto.subtle.sign(
-      { name: 'RSA-PSS', saltLength: 32 },
-      signKey,
-      canonicalBytes as BufferSource
-    );
-    return arrayBufferToBase64(signature);
+    return this.signAgeClaim(canonicalBytes);
   }
 
   /**

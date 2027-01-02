@@ -70,6 +70,20 @@ function submitErrorMessage(code: string): string {
   }
 }
 
+function reportTitleFor(target: ReportTarget): string {
+  if (target.contextType === 'server') return 'Report Server';
+  if (target.contextType === 'user') return 'Report User';
+  if (target.contextType === 'dm') return 'Report Conversation';
+  if (target.initialMessageId) return 'Report Message';
+  return 'Report Channel';
+}
+
+function screenshotStatusLabel(status: 'uploading' | 'done' | 'error'): string {
+  if (status === 'uploading') return 'Uploading…';
+  if (status === 'error') return 'Failed';
+  return 'Ready';
+}
+
 const PolicyLink: React.FC = () => (
   <a
     href={COMMUNITY_POLICY_URL}
@@ -228,16 +242,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
 
   if (!isOpen || !target) return null;
 
-  const titleLabel =
-    target.contextType === 'server'
-      ? 'Report Server'
-      : target.contextType === 'user'
-        ? 'Report User'
-        : target.contextType === 'dm'
-          ? 'Report Conversation'
-          : target.initialMessageId
-            ? 'Report Message'
-            : 'Report Channel';
+  const titleLabel = reportTitleFor(target);
 
   return (
     <Modal
@@ -248,7 +253,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
       describedById={disclosureId}
     >
       {submittedId ? (
-        <div className="content-report-success" role="status">
+        <output className="content-report-success">
           <p>
             <strong>Report submitted.</strong> Thank you for helping keep the Concord Voice Network
             safe.
@@ -266,7 +271,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
               Done
             </button>
           </div>
-        </div>
+        </output>
       ) : (
         <form className="content-report-form" onSubmit={handleSubmit}>
           {target.label && (
@@ -334,11 +339,8 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
               )}
 
               {snapshotStatus === 'ready' && snapshots.length > 0 && (
-                <div
-                  className="content-report-evidence-list"
-                  role="group"
-                  aria-label="Snapshotted messages"
-                >
+                <fieldset className="content-report-evidence-list">
+                  <legend className="sr-only">Snapshotted messages</legend>
                   {snapshots.map((msg) => (
                     <label key={msg.messageId} className="content-report-evidence-item">
                       <input
@@ -357,7 +359,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
                       </div>
                     </label>
                   ))}
-                </div>
+                </fieldset>
               )}
 
               {skippedCount > 0 && (
@@ -420,13 +422,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
                 {screenshots.screenshots.map((item) => (
                   <div key={item.id} className="content-report-thumb">
                     <img src={item.previewUrl} alt={item.file.name} />
-                    <span>
-                      {item.status === 'uploading'
-                        ? 'Uploading…'
-                        : item.status === 'error'
-                          ? 'Failed'
-                          : 'Ready'}
-                    </span>
+                    <span>{screenshotStatusLabel(item.status)}</span>
                     <button
                       type="button"
                       className="content-report-thumb-remove"

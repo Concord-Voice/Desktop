@@ -72,4 +72,28 @@ describe('useReportScreenshot', () => {
       expect(onSuspended).toHaveBeenCalledWith('2027-02-01T00:00:00Z');
     });
   });
+
+  it('handles oversized files, quota errors, and clear()', async () => {
+    const onError = vi.fn();
+    vi.spyOn(service, 'uploadReportScreenshot').mockResolvedValue({
+      ok: false,
+      code: 'screenshot_quota_exceeded',
+    });
+    const { result } = renderHook(() => useReportScreenshot({ onError }));
+
+    const huge = new File([new Uint8Array(11 * 1024 * 1024)], 'huge.png', { type: 'image/png' });
+    act(() => {
+      result.current.addFiles([huge, new File(['a'], 'ok.webp', { type: 'image/webp' })]);
+    });
+    expect(onError).toHaveBeenCalledWith('Each screenshot must be under 10 MB.');
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(
+        'Screenshot upload limit reached. Please wait and try again.'
+      );
+    });
+    act(() => {
+      result.current.clear();
+    });
+    expect(result.current.screenshots).toHaveLength(0);
+  });
 });

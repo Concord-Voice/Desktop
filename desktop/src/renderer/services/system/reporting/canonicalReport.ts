@@ -180,7 +180,7 @@ function isLowerUuid(value: string): boolean {
 export function formatCreatedAtUtc(raw: string): string {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
-    throw new Error('invalid created_at');
+    throw new TypeError('invalid created_at');
   }
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
@@ -206,7 +206,7 @@ export function validateMessageEvidence(ev: MessageEvidenceInput): void {
     throw new Error('invalid key_version');
   }
   if (typeof ev.plaintext !== 'string') {
-    throw new Error('invalid plaintext');
+    throw new TypeError('invalid plaintext');
   }
 }
 
@@ -300,7 +300,11 @@ function formatSortedDigests(refs: ReadonlyArray<DigestRef> | undefined): string
   if (!refs || refs.length === 0) {
     return 'none';
   }
-  const sorted = [...refs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sorted = [...refs].sort((a, b) => {
+    if (a.id < b.id) return -1;
+    if (a.id > b.id) return 1;
+    return 0;
+  });
   return sorted.map((ref) => `${ref.id}:${ref.sha256}`).join(',');
 }
 

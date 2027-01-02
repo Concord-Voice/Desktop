@@ -102,6 +102,61 @@ function authorLabelFor(msg: RawWireMessage): string {
   return typeof msg.user_id === 'string' ? msg.user_id.slice(0, 8) : 'Unknown';
 }
 
+function isSnapshotEligibleMessage(msg: RawWireMessage): msg is RawWireMessage & {
+  id: string;
+  user_id: string;
+  created_at: string;
+} {
+  return (
+    msg.message_type !== 'system' &&
+    msg.message_type !== 'call_event' &&
+    typeof msg.id === 'string' &&
+    typeof msg.user_id === 'string' &&
+    typeof msg.created_at === 'string'
+  );
+}
+
+async function snapshotSingleMessage(
+  contextId: string,
+  msg: RawWireMessage
+): Promise<SnapshottedMessage | null> {
+  if (!isSnapshotEligibleMessage(msg)) {
+    return null;
+  }
+  const messageId = msg.id.toLowerCase();
+  const authorId = msg.user_id.toLowerCase();
+  const keyVersion =
+    typeof msg.key_version === 'number' &&
+    Number.isSafeInteger(msg.key_version) &&
+    msg.key_version > 0
+      ? msg.key_version
+      : 1;
+
+  try {
+    const plaintext = await decryptWireMessage(contextId, msg);
+    const createdAt = formatCreatedAtUtc(msg.created_at);
+    const evidence: MessageEvidenceInput = {
+      message_id: messageId,
+      author_id: authorId,
+      created_at: createdAt,
+      key_version: keyVersion,
+      plaintext,
+    };
+    const sha256 = await computeMessageDigest(evidence, (bytes) => e2eeService.sha256Hex(bytes));
+    return Object.freeze({
+      messageId,
+      authorId,
+      authorLabel: authorLabelFor(msg),
+      createdAt,
+      keyVersion,
+      plaintext,
+      sha256,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function captureInitiationSnapshot(
   params: CaptureSnapshotParams
 ): Promise<CaptureSnapshotResult> {
@@ -154,49 +209,10 @@ export async function captureInitiationSnapshot(
     if (params.signal?.aborted) {
       return { ok: false, code: 'unavailable', message: 'Report cancelled.' };
     }
-    if (
-      msg.message_type === 'system' ||
-      msg.message_type === 'call_event' ||
-      typeof msg.id !== 'string' ||
-      typeof msg.user_id !== 'string' ||
-      typeof msg.created_at !== 'string'
-    ) {
-      skippedCount += 1;
-      continue;
-    }
-
-    const messageId = msg.id.toLowerCase();
-    const authorId = msg.user_id.toLowerCase();
-    const keyVersion =
-      typeof msg.key_version === 'number' &&
-      Number.isSafeInteger(msg.key_version) &&
-      msg.key_version > 0
-        ? msg.key_version
-        : 1;
-
-    try {
-      const plaintext = await decryptWireMessage(params.contextId, msg);
-      const createdAt = formatCreatedAtUtc(msg.created_at);
-      const evidence: MessageEvidenceInput = {
-        message_id: messageId,
-        author_id: authorId,
-        created_at: createdAt,
-        key_version: keyVersion,
-        plaintext,
-      };
-      const sha256 = await computeMessageDigest(evidence, (bytes) => e2eeService.sha256Hex(bytes));
-      items.push(
-        Object.freeze({
-          messageId,
-          authorId,
-          authorLabel: authorLabelFor(msg),
-          createdAt,
-          keyVersion,
-          plaintext,
-          sha256,
-        })
-      );
-    } catch {
+    const snap = await snapshotSingleMessage(params.contextId, msg);
+    if (snap) {
+      items.push(snap);
+    } else {
       skippedCount += 1;
     }
   }

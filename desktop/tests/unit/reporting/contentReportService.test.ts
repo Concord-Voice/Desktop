@@ -159,4 +159,64 @@ describe('contentReportService', () => {
       timeoutUntil: undefined,
     });
   });
+
+  it('maps 401, 413, 429, 400, 500 submit errors and handles uninitialized E2EE', async () => {
+    const jsonHeaders = { 'Content-Type': 'application/json' };
+    const input = {
+      contextType: 'server' as const,
+      contextId: CHANNEL_ID,
+      category: 'spam_automation' as const,
+      description: 'Spam',
+      selectedMessages: [],
+      screenshotDigests: [],
+    };
+    vi.spyOn(e2eeService, 'signReportEnvelope').mockResolvedValue('c2ln');
+    vi.spyOn(apiClient, 'apiFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ key_version: 2 }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 401, headers: jsonHeaders }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ key_version: 2 }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 413, headers: jsonHeaders }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ key_version: 2 }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 429, headers: jsonHeaders }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ key_version: 2 }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 400, headers: jsonHeaders }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ key_version: 2 }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 500, headers: jsonHeaders }));
+
+    expect((await submitContentReport(input)).ok).toBe(false);
+    expect(await submitContentReport(input)).toEqual({ ok: false, code: 'request_too_large' });
+    expect(await submitContentReport(input)).toEqual({ ok: false, code: 'rate_limited' });
+    expect(await submitContentReport(input)).toEqual({ ok: false, code: 'invalid_request' });
+    expect(await submitContentReport(input)).toEqual({ ok: false, code: 'unavailable' });
+
+    vi.spyOn(e2eeService, 'isInitialized', 'get').mockReturnValue(false);
+    expect(await submitContentReport(input)).toEqual({ ok: false, code: 'unavailable' });
+  });
+
+  it('handles revoked status and invalid screenshot upload status codes', async () => {
+    const jsonHeaders = { 'Content-Type': 'application/json' };
+    const file = new File(['png'], 'shot.png', { type: 'image/png' });
+    vi.spyOn(apiClient, 'apiFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'revoked' }), { status: 200, headers: jsonHeaders })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 503, headers: jsonHeaders }))
+      .mockResolvedValueOnce(new Response('{}', { status: 413, headers: jsonHeaders }))
+      .mockResolvedValueOnce(new Response('{}', { status: 400, headers: jsonHeaders }));
+
+    expect(await getMyReportingStatus()).toEqual({ ok: true, status: 'revoked' });
+    expect(await getMyReportingStatus()).toEqual({ ok: false, code: 'unavailable' });
+    expect(await uploadReportScreenshot(file)).toEqual({ ok: false, code: 'request_too_large' });
+    expect(await uploadReportScreenshot(file)).toEqual({ ok: false, code: 'invalid_screenshot' });
+  });
 });
