@@ -155,6 +155,43 @@ async function snapshotSingleMessage(
   }
 }
 
+async function fetchSnapshotMessages(
+  params: CaptureSnapshotParams,
+  limit: number
+): Promise<{ ok: true; messages: unknown[] } | { ok: false; message: string }> {
+  let res: Response;
+  try {
+    res = await apiFetch(
+      buildSnapshotPath(params.contextType, params.contextId),
+      { signal: params.signal },
+      { query: { limit: String(limit) } }
+    );
+  } catch {
+    return { ok: false, message: 'Could not load messages for this report.' };
+  }
+
+  if (!res.ok) {
+    return { ok: false, message: `Could not load messages (HTTP ${res.status}).` };
+  }
+
+  let data: unknown;
+  try {
+    data = await safeJson<unknown>(res);
+  } catch {
+    return { ok: false, message: 'Could not read messages for this report.' };
+  }
+
+  if (data === null || typeof data !== 'object') {
+    return { ok: false, message: 'Could not read messages for this report.' };
+  }
+
+  const rawMessagesList = (data as { messages?: unknown }).messages;
+  return {
+    ok: true,
+    messages: Array.isArray(rawMessagesList) ? rawMessagesList.slice(0, limit) : [],
+  };
+}
+
 export async function captureInitiationSnapshot(
   params: CaptureSnapshotParams
 ): Promise<CaptureSnapshotResult> {
@@ -166,55 +203,15 @@ export async function captureInitiationSnapshot(
     };
   }
 
-  const limit = clampLimit(params.limit);
-  let res: Response;
-  try {
-    res = await apiFetch(
-      buildSnapshotPath(params.contextType, params.contextId),
-      { signal: params.signal },
-      { query: { limit: String(limit) } }
-    );
-  } catch {
-    return {
-      ok: false,
-      code: 'unavailable',
-      message: 'Could not load messages for this report.',
-    };
+  const fetched = await fetchSnapshotMessages(params, clampLimit(params.limit));
+  if (!fetched.ok) {
+    return { ok: false, code: 'unavailable', message: fetched.message };
   }
 
-  if (!res.ok) {
-    return {
-      ok: false,
-      code: 'unavailable',
-      message: `Could not load messages (HTTP ${res.status}).`,
-    };
-  }
-
-  let data: unknown;
-  try {
-    data = await safeJson<unknown>(res);
-  } catch {
-    return {
-      ok: false,
-      code: 'unavailable',
-      message: 'Could not read messages for this report.',
-    };
-  }
-
-  if (data === null || typeof data !== 'object') {
-    return {
-      ok: false,
-      code: 'unavailable',
-      message: 'Could not read messages for this report.',
-    };
-  }
-
-  const rawMessagesList = (data as { messages?: unknown }).messages;
-  const rawMessages = Array.isArray(rawMessagesList) ? rawMessagesList.slice(0, limit) : [];
   const items: SnapshottedMessage[] = [];
   let skippedCount = 0;
 
-  for (const msg of rawMessages) {
+  for (const msg of fetched.messages) {
     if (params.signal?.aborted) {
       return { ok: false, code: 'unavailable', message: 'Report cancelled.' };
     }
