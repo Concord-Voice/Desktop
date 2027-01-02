@@ -131,9 +131,8 @@ const VaultConflictControls: React.FC<VaultConflictControlsProps> = ({
 }) => {
   const cancelLabel = pendingTransitionFrom === 'start_fresh' ? 'Stay on Start Fresh' : 'Cancel';
   return (
-    <div
+    <section
       className="connection-vault-conflict"
-      role="region"
       aria-label="Resolve connection backup conflict"
       data-testid="connection-vault-conflict"
     >
@@ -177,7 +176,7 @@ const VaultConflictControls: React.FC<VaultConflictControlsProps> = ({
           {cancelLabel}
         </button>
       )}
-    </div>
+    </section>
   );
 };
 
@@ -206,7 +205,7 @@ const RestoreSyncControls: React.FC<RestoreSyncControlsProps> = ({
   onCancelRemove,
   onConfirmRemove,
 }) => {
-  const handleConfirmKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleConfirmKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'Escape') {
       event.stopPropagation();
       event.preventDefault();
@@ -248,12 +247,10 @@ const RestoreSyncControls: React.FC<RestoreSyncControlsProps> = ({
         </button>
       )}
       {confirmRemove && (
-        <div
+        <fieldset
           className="connection-vault-confirm"
-          role="group"
           aria-label="Confirm remove cloud connection backup"
           data-testid="connection-vault-confirm-remove"
-          onKeyDown={handleConfirmKeyDown}
         >
           <span>
             Remove the encrypted backup from Concord Voice and switch this device to Start Fresh?
@@ -264,14 +261,21 @@ const RestoreSyncControls: React.FC<RestoreSyncControlsProps> = ({
             type="button"
             className="connection-btn connection-btn--danger"
             disabled={isBusy}
+            onKeyDown={handleConfirmKeyDown}
             onClick={onConfirmRemove}
           >
             Confirm remove
           </button>
-          <button type="button" className="connection-btn" autoFocus onClick={onCancelRemove}>
+          <button
+            type="button"
+            className="connection-btn"
+            autoFocus
+            onKeyDown={handleConfirmKeyDown}
+            onClick={onCancelRemove}
+          >
             Cancel
           </button>
-        </div>
+        </fieldset>
       )}
     </div>
   );
@@ -443,11 +447,7 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
           {errorMessage}
         </p>
       )}
-      {infoMessage && (
-        <p className="connection-vault-privacy" role="status">
-          {infoMessage}
-        </p>
-      )}
+      {infoMessage && <output className="connection-vault-privacy">{infoMessage}</output>}
 
       {status === 'conflict' && (
         <VaultConflictControls

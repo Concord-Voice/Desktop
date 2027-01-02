@@ -152,7 +152,8 @@ describe('ConnectionsManager (Desktop#88)', () => {
     );
     expect(clearSignIn).not.toHaveBeenCalled();
     const confirmGroup = screen.getByTestId(`connection-confirm-clear-sign-in-${SELF_HOST_ID}`);
-    fireEvent.keyDown(confirmGroup, { key: 'Escape' });
+    expect(confirmGroup.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
     expect(clearSignIn).not.toHaveBeenCalled();
 
     fireEvent.click(

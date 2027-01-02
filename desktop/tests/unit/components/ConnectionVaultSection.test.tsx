@@ -142,7 +142,7 @@ describe('ConnectionVaultSection', () => {
     fireEvent.click(screen.getByRole('button', { name: /Remove cloud backup/i }));
     const confirmGroup = screen.getByTestId('connection-vault-confirm-remove');
     expect(confirmGroup.contains(document.activeElement)).toBe(true);
-    fireEvent.keyDown(confirmGroup, { key: 'Escape' });
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
     expect(parentKeyDown).not.toHaveBeenCalled();
     expect(screen.queryByTestId('connection-vault-confirm-remove')).toBeNull();
 

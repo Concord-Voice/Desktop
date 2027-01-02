@@ -276,7 +276,7 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
     setTimeout(() => clearSignInButtonRef.current?.focus(), 0);
   };
 
-  const handleClearConfirmKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleClearConfirmKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'Escape') {
       // Keep Escape inside the inline confirmation without closing the Settings <dialog>.
       event.stopPropagation();
@@ -353,12 +353,10 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
       )}
 
       {confirmingClearSignIn && (
-        <div
+        <fieldset
           className="connection-vault-confirm"
-          role="group"
           aria-label={`Confirm clear remembered sign-in for ${targetDesc}`}
           data-testid={`connection-confirm-clear-sign-in-${entry.serviceId}`}
-          onKeyDown={handleClearConfirmKeyDown}
         >
           <span>
             Clear remembered sign-in and revoke this device&apos;s session for {title}? The server
@@ -368,6 +366,7 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
             type="button"
             className="connection-btn connection-btn--danger"
             disabled={isBusy}
+            onKeyDown={handleClearConfirmKeyDown}
             onClick={() => {
               setConfirmingClearSignIn(false);
               onClearSignIn(entry.serviceId);
@@ -375,10 +374,16 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
           >
             Confirm clear sign-in
           </button>
-          <button type="button" className="connection-btn" autoFocus onClick={cancelClearSignIn}>
+          <button
+            type="button"
+            className="connection-btn"
+            autoFocus
+            onKeyDown={handleClearConfirmKeyDown}
+            onClick={cancelClearSignIn}
+          >
             Cancel
           </button>
-        </div>
+        </fieldset>
       )}
 
       <div className="connection-card-actions">

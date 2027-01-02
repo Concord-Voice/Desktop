@@ -274,6 +274,13 @@
   gap: 8px;
 }
 
+fieldset.connection-vault-confirm {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
 .connection-vault-restorable {
   display: flex;
   flex-direction: column;
