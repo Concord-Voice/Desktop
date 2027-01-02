@@ -196,4 +196,36 @@ describe('useSubscription (#1304, #2033)', () => {
     });
     await waitFor(() => expect(call).toBe(2));
   });
+
+  it('exposes codePlan for bundled code-sourced grants and drops unknown plans', async () => {
+    server.use(
+      http.get(STATUS_PATH, () =>
+        HttpResponse.json({
+          tier: 'premium',
+          status: 'active',
+          source: 'code',
+          billing: 'available',
+          code: { current_period_end: '2027-03-02T00:00:00Z', plan: 'hypersonic_mach1' },
+          boost_slot: { slot_id: 'slot-1', tier: 'mach1' },
+        })
+      )
+    );
+    const { result } = renderHook(() => useSubscription());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.codePlan).toBe('hypersonic_mach1');
+    expect(result.current.boostSlot).toEqual({ slot_id: 'slot-1', tier: 'mach1' });
+
+    server.use(
+      http.get(STATUS_PATH, () =>
+        HttpResponse.json({
+          tier: 'premium',
+          status: 'active',
+          source: 'code',
+          code: { current_period_end: '2027-03-02T00:00:00Z', plan: 'unknown_future_plan' },
+        })
+      )
+    );
+    act(() => result.current.refetch());
+    await waitFor(() => expect(result.current.codePlan).toBeUndefined());
+  });
 });

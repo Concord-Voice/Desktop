@@ -819,7 +819,7 @@ const CodeState: React.FC<{ info: SubscriptionInfo; shellNote: React.ReactNode }
   const expiry = formatExpiry(info.expiry);
   return (
     <>
-      <PlanHeader name={tierDisplayName(info.tier)}>
+      <PlanHeader name={planDisplayName(info.codePlan) ?? tierDisplayName(info.tier)}>
         <StateWord icon={Ticket}>{sourceDisplay('code')}</StateWord>
       </PlanHeader>
       <div className="subscription-plan-details">
@@ -1062,7 +1062,8 @@ const PlanCard: React.FC<PlanCardProps> = ({ info }) => {
   const squadronCapacity = resolveSquadronCapacity(plans, info.stripe);
   const showSquadronRoster = !pending && isSquadron && info.billing === 'available';
   const showSeatWell = !pending && !isSquadron && info.stripe && info.seat?.role === 'payer';
-  const showBoostWell = !pending && info.stripe && info.boostSlot !== undefined;
+  const showBoostWell =
+    !pending && info.boostSlot !== undefined && Boolean(info.stripe || info.source === 'code');
 
   return (
     <div

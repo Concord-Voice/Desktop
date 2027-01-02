@@ -34,6 +34,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 Fixes stale communities, direct messages, and notifications remaining in the shared presentation index after signing out of a connection. Channel notification clicks now open the notified channel, and MFA Hardened Mode stays off when phone verification is disabled.
 
+### Added
+
+- **Billing:** Subscription settings now display the specific plan name (such as Hypersonic (Mach 1)) and included server-boost slot controls for bundled code-sourced subscriptions.
+
 ### Fixed
 
 - **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and Remember Me refresh failures), while preserving entries across token refreshes and cancelled navigations.
