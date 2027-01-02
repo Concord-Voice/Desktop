@@ -85,7 +85,7 @@ export function updateClientGlobalPreferences(rawPatch: unknown):
     nextPatch[store] = { ...fields };
   }
   for (const [store, fields] of Object.entries(validated)) {
-    nextPatch[store] = { ...(nextPatch[store] ?? {}), ...fields };
+    nextPatch[store] = nextPatch[store] ? { ...nextPatch[store], ...fields } : { ...fields };
   }
   const nextDoc: ClientGlobalPreferencesV1 = {
     schemaVersion: 1,

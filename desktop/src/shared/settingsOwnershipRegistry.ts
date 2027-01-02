@@ -8,7 +8,6 @@
 
 import {
   DEFAULT_SERVICE_PREFERENCES_V1,
-  type ServicePreferencesDocumentV1,
   type ServicePreferencesValuesV1,
 } from './servicePreferencesTypes';
 
@@ -16,7 +15,7 @@ export {
   DEFAULT_SERVICE_PREFERENCES_V1,
   type ServicePreferencesDocumentV1,
   type ServicePreferencesValuesV1,
-};
+} from './servicePreferencesTypes';
 
 export type SettingOwnershipScope = 'client-global' | 'service-account' | 'authoritative-account';
 
@@ -78,30 +77,21 @@ export const COPY_EXCLUDED_CATEGORIES: readonly string[] = Object.freeze([
   'Server-specific entity IDs (folders, mutes, exclusions, participant volumes)',
 ]);
 
-function entry(
-  section: SettingsSectionId,
-  subsection: string,
-  store: string,
-  field: string,
-  scope: SettingOwnershipScope,
-  copyEligible: boolean,
-  hydrationAuthority: SettingHydrationAuthority,
-  privilegedEffect: boolean,
-  description: string
-): SettingOwnershipEntry {
+type EntryMeta = Omit<SettingOwnershipEntry, 'id' | 'schemaVersion' | 'field' | 'description'>;
+
+function entry(spec: Omit<SettingOwnershipEntry, 'id' | 'schemaVersion'>): SettingOwnershipEntry {
   return Object.freeze({
-    id: `${store}.${field}`,
-    section,
-    subsection,
-    store,
-    field,
-    scope,
-    copyEligible,
-    hydrationAuthority,
-    privilegedEffect,
+    id: `${spec.store}.${spec.field}`,
+    ...spec,
     schemaVersion: 1 as const,
-    description,
   });
+}
+
+function scopedFields(
+  meta: EntryMeta,
+  fields: readonly (readonly [string, string])[]
+): SettingOwnershipEntry[] {
+  return fields.map(([field, description]) => entry({ ...meta, field, description }));
 }
 
 function clientGlobalFields(
@@ -111,18 +101,17 @@ function clientGlobalFields(
   fields: readonly (readonly [string, string])[],
   privilegedEffect = false
 ): SettingOwnershipEntry[] {
-  return fields.map(([field, desc]) =>
-    entry(
+  return scopedFields(
+    {
       section,
       subsection,
       store,
-      field,
-      'client-global',
-      false,
-      'client-global-file',
+      scope: 'client-global',
+      copyEligible: false,
+      hydrationAuthority: 'client-global-file',
       privilegedEffect,
-      desc
-    )
+    },
+    fields
   );
 }
 
@@ -158,53 +147,55 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
     ['serverBarHeight', 'Server bar vertical height'],
     ['folderBarHeight', 'Folder bar vertical height'],
   ]),
-  entry(
-    'appearance',
-    'color-scheme',
-    'servicePreferences',
-    'accountColorScheme',
-    'service-account',
-    true,
-    'service-prefs-file',
-    false,
-    'Per-account profile decoration color_scheme (decoupled from global app theme)'
-  ),
-  entry(
-    'appearance',
-    'layout',
-    'layoutStore',
-    'serverFolders',
-    'service-account',
-    false,
-    'service-encrypted-sync',
-    false,
-    'Service-scoped server folder groupings referencing service entity IDs'
-  ),
-  entry(
-    'appearance',
-    'layout',
-    'layoutStore',
-    'serverOrder',
-    'service-account',
-    false,
-    'service-encrypted-sync',
-    false,
-    'Service-scoped server ordering referencing service entity IDs'
+  entry({
+    section: 'appearance',
+    subsection: 'color-scheme',
+    store: 'servicePreferences',
+    field: 'accountColorScheme',
+    scope: 'service-account',
+    copyEligible: true,
+    hydrationAuthority: 'service-prefs-file',
+    privilegedEffect: false,
+    description: 'Per-account profile decoration color_scheme (decoupled from global app theme)',
+  }),
+  ...scopedFields(
+    {
+      section: 'appearance',
+      subsection: 'layout',
+      store: 'layoutStore',
+      scope: 'service-account',
+      copyEligible: false,
+      hydrationAuthority: 'service-encrypted-sync',
+      privilegedEffect: false,
+    },
+    [
+      ['serverFolders', 'Service-scoped server folder groupings referencing service entity IDs'],
+      ['serverOrder', 'Service-scoped server ordering referencing service entity IDs'],
+    ]
   ),
 
   // ── Privacy (mixed) ────────────────────────────────────────────────────────
-  entry(
-    'privacy',
-    'privacy-settings',
-    'draftSettingsStore',
-    'contentProtection',
-    'client-global',
-    false,
-    'device-local',
-    true,
-    'OS window screen-capture protection (privileged device-local control)'
-  ),
-  ...(
+  entry({
+    section: 'privacy',
+    subsection: 'privacy-settings',
+    store: 'draftSettingsStore',
+    field: 'contentProtection',
+    scope: 'client-global',
+    copyEligible: false,
+    hydrationAuthority: 'device-local',
+    privilegedEffect: true,
+    description: 'OS window screen-capture protection (privileged device-local control)',
+  }),
+  ...scopedFields(
+    {
+      section: 'privacy',
+      subsection: 'privacy-settings',
+      store: 'privacyStore.settings',
+      scope: 'service-account',
+      copyEligible: true,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: false,
+    },
     [
       ['messagesFriendsOnly', 'Allow DMs from friends'],
       ['messagesServerMembers', 'Allow DMs from mutual server members'],
@@ -220,21 +211,18 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       ['requireAuthBeforePurge', 'Require step-up auth before DM/group purge'],
       ['allowFriendRequestsFrom', 'Who may send friend requests'],
       ['nsfwAccessEnabled', 'Opt-in for NSFW channels/listings (requires age eligibility)'],
-    ] as const
-  ).map(([field, desc]) =>
-    entry(
-      'privacy',
-      'privacy-settings',
-      'privacyStore.settings',
-      field,
-      'service-account',
-      true,
-      'service-api',
-      false,
-      desc
-    )
+    ]
   ),
-  ...(
+  ...scopedFields(
+    {
+      section: 'privacy',
+      subsection: 'presence-settings',
+      store: 'richPresenceStore.settings',
+      scope: 'service-account',
+      copyEligible: true,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: false,
+    },
     [
       ['masterEnabled', 'Master rich presence broadcast toggle'],
       ['serverVoiceTier', 'Voice channel presence visibility tier'],
@@ -242,84 +230,62 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       ['privateCallTier', 'Private call presence visibility tier'],
       ['privateCallShowDetails', 'Include details in private call presence'],
       ['customTextTier', 'Custom status text visibility tier'],
-    ] as const
-  ).map(([field, desc]) =>
-    entry(
-      'privacy',
-      'presence-settings',
-      'richPresenceStore.settings',
-      field,
-      'service-account',
-      true,
-      'service-api',
-      false,
-      desc
-    )
+    ]
   ),
-  entry(
-    'privacy',
-    'presence-settings',
-    'richPresenceStore.settings',
-    'customText',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Account-authored custom status text (not copied across profiles)'
+  ...scopedFields(
+    {
+      section: 'privacy',
+      subsection: 'presence-settings',
+      store: 'richPresenceStore.settings',
+      scope: 'service-account',
+      copyEligible: false,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: false,
+    },
+    [
+      ['customText', 'Account-authored custom status text (not copied across profiles)'],
+      ['customTextEmoji', 'Account-authored custom status emoji (not copied across profiles)'],
+    ]
   ),
-  entry(
-    'privacy',
-    'presence-settings',
-    'richPresenceStore.settings',
-    'customTextEmoji',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Account-authored custom status emoji (not copied across profiles)'
-  ),
-  entry(
-    'privacy',
-    'presence-settings',
-    'presenceOverrideStore',
-    'excludedUserIds',
-    'service-account',
-    false,
-    'service-encrypted-sync',
-    false,
-    'Per-service user IDs excluded from presence updates'
-  ),
-  ...(
+  entry({
+    section: 'privacy',
+    subsection: 'presence-settings',
+    store: 'presenceOverrideStore',
+    field: 'excludedUserIds',
+    scope: 'service-account',
+    copyEligible: false,
+    hydrationAuthority: 'service-encrypted-sync',
+    privilegedEffect: false,
+    description: 'Per-service user IDs excluded from presence updates',
+  }),
+  ...scopedFields(
+    {
+      section: 'privacy',
+      subsection: 'privacy-settings',
+      store: 'linkPreviewStore.policy',
+      scope: 'service-account',
+      copyEligible: true,
+      hydrationAuthority: 'service-encrypted-sync',
+      privilegedEffect: false,
+    },
     [
       ['mode', 'Link preview fetching mode'],
       ['stripTrackingParams', 'Strip tracking query parameters from link previews'],
       ['allowDomains', 'Explicit link preview allowlist domains'],
       ['denyDomains', 'Explicit link preview denylist domains'],
-    ] as const
-  ).map(([field, desc]) =>
-    entry(
-      'privacy',
-      'privacy-settings',
-      'linkPreviewStore.policy',
-      field,
-      'service-account',
-      true,
-      'service-encrypted-sync',
-      false,
-      desc
-    )
+    ]
   ),
-  entry(
-    'privacy',
-    'presence-history',
-    'activityHistory',
-    'activityHistoryEnabled',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Server-owned activity history retention consent'
-  ),
+  entry({
+    section: 'privacy',
+    subsection: 'presence-history',
+    store: 'activityHistory',
+    field: 'activityHistoryEnabled',
+    scope: 'service-account',
+    copyEligible: false,
+    hydrationAuthority: 'service-api',
+    privilegedEffect: false,
+    description: 'Server-owned activity history retention consent',
+  }),
 
   // ── Account (authoritative service/account data) ───────────────────────────
   ...(
@@ -334,18 +300,18 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       ['nsfw-content', 'ageVerification', 'Service-specific age assurance status'],
       ['account-erasure', 'accountErasure', 'Destructive account erasure on the owning service'],
     ] as const
-  ).map(([subsection, field, desc]) =>
-    entry(
-      'account',
+  ).map(([subsection, field, description]) =>
+    entry({
+      section: 'account',
       subsection,
-      'accountAuthority',
+      store: 'accountAuthority',
       field,
-      'authoritative-account',
-      false,
-      'service-api',
-      field === 'accountErasure' || field === 'cvnetSubscription',
-      desc
-    )
+      scope: 'authoritative-account',
+      copyEligible: false,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: field === 'accountErasure' || field === 'cvnetSubscription',
+      description,
+    })
   ),
 
   // ── Security (authoritative service/account data) ──────────────────────────
@@ -358,22 +324,31 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       ['past-sessions', 'pastSessions', 'Historical revoked sessions on the owning service'],
       ['active-sessions', 'revocationMode', 'Simple vs secure session revocation policy'],
     ] as const
-  ).map(([subsection, field, desc]) =>
-    entry(
-      'security',
+  ).map(([subsection, field, description]) =>
+    entry({
+      section: 'security',
       subsection,
-      'securityAuthority',
+      store: 'securityAuthority',
       field,
-      'authoritative-account',
-      false,
-      'service-api',
-      true,
-      desc
-    )
+      scope: 'authoritative-account',
+      copyEligible: false,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: true,
+      description,
+    })
   ),
 
   // ── Connections (device-local / authoritative trust state) ─────────────────
-  ...(
+  ...scopedFields(
+    {
+      section: 'connections',
+      subsection: 'self-hosted-connections',
+      store: 'connectionTrust',
+      scope: 'authoritative-account',
+      copyEligible: false,
+      hydrationAuthority: 'device-local',
+      privilegedEffect: true,
+    },
     [
       ['connectionVaultDeviceMode', 'Per-(CVNet, account) Restore / Start Fresh mode'],
       ['credentialsAndTokens', 'OS keychain refresh tokens and session secrets'],
@@ -382,19 +357,7 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       ['endpointApprovals', 'Device-local endpoint and private-address approvals'],
       ['tlsExceptions', 'Device-local TLS trust state'],
       ['connectionDirectory', 'Approved self-hosted connection catalog'],
-    ] as const
-  ).map(([field, desc]) =>
-    entry(
-      'connections',
-      'self-hosted-connections',
-      'connectionTrust',
-      field,
-      'authoritative-account',
-      false,
-      'device-local',
-      true,
-      desc
-    )
+    ]
   ),
 
   // ── Notifications (mixed) ──────────────────────────────────────────────────
@@ -422,38 +385,21 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
     ['quietHoursStart', 'Quiet hours start time (HH:MM)'],
     ['quietHoursEnd', 'Quiet hours end time (HH:MM)'],
   ]),
-  entry(
-    'notifications',
-    'desktop-notifications',
-    'notificationPrefsStore',
-    'mutedServers',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Per-service server mute map keyed by service entity ID'
-  ),
-  entry(
-    'notifications',
-    'desktop-notifications',
-    'notificationPrefsStore',
-    'mutedChannels',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Per-service channel mute map keyed by service entity ID'
-  ),
-  entry(
-    'notifications',
-    'desktop-notifications',
-    'notificationPrefsStore',
-    'mutedDMs',
-    'service-account',
-    false,
-    'service-api',
-    false,
-    'Per-service DM mute map keyed by service entity ID'
+  ...scopedFields(
+    {
+      section: 'notifications',
+      subsection: 'desktop-notifications',
+      store: 'notificationPrefsStore',
+      scope: 'service-account',
+      copyEligible: false,
+      hydrationAuthority: 'service-api',
+      privilegedEffect: false,
+    },
+    [
+      ['mutedServers', 'Per-service server mute map keyed by service entity ID'],
+      ['mutedChannels', 'Per-service channel mute map keyed by service entity ID'],
+      ['mutedDMs', 'Per-service DM mute map keyed by service entity ID'],
+    ]
   ),
 
   // ── Voice & Video (client/device-wide + composite-owner volumes) ───────────
@@ -480,38 +426,30 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
     ['networkType', 'Network type hint for voice pipeline'],
     ['packetLossWarningThreshold', 'Packet loss warning threshold'],
   ]),
-  entry(
-    'voice',
-    'audio-config',
-    'audioSettingsStore',
-    'perParticipantVolume',
-    'service-account',
-    false,
-    'device-local',
-    false,
-    'Composite-owner namespaced per-participant output volume overrides'
-  ),
-  entry(
-    'voice',
-    'audio-config',
-    'audioSettingsStore',
-    'previousParticipantVolume',
-    'service-account',
-    false,
-    'device-local',
-    false,
-    'Composite-owner namespaced pre-mute participant volume restore hints'
-  ),
-  entry(
-    'voice',
-    'audio-config',
-    'audioSettingsStore',
-    'perScreenShareVolume',
-    'service-account',
-    false,
-    'device-local',
-    false,
-    'Composite-owner namespaced per-sharer screen-share audio volume overrides'
+  ...scopedFields(
+    {
+      section: 'voice',
+      subsection: 'audio-config',
+      store: 'audioSettingsStore',
+      scope: 'service-account',
+      copyEligible: false,
+      hydrationAuthority: 'device-local',
+      privilegedEffect: false,
+    },
+    [
+      [
+        'perParticipantVolume',
+        'Composite-owner namespaced per-participant output volume overrides',
+      ],
+      [
+        'previousParticipantVolume',
+        'Composite-owner namespaced pre-mute participant volume restore hints',
+      ],
+      [
+        'perScreenShareVolume',
+        'Composite-owner namespaced per-sharer screen-share audio volume overrides',
+      ],
+    ]
   ),
   ...clientGlobalFields('voice', 'video-screen', 'videoSettingsStore', [
     ['videoAdvancedMode', 'Video advanced mode toggle'],

@@ -5,6 +5,8 @@
 // (statically imported by `resetService.ts`) never pulls the full Settings ownership
 // metadata registry into the initial web bundle.
 
+export type PresenceTier = 0 | 1 | 2;
+
 export interface ServicePreferencesValuesV1 {
   readonly accountColorScheme: string | null;
   readonly privacy: {
@@ -25,11 +27,11 @@ export interface ServicePreferencesValuesV1 {
   };
   readonly presence: {
     readonly masterEnabled: boolean;
-    readonly serverVoiceTier: 0 | 1 | 2;
+    readonly serverVoiceTier: PresenceTier;
     readonly serverVoiceShowDetails: boolean;
-    readonly privateCallTier: 0 | 1 | 2;
+    readonly privateCallTier: PresenceTier;
     readonly privateCallShowDetails: boolean;
-    readonly customTextTier: 0 | 1 | 2;
+    readonly customTextTier: PresenceTier;
   };
   readonly linkPreview: {
     readonly mode: 'deny_all' | 'allow_exceptions' | 'deny_exceptions' | 'allow_all';

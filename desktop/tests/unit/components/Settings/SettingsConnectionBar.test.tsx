@@ -146,4 +146,37 @@ describe('SettingsConnectionBar & CopySettingsModal (Self-Hosted#113)', () => {
       )
     );
   });
+
+  it('surfaces preview/apply errors and closes CopySettingsModal on Escape', async () => {
+    mockPreviewCopy.mockResolvedValueOnce({ status: 'rejected' });
+    render(<SettingsConnectionBar activeSection="privacy" />);
+    fireEvent.click(await screen.findByTestId('settings-copy-from-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Could not preview settings from that connection/i
+    );
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('copy-settings-modal')).toBeNull());
+
+    mockPreviewCopy.mockRejectedValueOnce(new Error('network fail'));
+    fireEvent.click(await screen.findByTestId('settings-copy-from-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Could not preview settings from that connection/i
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    mockApplyCopy.mockResolvedValueOnce({ status: 'rejected', detail: 'Copy blocked by policy.' });
+    fireEvent.click(await screen.findByTestId('settings-copy-from-btn'));
+    await screen.findByTestId('copy-settings-direction');
+    fireEvent.change(screen.getByLabelText(/Resolution for privacy\.searchableByEmail/i), {
+      target: { value: 'skip' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Apply one-time copy/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Copy blocked by policy.');
+
+    mockApplyCopy.mockRejectedValueOnce(new Error('ipc crash'));
+    fireEvent.click(screen.getByRole('button', { name: /Apply one-time copy/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Could not copy settings\. Neither profile was changed\./i
+    );
+  });
 });
