@@ -163,6 +163,35 @@ const MemberScopeToggle: React.FC<{
   </fieldset>
 );
 
+const CompactMemberScopeButton: React.FC<{
+  id: string;
+  scope: 'channel' | 'all';
+  onChange: (scope: 'channel' | 'all') => void;
+}> = ({ id, scope, onChange }) => {
+  const isChannel = scope === 'channel';
+  return (
+    <button
+      id={id}
+      type="button"
+      className={`member-compact-trigger member-scope-trigger${
+        isChannel ? '' : ' member-scope-trigger--all'
+      }`}
+      aria-pressed={!isChannel}
+      aria-label={
+        isChannel
+          ? 'Showing channel members — switch to all server members'
+          : 'Showing all server members — switch to channel members'
+      }
+      title={
+        isChannel ? 'Channel members (click for all)' : 'All server members (click for channel)'
+      }
+      onClick={() => onChange(isChannel ? 'all' : 'channel')}
+    >
+      {isChannel ? <Eye size={20} aria-hidden="true" /> : <Users size={20} aria-hidden="true" />}
+    </button>
+  );
+};
+
 const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
   const activeServerId = useServerStore((state) => state.activeServerId);
   const activeChannelId = useChannelStore((state) => state.activeChannelId);
@@ -518,31 +547,11 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
 
       {/* Search & Scope Toggle */}
       {compact && canFilterByChannel && (
-        <button
+        <CompactMemberScopeButton
           id={`${compactTriggerId}-member-scope`}
-          type="button"
-          className={`member-compact-trigger member-scope-trigger${
-            memberListScope === 'all' ? ' member-scope-trigger--all' : ''
-          }`}
-          aria-pressed={memberListScope === 'all'}
-          aria-label={
-            memberListScope === 'channel'
-              ? 'Showing channel members — switch to all server members'
-              : 'Showing all server members — switch to channel members'
-          }
-          title={
-            memberListScope === 'channel'
-              ? 'Channel members (click for all)'
-              : 'All server members (click for channel)'
-          }
-          onClick={() => setMemberListScope(memberListScope === 'channel' ? 'all' : 'channel')}
-        >
-          {memberListScope === 'channel' ? (
-            <Eye size={20} aria-hidden="true" />
-          ) : (
-            <Users size={20} aria-hidden="true" />
-          )}
-        </button>
+          scope={memberListScope}
+          onChange={setMemberListScope}
+        />
       )}
       {compact && displayedMembers.length > 0 && (
         <>
