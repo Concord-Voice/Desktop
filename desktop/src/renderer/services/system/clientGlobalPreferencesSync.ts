@@ -44,6 +44,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
 let applyingRemote = false;
 let unsubscribeBroadcast: (() => void) | null = null;
 let unsubscribeOpenSection: (() => void) | null = null;
+let unsubscribeStores: (() => void)[] = [];
 
 function isSnapshot(value: unknown): value is ClientGlobalPreferencesV1 {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -167,6 +168,20 @@ export function startClientGlobalPreferencesListener(): () => void {
       useSettingsOverlayStore.getState().openSettings('app');
     });
   }
+  const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+    if (applyingRemote) return;
+    const patch: Record<string, Record<string, unknown>> = {};
+    if (state.appearance !== prev.appearance) {
+      patch['settingsStore.appearance'] = { ...state.appearance };
+    }
+    if (state.clientBehavior !== prev.clientBehavior) {
+      patch['settingsStore.clientBehavior'] = { ...state.clientBehavior };
+    }
+    if (Object.keys(patch).length > 0 && validateClientGlobalPatch(patch)) {
+      void pushClientGlobalPatch(patch);
+    }
+  });
+  unsubscribeStores.push(unsubSettings);
   return () => stopClientGlobalPreferencesListener();
 }
 
@@ -179,6 +194,10 @@ export function stopClientGlobalPreferencesListener(): void {
     unsubscribeOpenSection();
     unsubscribeOpenSection = null;
   }
+  for (const unsub of unsubscribeStores) {
+    unsub();
+  }
+  unsubscribeStores = [];
 }
 
 export function _resetClientGlobalPreferencesSyncForTesting(): void {

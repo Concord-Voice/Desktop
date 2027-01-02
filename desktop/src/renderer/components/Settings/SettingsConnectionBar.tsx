@@ -33,6 +33,7 @@ function entryLabel(entry: {
 export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ activeSection }) => {
   const catalog = useConnectionsCatalog();
   const [copyOpen, setCopyOpen] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const serviceDescriptor = useClientConfigStore((s) => s.serviceDescriptor);
   const sectionScope = SECTION_SCOPE_SUMMARY[activeSection];
 
@@ -54,17 +55,25 @@ export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ ac
     );
   }
 
-  const handleSwitch = (targetServiceId: string) => {
+  const handleSwitch = async (targetServiceId: string) => {
     if (!targetServiceId || targetServiceId === activeId) return;
-    // Fence any in-flight reads and pending drafts for the outgoing owner BEFORE routing.
-    useServicePreferencesStore.getState().beginOwnerSwitch();
-    useDraftSettingsStore.getState().revert();
+    setSwitchError(null);
     const switchFn = globalThis.electron?.preferences?.switchSettingsConnection;
-    if (typeof switchFn === 'function') {
-      void switchFn(targetServiceId, activeSection);
+    if (typeof switchFn !== 'function') {
+      void catalog.openConnection(targetServiceId);
       return;
     }
-    void catalog.openConnection(targetServiceId);
+    try {
+      const ok = await switchFn(targetServiceId, activeSection);
+      if (!ok) {
+        setSwitchError('Could not switch to that connection. Your unsaved changes are still here.');
+        return;
+      }
+      useServicePreferencesStore.getState().beginOwnerSwitch();
+      useDraftSettingsStore.getState().revert();
+    } catch {
+      setSwitchError('Could not switch to that connection. Your unsaved changes are still here.');
+    }
   };
 
   const targetConstraints = {
@@ -82,13 +91,16 @@ export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ ac
           id="settings-connection-select"
           aria-label="Settings connection profile"
           value={activeEntry.serviceId}
-          onChange={(e) => handleSwitch(e.target.value)}
+          onChange={(e) => void handleSwitch(e.target.value)}
         >
-          {catalog.entries.map((entry) => (
-            <option key={entry.serviceId} value={entry.serviceId}>
-              {entryLabel(entry)} ({entry.origin})
-            </option>
-          ))}
+          {catalog.entries.map((entry) => {
+            const unavailable = !entry.isLive && entry.serviceId !== activeEntry.serviceId;
+            return (
+              <option key={entry.serviceId} value={entry.serviceId} disabled={unavailable}>
+                {entryLabel(entry)} ({entry.origin}){unavailable ? ' — not connected' : ''}
+              </option>
+            );
+          })}
         </select>
         {sectionScope === 'mixed' && <SettingScopeBadge scope="connection" />}
         {otherEntries.length > 0 && !copyOpen && (
@@ -102,6 +114,12 @@ export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ ac
           </button>
         )}
       </div>
+
+      {switchError && (
+        <p className="settings-error-banner" role="alert">
+          {switchError}
+        </p>
+      )}
 
       {copyOpen && (
         <CopySettingsModal

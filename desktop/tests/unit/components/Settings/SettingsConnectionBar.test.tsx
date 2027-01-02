@@ -107,12 +107,25 @@ describe('SettingsConnectionBar & CopySettingsModal (Self-Hosted#113)', () => {
     const beforeGen = useServicePreferencesStore.getState().ownerGeneration;
     fireEvent.change(select, { target: { value: 'selfhost-1111111111111111' } });
 
-    expect(useServicePreferencesStore.getState().ownerGeneration).toBe(beforeGen + 1);
-    expect(revertSpy).toHaveBeenCalled();
-    expect(mockSwitchSettingsConnection).toHaveBeenCalledWith(
-      'selfhost-1111111111111111',
-      'privacy'
+    await waitFor(() => {
+      expect(mockSwitchSettingsConnection).toHaveBeenCalledWith(
+        'selfhost-1111111111111111',
+        'privacy'
+      );
+      expect(useServicePreferencesStore.getState().ownerGeneration).toBe(beforeGen + 1);
+      expect(revertSpy).toHaveBeenCalled();
+    });
+
+    // Rejected switch must preserve pending drafts and show an alert error.
+    revertSpy.mockClear();
+    mockSwitchSettingsConnection.mockResolvedValueOnce(false);
+    const genBeforeReject = useServicePreferencesStore.getState().ownerGeneration;
+    fireEvent.change(select, { target: { value: 'selfhost-1111111111111111' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Could not switch to that connection/i
     );
+    expect(useServicePreferencesStore.getState().ownerGeneration).toBe(genBeforeReject);
+    expect(revertSpy).not.toHaveBeenCalled();
 
     rerender(<SettingsConnectionBar activeSection="voice" />);
     expect(await screen.findByTestId('settings-global-notice')).toHaveTextContent(

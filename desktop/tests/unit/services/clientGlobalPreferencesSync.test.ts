@@ -192,6 +192,14 @@ describe('clientGlobalPreferencesSync (Self-Hosted#113)', () => {
       patch: { 'settingsStore.appearance': { theme: 'light' } },
     });
     expect(useSettingsStore.getState().appearance.theme).toBe('light');
+    // Remote snapshot apply must not echo back via updateGlobal.
+    updateGlobal.mockClear();
+    useSettingsStore.setState((s) => ({ appearance: { ...s.appearance, compactMode: false } }));
+    expect(updateGlobal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'settingsStore.appearance': expect.objectContaining({ compactMode: false }),
+      })
+    );
     stop();
     expect(unsubGlobal).toHaveBeenCalledTimes(1);
   });
