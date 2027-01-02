@@ -91,7 +91,8 @@ export function writeDeviceVaultMode(
   serviceUuid: string,
   userId: string,
   mode: DeviceVaultMode
-): void {
+): boolean {
+  let persisted = false;
   try {
     const key = deviceModeKey(serviceUuid, userId);
     if (mode === 'restore_sync' || mode === 'start_fresh') {
@@ -99,10 +100,16 @@ export function writeDeviceVaultMode(
     } else {
       globalThis.localStorage?.removeItem(key);
     }
+    persisted = true;
+  } catch {
+    persisted = false;
+  }
+  try {
     globalThis.localStorage?.removeItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${userId}`);
   } catch {
     /* ignore storage unavailability */
   }
+  return persisted;
 }
 
 const INITIAL_STATE = {

@@ -608,4 +608,52 @@ describe('connectionVaultSyncService (Desktop#91 + Desktop#92)', () => {
     expect(await connectionVaultSyncService.resolveConflict('keep-remote', [])).toBe(false);
     expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
   });
+
+  it('preserves pendingTransitionFrom on PUT 409 -> absent and fails closed when Start Fresh cannot persist', async () => {
+    const cloudEnvelope = await makeEnvelope([entry('https://cloud.example.org')], 1);
+    mockApiFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            connection_vault: { encrypted_data: cloudEnvelope, version: 1, updated_at: NOW },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+      );
+
+    expect(connectionVaultSyncService.chooseStartFresh()).toBe(true);
+    expect(
+      await connectionVaultSyncService.chooseRestoreExistingConnections([
+        entry('https://local.example.org'),
+      ])
+    ).toBe(false);
+    expect(
+      await connectionVaultSyncService.resolveConflict('merge', [
+        entry('https://local.example.org'),
+      ])
+    ).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('conflict');
+    expect(useConnectionVaultStore.getState().pendingTransitionFrom).toBe('start_fresh');
+
+    // If localStorage.setItem throws while legacy opt-in exists, fail closed for the session.
+    connectionVaultSyncService.reset();
+    localStorage.clear();
+    localStorage.setItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${USER_ID}`, '1');
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    try {
+      expect(connectionVaultSyncService.chooseStartFresh()).toBe(false);
+      expect(useConnectionVaultStore.getState().deviceMode).toBe('start_fresh');
+      expect(useConnectionVaultStore.getState().status).toBe('error');
+      expect(localStorage.getItem(`${LEGACY_OPT_IN_STORAGE_PREFIX}${USER_ID}`)).toBeNull();
+      expect(resolveAuthorizedVaultContext('read')).toBeNull();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });

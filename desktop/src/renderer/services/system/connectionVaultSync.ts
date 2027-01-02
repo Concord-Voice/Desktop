@@ -116,6 +116,11 @@ export function resolveAuthorizedVaultContext(
 ): VaultOwnerContext | null {
   const ctx = resolveVaultContext();
   if (!ctx) return null;
+  // Fail closed for the current session if Start Fresh failed to persist (e.g. full localStorage).
+  if (useConnectionVaultStore.getState().deviceMode === 'start_fresh') {
+    if (kind === 'read' && options?.allowExplicitTransitionRead === true) return ctx;
+    return null;
+  }
   const persistedMode = readDeviceVaultMode(ctx.serviceUuid, ctx.userId);
   if (persistedMode === 'restore_sync') return ctx;
   if (kind === 'read' && options?.allowExplicitTransitionRead === true) return ctx;
@@ -297,7 +302,15 @@ class ConnectionVaultSyncService {
       store.setStatus('unavailable');
       return false;
     }
-    writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+    const persisted = writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'start_fresh');
+    if (!persisted) {
+      store.enterStartFresh();
+      store.setStatus(
+        'error',
+        'Could not save Start Fresh on this device. Cloud backup access is blocked for this session.'
+      );
+      return false;
+    }
     store.enterStartFresh();
     return true;
   }
@@ -379,7 +392,12 @@ class ConnectionVaultSyncService {
         );
         return true;
       }
-      store.applyConflict([], 0, 'Your cloud connection backup was removed on another device.');
+      store.applyConflict(
+        [],
+        0,
+        'Your cloud connection backup was removed on another device.',
+        store.pendingTransitionFrom
+      );
       return false;
     }
     if (latest.kind !== 'present') {
