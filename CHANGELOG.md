@@ -34,6 +34,10 @@ belongs in it, and write it if the section has none. Do not edit the
 
 Fixes stale communities, direct messages, and notifications remaining in the shared presentation index after signing out of a connection. Channel notification clicks now open the notified channel, and MFA Hardened Mode stays off when phone verification is disabled.
 
+### Added
+
+- **Connections:** Added an optional, CVNet-only end-to-end encrypted connection descriptor vault in **Settings › Connections** using ADR-0051 `b1:` AES-256-GCM envelopes with fixed-bucket padding (`4 / 16 / 64 / 128 KiB`), optimistic CAS conflict resolution, explicit restore approval, honest privacy copy, and atomic password-change rotation ([#91](https://github.com/Concord-Voice/Desktop/issues/91)).
+
 ### Fixed
 
 - **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and Remember Me refresh failures), while preserving entries across token refreshes and cancelled navigations.

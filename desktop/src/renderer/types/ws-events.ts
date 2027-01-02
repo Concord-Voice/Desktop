@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 94 schemas total: 90 subscriber events (handled via wsService.on) + 4
+ * 95 schemas total: 91 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1796,6 +1796,14 @@ export const LinkPreviewPolicyUpdatedSchema = z.strictObject({
   }),
 });
 
+/** CVNet encrypted connection descriptor vault changed or was deleted (version 0). */
+export const ConnectionVaultUpdatedSchema = z.strictObject({
+  type: z.literal('connection_vault_updated'),
+  data: z.strictObject({
+    version: z.number().int().nonnegative(),
+  }),
+});
+
 /**
  * presence_overrides_updated — private cross-device metadata for the caller's
  * encrypted custom-text recipient exceptions. Recipient IDs and ciphertext are
@@ -2169,7 +2177,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (94 schemas: 90 subscriber + 4 envelope)
+// 4. The discriminated union (95 schemas: 91 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2364,6 +2372,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   SavedGifsUpdatedSchema,
   FriendOrganizationUpdatedSchema,
   LinkPreviewPolicyUpdatedSchema,
+  ConnectionVaultUpdatedSchema,
   PresenceOverridesUpdatedSchema,
 
   // Entitlements (1)
@@ -2389,7 +2398,7 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 94 schemas (90 subscriber + 4 envelope-only;
+// TOTAL: 95 schemas (91 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
@@ -2521,6 +2530,7 @@ export type FriendOrganizationUpdatedPayload = z.infer<
 export type LinkPreviewPolicyUpdatedPayload = z.infer<
   typeof LinkPreviewPolicyUpdatedSchema
 >['data'];
+export type ConnectionVaultUpdatedPayload = z.infer<typeof ConnectionVaultUpdatedSchema>['data'];
 export type PresenceOverridesUpdatedPayload = z.infer<
   typeof PresenceOverridesUpdatedSchema
 >['data'];

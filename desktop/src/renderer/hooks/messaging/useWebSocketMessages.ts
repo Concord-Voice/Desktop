@@ -53,6 +53,7 @@ import { savedGifsSyncService } from '../../services/system/savedGifsSync';
 import { friendOrgSyncService } from '../../services/system/friendOrgSync';
 import { presenceOverrideSyncService } from '../../services/system/presenceOverrideSync';
 import { linkPreviewPolicySyncService } from '../../services/system/linkPreviewPolicySync';
+import { connectionVaultSyncService } from '../../services/system/connectionVaultSync';
 import { apiFetch } from '../../services/system/apiClient';
 import {
   evictAuthenticatedMediaUrl,
@@ -2713,6 +2714,9 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     const unsubLinkPreviewPolicyUpdated = wsService.on('link_preview_policy_updated', (msg) => {
       void linkPreviewPolicySyncService.handleRemoteUpdate(msg.data.version);
     });
+    const unsubConnectionVaultUpdated = wsService.on('connection_vault_updated', (msg) => {
+      void connectionVaultSyncService.handleRemoteUpdate(msg.data.version);
+    });
 
     const unsubPresenceOverridesUpdated = wsService.on('presence_overrides_updated', (msg) => {
       void presenceOverrideSyncService.handleRemoteUpdate(msg.data.version).catch(() => {
@@ -3606,6 +3610,7 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubSavedGifsUpdated();
       unsubFriendOrgUpdated();
       unsubLinkPreviewPolicyUpdated();
+      unsubConnectionVaultUpdated();
       unsubPresenceOverridesUpdated();
       unsubEntitlements();
       unsubSeatInvite();

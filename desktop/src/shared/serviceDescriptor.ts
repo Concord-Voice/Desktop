@@ -185,6 +185,7 @@ const ServiceDescriptorPayloadSchema = z.object({
     vanityInvitesSupported: z.boolean(),
     airspaceSupported: z.boolean(),
     linkPreviewPolicySync: z.boolean(),
+    connectionVaultSync: z.boolean().optional(),
     activityHistorySupported: z.boolean().optional(),
   }),
   media: z.object({
@@ -244,6 +245,7 @@ export interface ServiceDescriptorSnapshot {
     readonly vanityInvitesSupported: boolean;
     readonly airspaceSupported: boolean;
     readonly linkPreviewPolicySync: boolean;
+    readonly connectionVaultSync?: boolean;
     readonly activityHistorySupported?: boolean;
   };
   readonly media: {
@@ -349,6 +351,9 @@ export function parseServiceDescriptor(raw: unknown): ParseServiceDescriptorResu
         vanityInvitesSupported: d.capabilities.vanityInvitesSupported,
         airspaceSupported: d.capabilities.airspaceSupported,
         linkPreviewPolicySync: d.capabilities.linkPreviewPolicySync,
+        ...(d.capabilities.connectionVaultSync !== undefined
+          ? { connectionVaultSync: d.capabilities.connectionVaultSync }
+          : {}),
         ...(d.capabilities.activityHistorySupported !== undefined
           ? { activityHistorySupported: d.capabilities.activityHistorySupported }
           : {}),
@@ -481,6 +486,9 @@ export function synthesizeLegacyServiceDescriptor(
       vanityInvitesSupported: features.vanityInvitesSupported === true,
       airspaceSupported: features.airspaceSupported === true,
       linkPreviewPolicySync: features.linkPreviewPolicySync === true,
+      ...(typeof features.connectionVaultSync === 'boolean'
+        ? { connectionVaultSync: features.connectionVaultSync }
+        : {}),
       ...(typeof features.activityHistorySupported === 'boolean'
         ? { activityHistorySupported: features.activityHistorySupported }
         : {}),
