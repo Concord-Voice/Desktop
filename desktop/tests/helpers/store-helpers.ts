@@ -1,3 +1,4 @@
+import { useAccountRecoveryStore } from '../../src/renderer/stores/auth/accountRecoveryStore';
 import { useAuthStore } from '../../src/renderer/stores/auth/authStore';
 import { useUserStore } from '../../src/renderer/stores/auth/userStore';
 import { useServerStore } from '../../src/renderer/stores/chat/serverStore';
@@ -12,6 +13,7 @@ import { useConnectionStore } from '../../src/renderer/stores/ui/connectionStore
 import { usePrivacyStore } from '../../src/renderer/stores/ui/privacyStore';
 import { useLinkPreviewStore } from '../../src/renderer/stores/ui/linkPreviewStore';
 import { useContentReportStore } from '../../src/renderer/stores/ui/contentReportStore';
+import { useConnectionVaultStore } from '../../src/renderer/stores/ui/connectionVaultStore';
 import { useSubscriptionStore } from '../../src/renderer/stores/auth/subscriptionStore';
 import { useBillingStore } from '../../src/renderer/stores/auth/billingStore';
 import { useMFAChallengeStore } from '../../src/renderer/stores/auth/mfaChallengeStore';
@@ -76,6 +78,7 @@ function resetToInitialState<State>(store: InitialStateStore<State>): void {
  */
 export function resetAllStores(): void {
   // Stores with explicit clear/reset methods
+  resetToInitialState(useAccountRecoveryStore);
   useAuthStore.getState().clearAccessToken();
   useAuthStore.getState().setRememberMe(true); // Reset to default
   useAuthStore.getState().setLoginNotice(null); // Not covered by clearAccessToken (by design)
@@ -96,6 +99,7 @@ export function resetAllStores(): void {
   usePrivacyStore.getState().clearPrivacy();
   useLinkPreviewStore.getState().reset();
   useContentReportStore.getState().reset();
+  useConnectionVaultStore.getState().reset();
   useSubscriptionStore.getState().reset();
   useBillingStore.getState().reset();
   useSettingsStore.getState().setAllowNsfwContent(false);

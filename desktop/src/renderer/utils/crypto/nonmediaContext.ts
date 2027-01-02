@@ -6,7 +6,8 @@ type Context<Tag extends string, Fields extends readonly unknown[]> = Readonly<{
 }>;
 
 type Scope = 'channel' | 'dm';
-type BlobPurpose = 'preferences' | 'saved_gifs' | 'friend_organization' | 'presence_overrides';
+type BlobPurpose =
+  'preferences' | 'saved_gifs' | 'friend_organization' | 'presence_overrides' | 'connection_vault';
 type AccountKeyPurpose = 'account-rsa-oaep4096-pss-sha256';
 type RecoveryPurpose = 'user-account-recovery-key';
 
@@ -72,7 +73,8 @@ function validFields(tag: string, fields: readonly unknown[]): boolean {
         (fields[2] === 'preferences' ||
           fields[2] === 'saved_gifs' ||
           fields[2] === 'friend_organization' ||
-          fields[2] === 'presence_overrides') &&
+          fields[2] === 'presence_overrides' ||
+          fields[2] === 'connection_vault') &&
         fields[3] === 1
       );
     case 'account-ek-wrap-v1':

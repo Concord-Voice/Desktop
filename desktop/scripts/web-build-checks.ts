@@ -20,6 +20,8 @@ import { renderHostedHeaders } from './web-headers';
  * 2027-01-02: client-side content reporting UX and context-menu capability gating (Desktop#605)
  *   crossed 970,000 bytes on Linux CI (measured 970,868 bytes, with ContentReportModal,
  *   reportSnapshot, and canonicalReport lazy-loaded).
+ * 2027-01-02: opt-in E2EE CVNet connection descriptor vault (Desktop#91) combined with
+ *   account recovery mode UI (#658) crossed 970,000 bytes on Linux CI (measured 970,899 bytes).
  */
 export const INITIAL_GZIP_BUDGET_BYTES = 980_000;
 

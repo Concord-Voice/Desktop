@@ -38,8 +38,15 @@ Adds in-app policy violation reporting for Concord Voice Network servers with in
 
 - **Safety:** Added in-app policy violation reporting for Concord Voice Network servers (`features.contentReportingSupported`) with initiation-time local E2EE message snapshotting, explicit disclosure consent, optional screenshot attachments, RSA-PSS `report/v1` signing, and reporter abuse-status banners. Reporting controls stay hidden on standalone self-hosted servers.
 
+### Added
+
+- **Connections:** Added an optional, CVNet-only end-to-end encrypted connection descriptor vault in **Settings › Connections** using ADR-0051 `b1:` AES-256-GCM envelopes with fixed-bucket padding (`4 / 16 / 64 / 128 KiB`), optimistic CAS conflict resolution, explicit restore approval, honest privacy copy, and atomic password-change rotation ([#91](https://github.com/Concord-Voice/Desktop/issues/91)).
+- **Account:** Added Settings primary email update and hardened password update flows with risky-device secondary MFA, inline forgot-password fallback, `In Recovery` client lockdown with browser recovery portal handoff, and 72-hour `Post-Recovery` cooldown notices (`#606`).
+- **Billing:** Subscription settings now display the specific plan name (such as Hypersonic (Mach 1)) and included server-boost slot controls for bundled code-sourced subscriptions.
+
 ### Fixed
 
+- **UI:** Normalized radio buttons across the client to remove the gradient fill on unselected and selected options, rendering a hollow ring when unselected and a solid ring and dot when selected.
 - **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and Remember Me refresh failures), while preserving entries across token refreshes and cancelled navigations.
 - **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.
 - **MFA:** Hardened Mode now stays off and disabled while phone verification is disabled on the server, without locking email disable or recovery-only controls on a stale pairing flag.

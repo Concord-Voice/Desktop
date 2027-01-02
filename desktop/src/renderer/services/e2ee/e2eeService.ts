@@ -13,6 +13,10 @@
  */
 
 import {
+  openNonmediaTextEnvelope,
+  sealNonmediaTextEnvelope,
+} from '../../utils/crypto/nonmediaEnvelope';
+import {
   type KeyDerivationAlgorithm,
   deriveKeyArgon2idExportable,
   derivePreferencesKeyArgon2idExportable,
@@ -1734,6 +1738,46 @@ class E2EEService {
       throw new Error('E2EE service not initialized');
     }
     return decryptBlob<T>(ciphertextBase64, this.preferencesKey);
+  }
+
+  /**
+   * Seal an ADR-0051 b1: non-media blob envelope bound to (serviceUuid, userId, purpose, 1).
+   */
+  async sealNonmediaBlob(
+    purpose: 'connection_vault',
+    serviceUuid: string,
+    userId: string,
+    plaintext: Uint8Array,
+    keyOverride?: CryptoKey
+  ): Promise<string> {
+    const key = keyOverride ?? this.preferencesKey;
+    if (!key) {
+      throw new Error('E2EE service not initialized');
+    }
+    return sealNonmediaTextEnvelope('b1', plaintext, key, {
+      tag: 'blob-v1',
+      fields: [serviceUuid, userId, purpose, 1],
+    });
+  }
+
+  /**
+   * Open and verify an ADR-0051 b1: non-media blob envelope bound to (serviceUuid, userId, purpose, 1).
+   */
+  async openNonmediaBlob(
+    purpose: 'connection_vault',
+    serviceUuid: string,
+    userId: string,
+    envelope: string,
+    keyOverride?: CryptoKey
+  ): Promise<Uint8Array> {
+    const key = keyOverride ?? this.preferencesKey;
+    if (!key) {
+      throw new Error('E2EE service not initialized');
+    }
+    return openNonmediaTextEnvelope('b1', envelope, key, {
+      tag: 'blob-v1',
+      fields: [serviceUuid, userId, purpose, 1],
+    });
   }
 
   /**

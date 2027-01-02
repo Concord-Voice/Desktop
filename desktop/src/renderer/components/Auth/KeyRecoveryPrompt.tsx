@@ -95,6 +95,12 @@ export default function KeyRecoveryPrompt({
               your encryption keys to keep using Concord Voice, but{' '}
               <strong>all previous encrypted messages will be permanently lost</strong>.
             </p>
+            <p>
+              If you recently changed your password through the browser Account Recovery Portal,
+              your previous encrypted message history can no longer be unlocked with your new
+              password. Reset your encryption keys below to continue using Concord Voice on this
+              device.
+            </p>
             <label className="key-recovery-prompt__ack">
               <input
                 type="checkbox"

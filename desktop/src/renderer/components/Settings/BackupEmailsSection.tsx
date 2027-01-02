@@ -5,13 +5,30 @@ import {
   apiRequestContextIsCurrent,
   captureApiRequestContext,
 } from '../../services/system/requestContext';
+import {
+  extractRefusalCode,
+  parsePostRecoveryCooldown,
+  parseSecondaryMfaRequired,
+  sendSecondaryMfaCode,
+  type SecondaryMFARequiredBody,
+} from '../../services/auth/accountRecoveryApi';
+import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { keepSessionAfterEmailChange } from '../../utils/auth/adoptContinuation';
 import { parseContinuationPair } from '../../utils/crypto/continuationPair';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import ErrorBanner from './ErrorBanner';
-import { stepUpBanner, submitMfaStepUp, toStepUpSubmitOutcome } from './mfaStepUp';
+import PostRecoveryCooldownBanner, {
+  useActivePostRecoveryCooldown,
+} from './PostRecoveryCooldownBanner';
+import SecondaryMfaStep, { type SecondaryMfaStepProps } from './SecondaryMfaStep';
+import {
+  stepUpBanner,
+  submitMfaStepUp,
+  toStepUpSubmitOutcome,
+  type MfaStepUpResult,
+} from './mfaStepUp';
 
 export interface BackupEmailItem {
   id: string;
@@ -27,6 +44,16 @@ interface BackupEmailsSectionProps {
   autoLoad?: boolean;
 }
 
+const SSO_REAUTH_MESSAGE =
+  'Password-disabled Google or Apple SSO accounts require fresh provider re-authentication before changing your primary email. In-app SSO re-authentication is not yet supported on Desktop — please complete this change on the web once enabled.';
+
+const SECONDARY_MFA_NOT_READY_MESSAGE =
+  'A secondary verification method is not ready yet. Newly added verification factors must wait 72 hours before they can be used here, and recently removed factors trigger a 72-hour cooldown.';
+
+function getRawBody(result: MfaStepUpResult): unknown {
+  return 'rawBody' in result ? result.rawBody : undefined;
+}
+
 function backupEmailStatusLabel(item: BackupEmailItem): string {
   if (!item.verified) return 'Pending verification';
   return item.mature ? 'Verified & ready for MFA' : 'Verified (waiting period active)';
@@ -37,6 +64,9 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   autoLoad = true,
 }) => {
   const userEmail = useUserStore((s) => s.user?.email ?? '');
+  const cooldownUntil = useAccountRecoveryStore((s) => s.cooldownUntil);
+  const activeCooldownUntil = useActivePostRecoveryCooldown(cooldownUntil);
+  const cooldownActive = activeCooldownUntil !== null;
   const [items, setItems] = useState<BackupEmailItem[]>([]);
   const [loading, setLoading] = useState(autoLoad);
   const [error, setError] = useState('');
@@ -70,7 +100,34 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   const [primaryChangeId, setPrimaryChangeId] = useState<string | null>(null);
   const [primaryCode, setPrimaryCode] = useState('');
   const [confirmingPrimary, setConfirmingPrimary] = useState(false);
+  const [secondaryChallenge, setSecondaryChallenge] = useState<SecondaryMFARequiredBody | null>(
+    null
+  );
+  const primaryMfaRef = useRef<string | undefined>(undefined);
   const primaryBtnRef = useRef<HTMLButtonElement>(null);
+
+  const resetPrimaryChange = useCallback(() => {
+    setChangingPrimary(false);
+    setPrimaryChangeId(null);
+    setNewPrimaryEmail('');
+    setPrimaryPassword('');
+    setPrimaryCode('');
+    setSecondaryChallenge(null);
+    primaryMfaRef.current = undefined;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      primaryMfaRef.current = undefined;
+    };
+  }, []);
+
+  const captureCooldown = useCallback((result: MfaStepUpResult): boolean => {
+    const until = parsePostRecoveryCooldown(getRawBody(result));
+    if (!until) return false;
+    useAccountRecoveryStore.getState().setPostRecoveryCooldown(until);
+    return true;
+  }, []);
 
   const addFactor = useStepUpFactor({
     enabled: adding,
@@ -155,6 +212,12 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return toStepUpSubmitOutcome(result);
+    if (captureCooldown(result)) {
+      setAddPassword('');
+      setAdding(false);
+      setError('');
+      return toStepUpSubmitOutcome(result);
+    }
     setError(stepUpBanner(result) ?? '');
     if (result.kind === 'invalidPassword' || result.kind === 'accepted') setAddPassword('');
     if (result.kind === 'accepted') {
@@ -213,6 +276,12 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return toStepUpSubmitOutcome(result);
+    if (captureCooldown(result)) {
+      setRemovePassword('');
+      setRemovingId(null);
+      setError('');
+      return toStepUpSubmitOutcome(result);
+    }
     setError(stepUpBanner(result) ?? '');
     if (result.kind === 'invalidPassword' || result.kind === 'accepted') setRemovePassword('');
     if (result.kind === 'accepted') {
@@ -240,6 +309,12 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return toStepUpSubmitOutcome(result);
+    if (captureCooldown(result)) {
+      setTargetPassword('');
+      setUpdatingTarget(false);
+      setError('');
+      return toStepUpSubmitOutcome(result);
+    }
     setError(stepUpBanner(result) ?? '');
     if (result.kind === 'invalidPassword' || result.kind === 'accepted') setTargetPassword('');
     if (result.kind === 'accepted') {
@@ -258,6 +333,8 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
 
   const submitPrimaryBegin: StepUpSubmit = async (mfa, context) => {
     setError('');
+    setNotice('');
+    primaryMfaRef.current = mfa;
     const result = await submitMfaStepUp(
       '/api/v1/users/me/email/begin',
       'POST',
@@ -266,16 +343,146 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       { context }
     );
     if (!apiRequestContextIsCurrent(context)) return toStepUpSubmitOutcome(result);
-    setError(stepUpBanner(result) ?? '');
-    if (result.kind === 'invalidPassword' || result.kind === 'accepted') setPrimaryPassword('');
     if (result.kind === 'accepted') {
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
+      setSecondaryChallenge(null);
       const data = result.data as { change_id?: string } | null;
       if (data?.change_id) {
         setPrimaryChangeId(data.change_id);
-        setNotice('Verification code sent to your new primary email.');
+        setNotice(
+          'Verification code sent to your new primary email. Your existing primary email remains active until the code is confirmed.'
+        );
       }
+      return toStepUpSubmitOutcome(result);
+    }
+
+    if (captureCooldown(result)) {
+      resetPrimaryChange();
+      setError('');
+      return { kind: 'answered' };
+    }
+
+    const rawBody = getRawBody(result);
+    const code = extractRefusalCode(rawBody);
+    if (code === 'secondary_mfa_required') {
+      const challenge = parseSecondaryMfaRequired(rawBody);
+      if (challenge) {
+        setSecondaryChallenge(challenge);
+        setError('');
+        return { kind: 'answered' };
+      }
+      setError(SECONDARY_MFA_NOT_READY_MESSAGE);
+      return { kind: 'answered' };
+    }
+    if (code === 'secondary_mfa_not_ready') {
+      setError(SECONDARY_MFA_NOT_READY_MESSAGE);
+      return { kind: 'answered' };
+    }
+    if (code === 'secondary_mfa_invalid') {
+      setError('That secondary verification code is not valid. Please try again.');
+      return { kind: 'answered' };
+    }
+    if (code === 'sso_reauth_required' || code === 'sso_reauth_not_allowed') {
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
+      setError(SSO_REAUTH_MESSAGE);
+      return { kind: 'answered' };
+    }
+
+    setError(stepUpBanner(result) ?? '');
+    if (result.kind === 'invalidPassword') {
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
     }
     return toStepUpSubmitOutcome(result);
+  };
+
+  const handleSendSecondaryCode: NonNullable<SecondaryMfaStepProps['sendCode']> = async (req) => {
+    const context = captureApiRequestContext();
+    const res = await sendSecondaryMfaCode(req, { context });
+    return { ...res, retry_after: String(res.retry_after) };
+  };
+
+  const handleSecondaryMfaSubmit: SecondaryMfaStepProps['onSubmit'] = async ({
+    secondaryChallengeId,
+    secondaryMfa,
+  }) => {
+    const context = captureApiRequestContext();
+    setError('');
+    setNotice('');
+    const result = await submitMfaStepUp(
+      '/api/v1/users/me/email/begin',
+      'POST',
+      {
+        new_email: newPrimaryEmail.trim(),
+        secondary_challenge_id: secondaryChallengeId,
+        secondary_mfa: secondaryMfa,
+      },
+      { password: primaryPassword, mfaCode: primaryMfaRef.current },
+      { context }
+    );
+    if (!apiRequestContextIsCurrent(context)) {
+      return { ok: false, error: 'Request cancelled.' };
+    }
+    if (result.kind === 'accepted') {
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
+      setSecondaryChallenge(null);
+      const data = result.data as { change_id?: string } | null;
+      if (data?.change_id) {
+        setPrimaryChangeId(data.change_id);
+        setNotice(
+          'Verification code sent to your new primary email. Your existing primary email remains active until the code is confirmed.'
+        );
+      }
+      return { ok: true };
+    }
+
+    if (captureCooldown(result)) {
+      resetPrimaryChange();
+      setError('');
+      return { ok: false, code: 'post_recovery_cooldown' };
+    }
+
+    const rawBody = getRawBody(result);
+    const code = extractRefusalCode(rawBody);
+    if (code === 'sso_reauth_required' || code === 'sso_reauth_not_allowed') {
+      setSecondaryChallenge(null);
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
+      setError(SSO_REAUTH_MESSAGE);
+      return { ok: false, error: SSO_REAUTH_MESSAGE, code };
+    }
+    if (code === 'secondary_mfa_required') {
+      const nextChallenge = parseSecondaryMfaRequired(rawBody);
+      if (nextChallenge) setSecondaryChallenge(nextChallenge);
+      return {
+        ok: false,
+        code,
+        error: 'A fresh secondary verification is required. Please try again.',
+      };
+    }
+    if (code === 'secondary_mfa_not_ready') {
+      return { ok: false, code, error: SECONDARY_MFA_NOT_READY_MESSAGE };
+    }
+    if (code === 'secondary_mfa_invalid') {
+      return {
+        ok: false,
+        code,
+        error: 'That secondary verification code is not valid. Please try again.',
+      };
+    }
+    if (result.kind === 'invalidPassword') {
+      setSecondaryChallenge(null);
+      setPrimaryPassword('');
+      primaryMfaRef.current = undefined;
+    }
+    return {
+      ok: false,
+      error: stepUpBanner(result) ?? 'Secondary verification failed. Please try again.',
+      ...(code ? { code } : {}),
+    };
   };
 
   const { ariaDisabled: primaryDisabled, activate: activatePrimary } = stepUpActivation(
@@ -322,11 +529,10 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
       if (!(await keepSessionAfterEmailChange(parseContinuationPair(body), context, userId))) {
         return;
       }
-      setChangingPrimary(false);
-      setPrimaryChangeId(null);
-      setNewPrimaryEmail('');
-      setPrimaryCode('');
-      setNotice('Primary email updated.');
+      resetPrimaryChange();
+      setNotice(
+        'Primary email updated. A 24-hour recovery notification has been sent to your previous primary email and any verified backup emails.'
+      );
       void useUserStore.getState().fetchUser();
       onChanged?.();
     } catch {
@@ -345,14 +551,19 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
   return (
     <div className="backup-emails-section">
       <h4>Account &amp; Backup Emails</h4>
+      {cooldownActive && cooldownUntil && (
+        <PostRecoveryCooldownBanner cooldownUntil={cooldownUntil} />
+      )}
       <p className="settings-section-description">
         Primary email: <strong>{userEmail || 'Not set'}</strong>{' '}
         {!changingPrimary && (
           <button
             type="button"
             className="btn btn-sm btn-secondary"
+            disabled={cooldownActive}
             onClick={() => {
               setChangingPrimary(true);
+              setSecondaryChallenge(null);
               setError('');
             }}
           >
@@ -361,9 +572,17 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
         )}
       </p>
 
-      {changingPrimary && (
+      {changingPrimary && !cooldownActive && (
         <div className="mfa-setup-step">
-          {primaryChangeId === null ? (
+          {primaryChangeId === null && secondaryChallenge && (
+            <SecondaryMfaStep
+              challenge={secondaryChallenge}
+              onSubmit={handleSecondaryMfaSubmit}
+              onCancel={resetPrimaryChange}
+              sendCode={handleSendSecondaryCode}
+            />
+          )}
+          {primaryChangeId === null && !secondaryChallenge && (
             <>
               <label htmlFor="primary-email-new">New primary email</label>
               <input
@@ -396,14 +615,19 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setChangingPrimary(false)}
+                  onClick={resetPrimaryChange}
                 >
                   Cancel
                 </button>
               </div>
             </>
-          ) : (
+          )}
+          {primaryChangeId !== null && (
             <>
+              <p className="settings-section-description">
+                Your existing primary email (<strong>{userEmail || 'current address'}</strong>)
+                remains active until the verification code is confirmed.
+              </p>
               <label htmlFor="primary-email-code">6-digit verification code</label>
               <input
                 id="primary-email-code"
@@ -426,10 +650,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setChangingPrimary(false);
-                    setPrimaryChangeId(null);
-                  }}
+                  onClick={resetPrimaryChange}
                 >
                   Cancel
                 </button>
@@ -462,6 +683,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-danger"
+                disabled={cooldownActive}
                 onClick={() => setRemovingId(item.id)}
               >
                 Remove
@@ -537,6 +759,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
         <button
           type="button"
           className="btn btn-sm btn-secondary"
+          disabled={cooldownActive}
           onClick={() => {
             setAdding(true);
             setError('');
@@ -594,6 +817,7 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
             id="email-mfa-target-select"
             className="form-input"
             value={selectedTargetId}
+            disabled={cooldownActive}
             onChange={(e) => {
               setSelectedTargetId(e.target.value);
               setUpdatingTarget(true);

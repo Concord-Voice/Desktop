@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, Outlet, useNavigate } from 'react-router';
 import { Titlebar } from './components/Titlebar/Titlebar';
 import AuthFlow from './components/Auth/AuthFlow';
@@ -42,6 +42,8 @@ import AddFriendModal from './components/DirectMessages/AddFriendModal';
 import { usePresentationStore } from './stores/ui/presentationStore';
 import SSOEagerUnlock from './components/Auth/SSOEagerUnlock';
 import { useAuthStore } from './stores/auth/authStore';
+import { useAccountRecoveryStore } from './stores/auth/accountRecoveryStore';
+const AccountRecoveryModeView = lazy(() => import('./components/Auth/AccountRecoveryModeView'));
 import { useSettingsNavStore } from './stores/ui/settingsNavStore';
 import { useSettingsOverlayStore } from './stores/ui/settingsOverlayStore';
 import { apiFetch } from './services/system/apiClient';
@@ -753,6 +755,29 @@ function App() {
 
   const pendingPresentationAction = usePresentationStore((s) => s.pendingAction);
   const clearPresentationAction = usePresentationStore((s) => s.clearPendingAction);
+  const inRecovery = useAccountRecoveryStore((s) => s.inRecovery);
+  const recoveryApiBase = useAccountRecoveryStore((s) => s.detectedOrigin);
+
+  if (inRecovery) {
+    return (
+      <ErrorBoundary fallback={<AppRootFallback />} onError={handleAppRootError}>
+        <ContextMenuProvider>
+          <div className="app">
+            <Titlebar />
+            <Suspense fallback={null}>
+              <AccountRecoveryModeView
+                apiBase={recoveryApiBase}
+                onReturnToLogin={() => {
+                  useAccountRecoveryStore.getState().clearRecoveryState();
+                  navigate('/', { replace: true });
+                }}
+              />
+            </Suspense>
+          </div>
+        </ContextMenuProvider>
+      </ErrorBoundary>
+    );
+  }
 
   if (isRestoring) {
     return (

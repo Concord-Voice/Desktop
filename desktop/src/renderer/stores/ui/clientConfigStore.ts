@@ -158,6 +158,9 @@ export const ServerCapabilitiesSchema = z.object({
     /** Whether this server implements the complete independent encrypted
      *  link-preview policy contract, including password rotation. */
     linkPreviewPolicySync: z.boolean().optional(),
+    /** Whether this CVNet deployment supports the opt-in encrypted connection
+     *  descriptor vault and atomic password rotation (Desktop#91). */
+    connectionVaultSync: z.boolean().optional(),
     /** Most participants one group DM may hold, the creator included. Absent on
      *  older servers, which hold 10: read it through `selectMaxGroupDMMembers`. */
     maxGroupDMMembers: z.number().int().positive().optional().catch(undefined),

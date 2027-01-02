@@ -25,6 +25,7 @@ import { errorMessage, errorName } from '../../utils/runtime/redactError';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { summarizeWsDiagnostic, summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import { parseWsRetryAfterMs } from './wsEventBudget';
+import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 import {
   WebSocketEventSchema,
   scrubZodIssues,
@@ -56,6 +57,23 @@ function isValidWsTicket(t: unknown): t is string {
   return typeof t === 'string' && t.length > 0 && t.length <= MAX_TICKET_LEN && TICKET_RE.test(t);
 }
 
+async function readTicketErrorBody(ticketRes: Response): Promise<unknown> {
+  try {
+    const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
+    if (clone.body && typeof clone.body.getReader === 'function') {
+      const bytes = await readBoundedBody(clone, 64 * 1024);
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    }
+    if (typeof clone.json === 'function') {
+      return await clone.json();
+    }
+    return null;
+  } catch {
+    // Non-JSON or oversized ticket failures remain ordinary reconnectable failures.
+    return null;
+  }
+}
+
 /**
  * Validate the configured WebSocket base URL before connection.
  * Returns the parsed URL on success, or null on rejection.
@@ -84,6 +102,19 @@ class ClientVersionTooOldTicketError extends Error {
     super('WebSocket ticket denied: client version too old');
     this.name = 'ClientVersionTooOldTicketError';
   }
+}
+
+class AccountInRecoveryTicketError extends Error {
+  constructor() {
+    super('WebSocket ticket denied: account in recovery');
+    this.name = 'AccountInRecoveryTicketError';
+  }
+}
+
+function isAccountInRecoveryBody(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return false;
+  const record = body as Record<string, unknown>;
+  return record.error_code === 'account_in_recovery' || record.code === 'account_in_recovery';
 }
 
 function parseClientVersionDenial(body: unknown): ClientVersionDenial | null {
@@ -848,18 +879,22 @@ export class WebSocketService {
       signal,
     });
     if (!ticketRes.ok) {
-      await this.handleTicketHttpFailure(ticketRes, token);
+      await this.handleTicketHttpFailure(ticketRes, token, ticketUrl.origin, attemptIsCurrent);
     }
     return (await ticketRes.json()).ticket as string;
   }
 
-  private async handleTicketHttpFailure(ticketRes: Response, token: string): Promise<never> {
+  private async handleTicketHttpFailure(
+    ticketRes: Response,
+    token: string,
+    apiBase: string,
+    attemptIsCurrent: () => boolean
+  ): Promise<never> {
     if (ticketRes.status === 403) {
-      let body: unknown = null;
-      try {
-        body = await ticketRes.json();
-      } catch {
-        // Non-JSON ticket failures remain ordinary reconnectable failures.
+      const body = await readTicketErrorBody(ticketRes);
+      if (isAccountInRecoveryBody(body) && attemptIsCurrent()) {
+        this.triggerAccountRecoveryLockdown(apiBase);
+        throw new AccountInRecoveryTicketError();
       }
       const denial = parseClientVersionDenial(body);
       if (denial) throw new ClientVersionTooOldTicketError(denial);
@@ -870,6 +905,25 @@ export class WebSocketService {
       await recoverFromSocketTicket401(token);
     }
     throw new Error(`WebSocket ticket request failed: ${ticketRes.status}`);
+  }
+
+  private triggerAccountRecoveryLockdown(apiBase: string): void {
+    const authGeneration = useAuthStore.getState().authGeneration;
+    const serverSelection = captureRuntimeServerSelection();
+    this.disconnect();
+    // resetService is eagerly loaded by main.tsx; dynamic import avoids a cycle.
+    void import('../system/resetService')
+      .then((m) => {
+        if (
+          useAuthStore.getState().authGeneration === authGeneration &&
+          runtimeServerSelectionIsCurrent(serverSelection)
+        ) {
+          m.enterAccountRecoveryLockdown(apiBase);
+        }
+      })
+      .catch(() => {
+        // Disconnect already stopped reconnects; ignore dynamic import failure.
+      });
   }
 
   private async handleClientVersionTicketDenial(
@@ -910,6 +964,7 @@ export class WebSocketService {
     if (!attemptIsCurrent()) return;
     // AbortError is expected when disconnect() cancels an in-flight ticket fetch
     if (error instanceof DOMException && error.name === 'AbortError') return;
+    if (error instanceof AccountInRecoveryTicketError) return;
     if (error instanceof ClientVersionTooOldTicketError) {
       await this.handleClientVersionTicketDenial(error, attemptIsCurrent);
       return;
