@@ -157,7 +157,9 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
     if (activeChannelId !== null) void permissions.fetchChannelPermissions(activeChannelId);
   }
   if (options.refreshChannels) void channelStore.fetchChannels(serverId);
-  if (options.refreshMembers) void members.fetchMembers(serverId);
+  if (options.refreshMembers && members.membersServerId === serverId) {
+    void members.fetchMembers(serverId);
+  }
   if (options.refreshChannelMembers) {
     members.invalidateChannelMembers(serverChannelIds);
     if (

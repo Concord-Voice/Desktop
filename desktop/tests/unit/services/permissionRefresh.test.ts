@@ -13,11 +13,13 @@ import {
   createJitteredRefetch,
   createPermissionRefresh,
   OWN_REFRESH_DEBOUNCE_MS,
+  RBAC_REFRESH_DEBOUNCE_MS,
   SERVER_REFRESH_JITTER_MS,
   type PermissionRefresh,
 } from '@/renderer/services/system/permissionRefresh';
 import { useAuthStore } from '@/renderer/stores/auth/authStore';
 import { useChannelStore } from '@/renderer/stores/chat/channelStore';
+import { useMemberStore } from '@/renderer/stores/chat/memberStore';
 import { usePermissionStore } from '@/renderer/stores/chat/permissionStore';
 import { useServerStore } from '@/renderer/stores/chat/serverStore';
 import { resetAllStores } from '../../helpers/store-helpers';
@@ -617,5 +619,232 @@ describe('teardown', () => {
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1000);
     expect(fetchServerPermissions).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+  });
+});
+
+describe('rbacChanged', () => {
+  const fetchRoles = vi.fn();
+  const refreshCachedOverrides = vi.fn();
+  const fetchChannels = vi.fn();
+  const fetchMembers = vi.fn();
+  const fetchChannelMembers = vi.fn();
+  const invalidateChannelMembers = vi.fn();
+
+  beforeEach(() => {
+    fetchRoles.mockReset().mockResolvedValue(true);
+    refreshCachedOverrides.mockReset();
+    fetchChannels.mockReset().mockResolvedValue(undefined);
+    fetchMembers.mockReset().mockResolvedValue(undefined);
+    fetchChannelMembers.mockReset().mockResolvedValue(undefined);
+    invalidateChannelMembers.mockReset();
+    usePermissionStore.setState({
+      fetchRoles,
+      refreshCachedOverrides,
+      channelMembersCapability: { [SERVER_A]: true },
+    });
+    useChannelStore.setState({
+      fetchChannels,
+      channels: [
+        { id: CH_A1, server_id: SERVER_A, name: 'general', type: 'text' } as never,
+        {
+          id: CH_A2,
+          server_id: SERVER_A,
+          name: 'voice-chat',
+          type: 'text',
+          linked_voice_channel_id: CH_A3,
+        } as never,
+      ],
+    });
+    useMemberStore.setState({
+      membersServerId: SERVER_A,
+      memberListScope: 'channel',
+      fetchMembers,
+      fetchChannelMembers,
+      invalidateChannelMembers,
+    });
+    useServerStore.setState({ activeServerId: SERVER_A });
+  });
+
+  it('coalesces rapid option bursts into one debounced active-server refresh', () => {
+    seedChannels(CH_A1);
+
+    refresh.rbacChanged(SERVER_A, { refreshRoles: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS - 1);
+    refresh.rbacChanged(SERVER_A, {
+      refreshServerPerms: true,
+      refreshChannels: true,
+      refreshServers: true,
+      refreshMembers: true,
+      refreshChannelMembers: true,
+    });
+
+    expect(fetchRoles).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(fetchRoles).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+    expect(fetchServerPermissions).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+    expect(fetchChannelPermissions).toHaveBeenCalledExactlyOnceWith(CH_A1);
+    expect(evictChannelPermissions).toHaveBeenCalledWith([CH_A2, CH_A3]);
+    expect(fetchChannels).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+    expect(fetchServers).toHaveBeenCalledTimes(1);
+    expect(fetchMembers).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+    expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_A1, CH_A2, CH_A3]);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1);
+  });
+
+  it('evicts caches without refetching active views for an inactive server', () => {
+    seedChannels(CH_A1);
+    useServerStore.setState({ activeServerId: SERVER_A });
+
+    refresh.rbacChanged(SERVER_B, {
+      refreshRoles: true,
+      refreshServerPerms: true,
+      refreshChannels: true,
+      refreshServers: true,
+      refreshMembers: true,
+      refreshChannelMembers: true,
+    });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(fetchRoles).toHaveBeenCalledExactlyOnceWith(SERVER_B);
+    expect(fetchServers).toHaveBeenCalledTimes(1);
+    expect(evictServerPermissions).toHaveBeenCalledWith([SERVER_B]);
+    expect(evictChannelPermissions).toHaveBeenCalledWith([CH_B1]);
+    expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_B1]);
+    expect(fetchMembers).not.toHaveBeenCalled();
+    expect(fetchChannelMembers).not.toHaveBeenCalled();
+  });
+
+  it('skips server member refetch when loaded members belong to another server', () => {
+    seedChannels(CH_A1);
+    useMemberStore.setState({ membersServerId: SERVER_B });
+
+    refresh.rbacChanged(SERVER_A, { refreshMembers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(fetchMembers).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch channel members when scope is all or capability is absent', () => {
+    seedChannels(CH_A1);
+    useMemberStore.setState({ memberListScope: 'all' });
+    refresh.rbacChanged(SERVER_A, { refreshChannelMembers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchChannelMembers).not.toHaveBeenCalled();
+
+    useMemberStore.setState({ memberListScope: 'channel' });
+    usePermissionStore.setState({ channelMembersCapability: {} });
+    refresh.rbacChanged(SERVER_A, { refreshChannelMembers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchChannelMembers).not.toHaveBeenCalled();
+  });
+
+  it('keeps MFA serverPermissionsChanged jitter independent from rbacChanged', () => {
+    usePermissionStore.setState({ serverPermissions: { [SERVER_A]: 1n } });
+    jitterMs.mockReturnValueOnce(2500);
+
+    refresh.serverPermissionsChanged(SERVER_A);
+    refresh.rbacChanged(SERVER_A, { refreshRoles: true });
+
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchRoles).toHaveBeenCalledTimes(1);
+    expect(fetchServerPermissions).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(2500 - RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchServerPermissions).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+  });
+
+  it('cancels pending rbacChanged and channelPermissionsUpdated timers on dispose', () => {
+    seedChannels(CH_A1);
+    refresh.rbacChanged(SERVER_A, { refreshRoles: true });
+    refresh.channelPermissionsUpdated(SERVER_A, [CH_A1]);
+
+    refresh.dispose();
+    vi.advanceTimersByTime(1000);
+
+    expect(fetchRoles).not.toHaveBeenCalled();
+    expect(refreshCachedOverrides).not.toHaveBeenCalled();
+  });
+});
+
+describe('channelPermissionsUpdated', () => {
+  const refreshCachedOverrides = vi.fn();
+  const fetchChannels = vi.fn();
+  const fetchChannelMembers = vi.fn();
+  const invalidateChannelMembers = vi.fn();
+
+  beforeEach(() => {
+    refreshCachedOverrides.mockReset();
+    fetchChannels.mockReset().mockResolvedValue(undefined);
+    fetchChannelMembers.mockReset().mockResolvedValue(undefined);
+    invalidateChannelMembers.mockReset();
+    usePermissionStore.setState({
+      refreshCachedOverrides,
+      channelMembersCapability: { [SERVER_A]: true },
+    });
+    useChannelStore.setState({
+      fetchChannels,
+      channels: [
+        { id: CH_A1, server_id: SERVER_A, name: 'general', type: 'text' } as never,
+        {
+          id: CH_A2,
+          server_id: SERVER_A,
+          name: 'voice-chat',
+          type: 'text',
+          linked_voice_channel_id: CH_A3,
+        } as never,
+      ],
+    });
+    useMemberStore.setState({
+      memberListScope: 'channel',
+      fetchChannelMembers,
+      invalidateChannelMembers,
+    });
+    useServerStore.setState({ activeServerId: SERVER_A });
+  });
+
+  it('ignores an empty channel list', () => {
+    refresh.channelPermissionsUpdated(SERVER_A, []);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('accumulates channel IDs across bursts and refreshes the active channel', () => {
+    seedChannels(CH_A1);
+
+    refresh.channelPermissionsUpdated(SERVER_A, [CH_A1]);
+    refresh.channelPermissionsUpdated(SERVER_A, [CH_A2]);
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(evictChannelPermissions).toHaveBeenCalledWith([CH_A2]);
+    expect(refreshCachedOverrides).toHaveBeenCalledWith([CH_A1, CH_A2]);
+    expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_A1, CH_A2]);
+    expect(fetchChannels).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+    expect(fetchChannelPermissions).toHaveBeenCalledExactlyOnceWith(CH_A1);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1);
+  });
+
+  it('refreshes a linked voice chat when its parent voice channel updates', () => {
+    seedChannels(CH_A2);
+
+    refresh.channelPermissionsUpdated(SERVER_A, [CH_A3]);
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(fetchChannelPermissions).toHaveBeenCalledExactlyOnceWith(CH_A2);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A2);
+  });
+
+  it('evicts caches and skips active refetches for an inactive server', () => {
+    seedChannels(CH_A1);
+    useServerStore.setState({ activeServerId: SERVER_A });
+
+    refresh.channelPermissionsUpdated(SERVER_B, [CH_B1]);
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    expect(evictChannelPermissions).toHaveBeenCalledWith([CH_B1]);
+    expect(refreshCachedOverrides).toHaveBeenCalledWith([CH_B1]);
+    expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_B1]);
+    expect(fetchChannels).not.toHaveBeenCalled();
+    expect(fetchChannelPermissions).not.toHaveBeenCalled();
+    expect(fetchChannelMembers).not.toHaveBeenCalled();
   });
 });

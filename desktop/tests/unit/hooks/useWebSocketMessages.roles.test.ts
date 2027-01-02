@@ -391,3 +391,71 @@ describe('useWebSocketMessages — role_assigned / role_unassigned (Security#71)
     expect(ws.handlers.get('role_unassigned')).toBeUndefined();
   });
 });
+
+describe('useWebSocketMessages — live RBAC/SBAC events', () => {
+  const CH_1 = 'eeeeeee1-eeee-4eee-8eee-eeeeeeeeeeee';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useServerStore.setState({ activeServerId: ACTIVE_SERVER });
+    useMemberStore.setState({ membersServerId: ACTIVE_SERVER, memberListScope: 'channel' });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['role_updated', { server_id: ACTIVE_SERVER, role_id: ROLE_A, role: rolePayload(ROLE_A, ACTIVE_SERVER) }],
+    ['ownership_transferred', { server_id: ACTIVE_SERVER, old_owner_id: ROLE_A, new_owner_id: ROLE_B }],
+    ['ownership_transfer_reversed', { server_id: ACTIVE_SERVER, owner_id: ROLE_A }],
+  ])('%s triggers a debounced live RBAC refresh', async (type, data) => {
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchEvent(ws, type, data);
+    act(() => {
+      vi.advanceTimersByTime(MEMBER_REFETCH_DEBOUNCE_MS);
+    });
+
+    const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/roles`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/permissions`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/members`);
+  });
+
+  it('channel_permissions_updated refreshes channel list and cached overrides', async () => {
+    const ws = createMockWsService();
+    usePermissionStore.setState({ channelOverrides: { [CH_1]: [] } });
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    await dispatchEvent(ws, 'channel_permissions_updated', {
+      server_id: ACTIVE_SERVER,
+      channel_ids: [CH_1],
+    });
+    act(() => {
+      vi.advanceTimersByTime(MEMBER_REFETCH_DEBOUNCE_MS);
+    });
+
+    const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
+    expect(urls).toContain(`/api/v1/channels/${CH_1}/overrides`);
+  });
+
+  it('unregisters the new RBAC/SBAC handlers on unmount', () => {
+    const ws = createMockWsService();
+    const { unmount } = renderHook(() => useWebSocketMessages(ws as never));
+    expect(ws.handlers.get('role_updated')).toBeDefined();
+    expect(ws.handlers.get('channel_permissions_updated')).toBeDefined();
+    expect(ws.handlers.get('ownership_transferred')).toBeDefined();
+    expect(ws.handlers.get('ownership_transfer_reversed')).toBeDefined();
+
+    unmount();
+
+    expect(ws.handlers.get('role_updated')).toBeUndefined();
+    expect(ws.handlers.get('channel_permissions_updated')).toBeUndefined();
+    expect(ws.handlers.get('ownership_transferred')).toBeUndefined();
+    expect(ws.handlers.get('ownership_transfer_reversed')).toBeUndefined();
+  });
+});

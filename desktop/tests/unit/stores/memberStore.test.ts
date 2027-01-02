@@ -292,4 +292,102 @@ describe('memberStore', () => {
       expect(useMemberStore.getState().onlineUserIds.has('user-1')).toBe(true);
     });
   });
+
+  describe('channel-scoped member list', () => {
+    it('fetches channel members and merges last_seen', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/channels/ch-1/members`, () =>
+          HttpResponse.json({
+            members: [{ ...mockMember, last_seen: 1700000123 }],
+          })
+        )
+      );
+
+      await useMemberStore.getState().fetchChannelMembers('ch-1');
+      const state = useMemberStore.getState();
+      expect(state.channelMembersByChannel['ch-1']).toHaveLength(1);
+      expect(state.channelMembersByChannel['ch-1'][0].user_id).toBe('user-1');
+      expect(state.channelMembersLoading).toBe(false);
+      expect(state.channelMembersError).toBeNull();
+      expect(state.lastSeenByUser.get('user-1')).toBe(1700000123);
+    });
+
+    it('fails closed with error state on 404/failure', async () => {
+      server.use(
+        http.get(`${API_BASE}/api/v1/channels/ch-404/members`, () =>
+          HttpResponse.json({ error: 'Channel not found or access denied' }, { status: 404 })
+        )
+      );
+
+      await useMemberStore.getState().fetchChannelMembers('ch-404');
+      const state = useMemberStore.getState();
+      expect(state.channelMembersByChannel['ch-404']).toBeUndefined();
+      expect(state.channelMembersError).toBe('Channel not found or access denied');
+      expect(state.channelMembersLoading).toBe(false);
+    });
+
+    it('discards an in-flight channel fetch invalidated before it resolves', async () => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      server.use(
+        http.get(`${API_BASE}/api/v1/channels/ch-stale/members`, async () => {
+          await held;
+          return HttpResponse.json({ members: [mockMember] });
+        })
+      );
+
+      const pending = useMemberStore.getState().fetchChannelMembers('ch-stale');
+      expect(useMemberStore.getState().channelMembersLoading).toBe(true);
+      useMemberStore.getState().invalidateChannelMembers(['ch-stale']);
+      expect(useMemberStore.getState().channelMembersLoading).toBe(false);
+
+      release();
+      await pending;
+
+      expect(useMemberStore.getState().channelMembersByChannel['ch-stale']).toBeUndefined();
+      expect(useMemberStore.getState().channelMembersLoading).toBe(false);
+    });
+
+    it('invalidates selected channels or clears all cached channels', () => {
+      useMemberStore.setState({
+        channelMembersByChannel: { 'ch-a': [mockMember], 'ch-b': [mockMember2] },
+      });
+
+      useMemberStore.getState().invalidateChannelMembers(['ch-a']);
+      expect(useMemberStore.getState().channelMembersByChannel['ch-a']).toBeUndefined();
+      expect(useMemberStore.getState().channelMembersByChannel['ch-b']).toHaveLength(1);
+
+      useMemberStore.getState().invalidateChannelMembers();
+      expect(useMemberStore.getState().channelMembersByChannel).toEqual({});
+    });
+
+    it('toggles memberListScope between channel and all', () => {
+      expect(useMemberStore.getState().memberListScope).toBe('channel');
+      useMemberStore.getState().setMemberListScope('all');
+      expect(useMemberStore.getState().memberListScope).toBe('all');
+      useMemberStore.getState().setMemberListScope('channel');
+      expect(useMemberStore.getState().memberListScope).toBe('channel');
+    });
+
+    it('propagates removeMember, updateMemberProfile, and setMemberTimeout to channel caches', () => {
+      useMemberStore.setState({
+        members: [mockMember, mockMember2],
+        channelMembersByChannel: { 'ch-1': [mockMember, mockMember2] },
+      });
+
+      useMemberStore.getState().updateMemberProfile('user-1', { display_name: 'Renamed' });
+      expect(useMemberStore.getState().channelMembersByChannel['ch-1'][0].display_name).toBe(
+        'Renamed'
+      );
+
+      useMemberStore.getState().setMemberTimeout('user-1', '2026-06-28T12:00:00Z');
+      expect(useMemberStore.getState().channelMembersByChannel['ch-1'][0].timed_out_until).toBe(
+        '2026-06-28T12:00:00Z'
+      );
+
+      useMemberStore.getState().removeMember('user-1');
+      expect(useMemberStore.getState().channelMembersByChannel['ch-1']).toHaveLength(1);
+      expect(useMemberStore.getState().channelMembersByChannel['ch-1'][0].user_id).toBe('user-2');
+    });
+  });
 });

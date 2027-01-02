@@ -2449,15 +2449,30 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
     });
 
     const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
-      fullRbacRefresh(msg.data.server_id);
+      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+      permissionRefresh.rbacChanged(msg.data.server_id, {
+        refreshServerPerms: true,
+        refreshChannels: true,
+        refreshServers: true,
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
     });
 
     // A bulk role change sends one event per member, so permissionRefresh
-    // coalesces the refetch burst per server. Self-targeted changes refresh
-    // roles, effective permissions, channels, servers, and members.
+    // coalesces the refetch burst per server. Self-targeted changes refetch
+    // roles immediately and refresh effective permissions, channels, servers,
+    // and members.
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
-        fullRbacRefresh(server_id);
+        void usePermissionStore.getState().fetchRoles(server_id);
+        permissionRefresh.rbacChanged(server_id, {
+          refreshServerPerms: true,
+          refreshChannels: true,
+          refreshServers: true,
+          refreshMembers: true,
+          refreshChannelMembers: true,
+        });
         return;
       }
       permissionRefresh.rbacChanged(server_id, {
