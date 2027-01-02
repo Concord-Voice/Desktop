@@ -139,6 +139,29 @@ describe('PlanCard (#1304, #2033 PR-4)', () => {
       expect(screen.queryByText(/renew/i)).not.toBeInTheDocument();
     });
 
+    it('P2b: renders permanent bundled code plan with BoostSlotPanel', () => {
+      render(
+        <PlanCard
+          info={info({
+            billing: 'available',
+            tier: 'premium',
+            status: 'active',
+            source: 'code',
+            codeExpiry: null,
+            codePlan: 'hypersonic_mach3',
+            boostSlot: {
+              slot_id: 'slot-perm-3',
+              tier: 'mach3',
+            },
+          })}
+        />
+      );
+      expect(screen.getByRole('heading', { name: 'Hypersonic (Mach 3)' })).toBeInTheDocument();
+      expect(screen.getByText('Redeemed via code')).toBeInTheDocument();
+      expect(screen.getByText('Permanent access — never expires.')).toBeInTheDocument();
+      expect(screen.getByText(/Mach 3/i, { selector: 'p' })).toBeInTheDocument();
+    });
+
     it('P12: a self-hosted server provides premium features and offers nothing to buy', () => {
       render(
         <PlanCard info={info({ billing: 'self_hosted', tier: 'premium', status: 'active' })} />

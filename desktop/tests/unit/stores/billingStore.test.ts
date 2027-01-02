@@ -1229,6 +1229,37 @@ describe('useBillingStore — bundle plans and boost slots', () => {
     });
   });
 
+  it('parses permanent code-sourced bundled plan and boost_slot on /me', async () => {
+    server.use(
+      http.get(ME, () =>
+        HttpResponse.json({
+          tier: 'premium',
+          status: 'active',
+          source: 'code',
+          billing: 'available',
+          code: {
+            current_period_end: null,
+            plan: 'hypersonic_mach3',
+          },
+          boost_slot: {
+            slot_id: 'slot-perm-3',
+            tier: 'mach3',
+          },
+        })
+      )
+    );
+    await billing().fetchMe();
+    expect(billing().meError).toBe(false);
+    expect(billing().me?.code).toEqual({
+      current_period_end: null,
+      plan: 'hypersonic_mach3',
+    });
+    expect(billing().me?.boost_slot).toEqual({
+      slot_id: 'slot-perm-3',
+      tier: 'mach3',
+    });
+  });
+
   it('parses bundled plans in /billing/plans alongside Supersonic and Wing', async () => {
     server.use(
       http.get(PLANS, () =>

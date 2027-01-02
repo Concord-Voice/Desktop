@@ -121,7 +121,12 @@ const MeSchema = z.object({
   billing: z.enum(['self_hosted', 'not_configured', 'available']).catch('not_configured'),
   trial_available: z.boolean().optional().catch(false),
   stripe: StripeRowSchema.optional(),
-  code: z.object({ current_period_end: z.string().nullable() }).optional(),
+  code: z
+    .object({
+      current_period_end: z.string().nullable(),
+      plan: z.string().optional(),
+    })
+    .optional(),
   // A seat or invite this client cannot read is dropped, never guessed at.
   seat: SeatSchema.optional().catch(undefined),
   seats: z
