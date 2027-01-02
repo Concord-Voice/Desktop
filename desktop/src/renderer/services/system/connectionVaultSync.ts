@@ -200,6 +200,7 @@ class ConnectionVaultSyncService {
         userId: ctx.userId,
         serviceUuid: ctx.serviceUuid,
       });
+      if (doc.ownerUserId !== ctx.userId || doc.ownerServiceUuid !== ctx.serviceUuid) return null;
       if (doc.revision > row.version) return null;
       return doc;
     } catch {
@@ -229,11 +230,7 @@ class ConnectionVaultSyncService {
     return generation !== this.generation || this.paused || !isHydrationLifecycleCurrent(guard);
   }
 
-  private applyHydratedRead(
-    ctx: VaultOwnerContext,
-    result: RemoteReadResult,
-    doc: ConnectionVaultDocumentV1 | null
-  ): void {
+  private applyHydratedRead(result: RemoteReadResult, doc: ConnectionVaultDocumentV1 | null): void {
     const store = useConnectionVaultStore.getState();
     if (result.kind === 'unavailable') {
       store.setStatus('unavailable');
@@ -252,10 +249,6 @@ class ConnectionVaultSyncService {
         'error',
         'Could not decrypt or verify your cloud connection backup. It was not applied.'
       );
-      return;
-    }
-    if (ctx.userId !== doc.ownerUserId || ctx.serviceUuid !== doc.ownerServiceUuid) {
-      store.setStatus('error', 'Cloud connection backup owner mismatch. It was not applied.');
       return;
     }
     store.applySynced(doc.entries, result.row.version, result.row.updated_at);
@@ -292,7 +285,7 @@ class ConnectionVaultSyncService {
 
     const doc = result.kind === 'present' ? await this.openAndVerify(result.row, ctx) : null;
     if (isReadStale()) return;
-    this.applyHydratedRead(ctx, result, doc);
+    this.applyHydratedRead(result, doc);
   }
 
   chooseStartFresh(): boolean {

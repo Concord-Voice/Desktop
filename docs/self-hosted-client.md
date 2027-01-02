@@ -234,12 +234,15 @@ optional **Encrypted Cloud Backup (Concord Voice)** section
   unaffected.
 - **Per-device Restore vs. Start Fresh ([Desktop#92](https://github.com/Concord-Voice/Desktop/issues/92)):**
   - **Awaiting choice:** Performs zero vault reads, writes, or deletes across
-    boot, login, restart, ordinary settings sync, or account switching.
+    boot, login, restart, ordinary settings sync, or account switching (only an
+    explicit CVNet password change re-seals existing opaque ciphertext under the
+    new key without changing mode or local connections).
   - **Start Fresh (This Device Only):** Persists a local-only decision in
     device storage (never in synced `user_preferences`). Maintains an
     independent local connection library and performs zero vault reads, writes,
-    or deletes. An empty local library cannot overwrite, clear, or merge into
-    an existing cloud backup.
+    or deletes outside the server-required opaque re-seal during an explicit
+    CVNet password change. An empty local library cannot overwrite, clear, or
+    merge into an existing cloud backup.
   - **Restore Existing Connections:** Read-first and non-destructive. If the
     remote backup is absent, transitions cleanly to Restore & Sync with zero
     uploads. If the local self-hosted library is empty, stages remote

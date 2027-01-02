@@ -84,6 +84,10 @@ third-party servers or stale destructive overwrites.
 - Added a single `resolveAuthorizedVaultContext(kind, options?)` gate in
   `connectionVaultSync.ts` enforcing both CVNet eligibility and persisted mode
   on every read, write, delete, WS update, and post-rotation resume path.
+  The sole exception is `prepareForPasswordRotation` during an explicit CVNet
+  password change, which reads and re-seals existing opaque ciphertext under the
+  new key (required by server `rotateConnectionVault`) without altering
+  `deviceMode`, `store.entries`, or local connections.
 - `chooseRestoreExistingConnections` is read-first and non-destructive: absent
   remote or empty local libraries perform zero `PUT`s; non-empty local + remote
   libraries enter conflict review (`pendingTransitionFrom`) before writing or
