@@ -202,8 +202,9 @@ contract **v50**):
   UI state decoupled from the origin-trust ledger. Labels and endpoint metadata stay on
   this device only — never sent as telemetry, and separate from any future encrypted
   backup opt-in. Canonical origins are always displayed verbatim alongside custom labels.
-- **Clear sign-in vs Forget connection:** **Clear sign-in** signs out and wipes local
-  tokens/E2EE files while keeping the server approved and listed. **Forget** requires a
+- **Clear sign-in vs Forget connection:** **Clear sign-in** signs out, wipes local
+  tokens/E2EE files, and clears the connection's live presentation index entries and
+  active OS notifications while keeping the server approved and listed. **Forget** requires a
   native OS confirmation dialog, disposes the live view (switching to Concord Voice if it
   was foreground), clears custody, revokes all approval records in
   `self-hosted-approvals.json`, removes the `connections.json` entry, clears
@@ -263,9 +264,22 @@ cross-origin media fetches:
   a generation-fenced `presentation:navigate` event to that owning connection.
 - **Notifications and offline state:** Notifications sent through
   `presentation:notify` prefix self-hosted titles with the owning service label and
-  only focus the window or activate the owning connection on a real OS click. Offline
-  connections show per-item indicators and a shared `<output>` (implicit
-  `role="status"`) pill in the `ServerBar`.
+  only focus the window or activate the owning connection on a real OS click. Since
+  IPC contract **v57**, channel notifications carry an optional, validated
+  `channelId` on `presentation:notify` and `presentation:navigate` (restricted to
+  `kind: 'community'`) so clicking a channel notification opens that channel directly;
+  when running inside a released v55/v56 shell that rejects `channelId`, the renderer
+  retries once with the community-only target. Offline connections show per-item
+  indicators and a shared `<output>` (implicit `role="status"`) pill in the
+  `ServerBar`.
+- **Sign-out cleanup (IPC v58):** Signing out removes that connection's communities,
+  DMs, and active OS notifications from the presentation index and broadcasts the
+  updated snapshot. Main clears entries on `credential-end`, `auth:logout`,
+  `auth:clearTokens`, and `connection:clearSignIn`, and refuses
+  `presentation:publish` when the connection holds no live credential in custody.
+  Additive, zero-argument `presentation:clear` (`connection-bound`) covers sign-out
+  paths that do not emit `credential-end` (such as a Remember Me refresh failure where
+  disk tokens remain). In-place token refreshes and cancelled navigations keep entries.
 
 ## Service-Bound Community Invites & Friend Codes
 

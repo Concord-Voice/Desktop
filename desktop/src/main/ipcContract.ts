@@ -515,8 +515,21 @@ import type {
  *        approved connection; adds optional `advertisedServiceId` on
  *        `ConnectionCatalogEntry`. Additive and feature-detected, so
  *        `SPA_MIN_CONTRACT` stays 51.
+ * - v57: Optional `channelId` on `PresentationNotifyTarget`
+ *        (`presentation:notify`) and `PresentationNavigateEvent`
+ *        (`presentation:navigate`) for `kind: 'community'`, so clicking a
+ *        channel desktop notification opens the notified channel instead of
+ *        only switching to its server. `presentation:activateTarget` remains
+ *        strict 3-key. Additive (renderer retries once without `channelId`
+ *        when a v55/v56 shell returns `false`), so `SPA_MIN_CONTRACT` stays 51.
+ * - v58: Sign-out cleanup for the unified presentation index. Adds
+ *        `presentation:clear` (`connection-bound`, zero arguments) so a
+ *        connection clears its own presentation entry and closes its active
+ *        notifications on sign-out paths that do not emit `credential-end`
+ *        (e.g., `rememberMe: true` refresh failure). Additive and
+ *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 56;
+export const IPC_CONTRACT_VERSION = 58;
 
 export type {
   PresentationActionEvent,

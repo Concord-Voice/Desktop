@@ -189,6 +189,7 @@ interface ChannelState {
   removeChannel: (channelId: string) => void;
   removeServerChannels: (serverId: string) => void;
   setActiveChannel: (channelId: string | null) => void;
+  setActiveChannelForServer: (serverId: string, channelId: string) => void;
   clearChannelView: () => void;
   clearChannels: () => void;
 
@@ -684,6 +685,19 @@ export const useChannelStore = wrapStore(
             }
 
             set(updates);
+          },
+
+          setActiveChannelForServer: (serverId: string, channelId: string) => {
+            const { currentServerId, lastChannelByServer } = get();
+            const updatedLastChannel = { ...lastChannelByServer, [serverId]: channelId };
+            if (currentServerId === serverId) {
+              set({ activeChannelId: channelId, lastChannelByServer: updatedLastChannel });
+              return;
+            }
+            // Target server is not loaded in channelStore yet; seed lastChannelByServer
+            // so prepareChannelFetch preserves the prior server's activeChannelId and
+            // buildFetchedChannelCommit selects channelId once fetchChannels resolves.
+            set({ lastChannelByServer: updatedLastChannel });
           },
 
           clearChannelView: () => {

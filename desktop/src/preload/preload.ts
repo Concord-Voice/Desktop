@@ -47,6 +47,7 @@ import {
 import {
   PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
+  PRESENTATION_CLEAR,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
@@ -291,10 +292,11 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
   },
 
-  // Desktop #89 (contract v55). Display-only cross-service presentation index.
+  // Desktop #89 (contract v55/v58). Display-only cross-service presentation index.
   presentation: {
     publish: (payload: PresentationPublishPayload) =>
       ipcRenderer.invoke(PRESENTATION_PUBLISH, payload) as Promise<boolean>,
+    clear: () => ipcRenderer.invoke(PRESENTATION_CLEAR) as Promise<boolean>,
     getSnapshot: () =>
       ipcRenderer.invoke(PRESENTATION_GET_SNAPSHOT) as Promise<PresentationSnapshot>,
     activateTarget: (target: PresentationActivateTarget) =>
@@ -1197,9 +1199,10 @@ export interface ElectronAPI {
     forget?: (serviceId: string) => Promise<ConnectionMutationResult>;
   };
 
-  /** Desktop #89 (contract v55) & Self-Hosted#114 (contract v56): optional presentation bridge. */
+  /** Desktop #89 (contract v55/v58) & Self-Hosted#114 (contract v56): optional presentation bridge. */
   presentation?: {
     publish: (payload: PresentationPublishPayload) => Promise<boolean>;
+    clear?: () => Promise<boolean>;
     getSnapshot: () => Promise<PresentationSnapshot>;
     activateTarget: (target: PresentationActivateTarget) => Promise<boolean>;
     routeAction?: (payload: PresentationRouteActionPayload) => Promise<boolean>;

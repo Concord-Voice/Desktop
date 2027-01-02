@@ -2,6 +2,7 @@ import { useNotificationStore } from '../../stores/ui/notificationStore';
 import { readWindowFocus } from '../../hooks/ui/useWindowFocus';
 import { bootConnection } from './bootConnection';
 import { usePresentationStore } from '../../stores/ui/presentationStore';
+import type { PresentationNotifyTarget } from '../../../shared/presentationIndex';
 
 export type NotificationType = 'dm' | 'mention' | 'message';
 
@@ -124,19 +125,38 @@ class DesktopNotificationService {
 
     const presentation = globalThis.electron?.presentation;
     if (presentation?.notify) {
-      let target: { kind: 'dm' | 'community'; entityId: string } | undefined;
+      let target: PresentationNotifyTarget | undefined;
       if (options.targetType === 'dm') {
         target = { kind: 'dm', entityId: options.targetId };
       } else if (options.targetType === 'channel' && options.serverId) {
-        target = { kind: 'community', entityId: options.serverId };
+        target = {
+          kind: 'community',
+          entityId: options.serverId,
+          ...(options.targetId ? { channelId: options.targetId } : {}),
+        };
       }
-      void presentation
-        .notify({
-          v: 1,
-          title: content.title,
-          body,
-          tag: `${options.targetType}:${options.targetId}`,
+      const basePayload = {
+        v: 1 as const,
+        title: content.title,
+        body,
+        tag: `${options.targetType}:${options.targetId}`,
+      };
+      void Promise.resolve(
+        presentation.notify({
+          ...basePayload,
           ...(target ? { target } : {}),
+        })
+      )
+        .then((accepted) => {
+          // Released v55/v56 shells (Desktop 1.0.1) reject unknown `channelId`
+          // and resolve `false` with no side effects. Retry once without it.
+          if (accepted === false && target?.channelId) {
+            return presentation.notify({
+              ...basePayload,
+              target: { kind: target.kind, entityId: target.entityId },
+            });
+          }
+          return accepted;
         })
         .catch(() => {
           /* non-fatal main-process notification failure */

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => {
     options: Record<string, unknown>;
     listeners: Map<string, Array<() => void>>;
     show: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
     on: ReturnType<typeof vi.fn>;
     emit: (event: string) => void;
   }> = [];
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => {
     options: Record<string, unknown>;
     listeners = new Map<string, Array<() => void>>();
     show = vi.fn();
+    close = vi.fn();
     on = vi.fn((event: string, cb: () => void) => {
       const list = this.listeners.get(event) ?? [];
       list.push(cb);
@@ -57,12 +59,14 @@ import {
 } from '../../../../src/main/connectionRegistry';
 import { _resetIpcRegistryForTesting } from '../../../../src/main/ipc/registry';
 import {
+  clearPresentationForConnection,
   registerPresentationIpc,
   resetPresentationIpcForTesting,
 } from '../../../../src/main/ipc/presentation';
 import {
   PRESENTATION_ACTION,
   PRESENTATION_ACTIVATE_TARGET,
+  PRESENTATION_CLEAR,
   PRESENTATION_GET_SNAPSHOT,
   PRESENTATION_NAVIGATE,
   PRESENTATION_NOTIFY,
@@ -114,15 +118,25 @@ describe('main/ipc/presentation', () => {
 
   function setupTwoConnections() {
     const makeSession = () => ({}) as Electron.Session;
-    const makeCustody = () => ({}) as never;
+    const custodyStateByOrigin = new Map<
+      string,
+      { credentialOwner: number | null; pendingE2EEUnlock: boolean }
+    >();
+    const makeCustody = (serviceId: string) => {
+      const state = { credentialOwner: 1 as number | null, pendingE2EEUnlock: false };
+      custodyStateByOrigin.set(serviceId, state);
+      return {
+        getCredentialCustodyState: () => state,
+      } as never;
+    };
     const saasSvc = registerService('https://api.concordvoice.chat', {
       makeSession,
-      makeCustody,
+      makeCustody: () => makeCustody('saas'),
       isValidatedSelfHostedApiBase: () => true,
     });
     const hostSvc = registerService('https://alpha.example.com', {
       makeSession,
-      makeCustody,
+      makeCustody: () => makeCustody('host'),
       isValidatedSelfHostedApiBase: () => true,
     });
     if (!saasSvc.ok || !hostSvc.ok) throw new Error('register failed');
@@ -141,7 +155,12 @@ describe('main/ipc/presentation', () => {
       hostSvc: hostSvc.service,
       saasWc,
       hostWc,
+      saasConn: saasConn.record,
       hostConn: hostConn.record,
+      setCredentialOwner: (which: 'saas' | 'host', owner: number | null) => {
+        const state = custodyStateByOrigin.get(which);
+        if (state) state.credentialOwner = owner;
+      },
     };
   }
 
@@ -243,6 +262,56 @@ describe('main/ipc/presentation', () => {
     expect(sendToConnection).not.toHaveBeenCalled();
   });
 
+  it('forwards optional channelId for community notification clicks and refuses dm channelId', () => {
+    const { hostWc, hostSvc, hostConn } = setupTwoConnections();
+    const notify = mocks.handlers.get(PRESENTATION_NOTIFY)!;
+
+    // Community notification with channelId forwards it on OS click.
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: '#general',
+        body: 'Hi',
+        tag: 'channel:ch-1',
+        target: { kind: 'community', entityId: 'srv-9', channelId: 'ch-1' },
+      })
+    ).toBe(true);
+    mocks.notificationInstances[0].emit('click');
+    expect(sendToConnection).toHaveBeenCalledWith(
+      { connectionId: hostConn.connectionId, generation: hostConn.generation },
+      PRESENTATION_NAVIGATE,
+      { serviceId: hostSvc.serviceId, kind: 'community', entityId: 'srv-9', channelId: 'ch-1' }
+    );
+
+    // Community notification without channelId omits channelId.
+    sendToConnection.mockClear();
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: 'Guild',
+        body: 'Ping',
+        tag: 'channel:srv-9',
+        target: { kind: 'community', entityId: 'srv-9' },
+      })
+    ).toBe(true);
+    mocks.notificationInstances[1].emit('click');
+    const emitted = sendToConnection.mock.calls[0][2] as Record<string, unknown>;
+    expect(emitted).toEqual({ serviceId: hostSvc.serviceId, kind: 'community', entityId: 'srv-9' });
+    expect('channelId' in emitted).toBe(false);
+
+    // DM notification with channelId is refused with no Notification created.
+    expect(
+      notify(eventFor(hostWc), {
+        v: 1,
+        title: 'Alice',
+        body: 'Bad',
+        tag: 'dm:42',
+        target: { kind: 'dm', entityId: '42', channelId: 'ch-1' },
+      })
+    ).toBe(false);
+    expect(mocks.notificationInstances).toHaveLength(2);
+  });
+
   it('routes presentation:routeAction from foreground to a live target with optional code', () => {
     const { saasWc, hostWc, hostSvc, hostConn } = setupTwoConnections();
     const routeAction = mocks.handlers.get(PRESENTATION_ROUTE_ACTION)!;
@@ -306,5 +375,262 @@ describe('main/ipc/presentation', () => {
     ).toBe(false);
     expect(activateConnection).not.toHaveBeenCalled();
     expect(sendToConnection).not.toHaveBeenCalled();
+  });
+
+  it('clears connection A entries and broadcasts when connection A signs out (credential-end)', () => {
+    const { saasSvc, hostSvc, saasWc, hostWc, saasConn } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+
+    expect(
+      publish(eventFor(saasWc), {
+        v: 1,
+        state: 'online',
+        communities: [
+          { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+        ],
+        dms: [
+          {
+            id: 'a-dm1',
+            name: 'Alice',
+            unreadCount: 2,
+            hasMention: false,
+            muted: false,
+            lastActivityMs: 200,
+            isGroup: false,
+          },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      publish(eventFor(hostWc), {
+        v: 1,
+        state: 'online',
+        communities: [
+          { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [
+          {
+            id: 'b-dm1',
+            name: 'Bob',
+            unreadCount: 1,
+            hasMention: false,
+            muted: false,
+            lastActivityMs: 100,
+            isGroup: false,
+          },
+        ],
+      })
+    ).toBe(true);
+
+    const before = getSnapshot(eventFor(hostWc)) as PresentationSnapshot;
+    expect(before.services.map((s) => s.serviceId)).toContain(saasSvc.serviceId);
+    expect(before.services.map((s) => s.serviceId)).toContain(hostSvc.serviceId);
+    expect(before.communities.map((c) => c.serviceId)).toContain(saasSvc.serviceId);
+    expect(before.dms.map((d) => d.serviceId)).toContain(saasSvc.serviceId);
+
+    broadcast.mockClear();
+    advanceGeneration(saasConn.connectionId, 'credential-end');
+
+    expect(broadcast).toHaveBeenCalledWith(
+      PRESENTATION_UPDATED,
+      expect.objectContaining({
+        services: [expect.objectContaining({ serviceId: hostSvc.serviceId })],
+        communities: [expect.objectContaining({ serviceId: hostSvc.serviceId, id: 'b-c1' })],
+        dms: [expect.objectContaining({ serviceId: hostSvc.serviceId, id: 'b-dm1' })],
+      })
+    );
+
+    const after = getSnapshot(eventFor(hostWc)) as PresentationSnapshot;
+    expect(after.services.filter((s) => s.serviceId === saasSvc.serviceId)).toEqual([]);
+    expect(after.communities.filter((c) => c.serviceId === saasSvc.serviceId)).toEqual([]);
+    expect(after.dms.filter((d) => d.serviceId === saasSvc.serviceId)).toEqual([]);
+    expect(after.services.map((s) => s.serviceId)).toEqual([hostSvc.serviceId]);
+    expect(after.communities.map((c) => c.id)).toEqual(['b-c1']);
+    expect(after.dms.map((d) => d.id)).toEqual(['b-dm1']);
+  });
+
+  it('closes active notifications on credential-end without resetting publish rate limits', () => {
+    const { saasWc, saasConn } = setupTwoConnections();
+    const notify = mocks.handlers.get(PRESENTATION_NOTIFY)!;
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+
+    expect(
+      notify(eventFor(saasWc), {
+        v: 1,
+        title: 'Alice',
+        body: 'Ping',
+        tag: 'dm:1',
+        target: { kind: 'dm', entityId: '1' },
+      })
+    ).toBe(true);
+    const notif = mocks.notificationInstances[0];
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+      const payload = { v: 1, state: 'online', communities: [], dms: [] };
+      let allowedBefore = 0;
+      for (let i = 0; i < 25; i++) {
+        if (publish(eventFor(saasWc), payload) === true) allowedBefore++;
+      }
+      expect(allowedBefore).toBe(20);
+
+      advanceGeneration(saasConn.connectionId, 'credential-end');
+      expect(notif.close).toHaveBeenCalledTimes(1);
+
+      // Rate-limit bucket must persist across sign-out so a live view cannot reset it.
+      expect(publish(eventFor(saasWc), payload)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles presentation:clear strictly for the calling connection and suppresses duplicate broadcasts', () => {
+    const { saasSvc, hostSvc, saasWc, hostWc } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const clear = mocks.handlers.get(PRESENTATION_CLEAR)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+    const notify = mocks.handlers.get(PRESENTATION_NOTIFY)!;
+
+    publish(eventFor(saasWc), {
+      v: 1,
+      state: 'online',
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
+      dms: [],
+    });
+    publish(eventFor(hostWc), {
+      v: 1,
+      state: 'online',
+      communities: [
+        { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
+      dms: [],
+    });
+    notify(eventFor(hostWc), {
+      v: 1,
+      title: 'Bob',
+      body: 'Hello',
+      tag: 'dm:2',
+    });
+    const hostNotif = mocks.notificationInstances[0];
+
+    broadcast.mockClear();
+    expect(clear(eventFor(hostWc))).toBe(true);
+    expect(hostNotif.close).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+
+    const after = getSnapshot(eventFor(saasWc)) as PresentationSnapshot;
+    expect(after.services.map((s) => s.serviceId)).toEqual([saasSvc.serviceId]);
+    expect(after.services.filter((s) => s.serviceId === hostSvc.serviceId)).toEqual([]);
+
+    // Repeated clear must not emit a duplicate broadcast.
+    broadcast.mockClear();
+    expect(clear(eventFor(hostWc))).toBe(true);
+    expect(broadcast).not.toHaveBeenCalled();
+
+    // Clicking a notification after presentation:clear must be ignored even if generation did not advance.
+    hostNotif.emit('click');
+    expect(focusShellWindow).not.toHaveBeenCalled();
+    expect(activateConnection).not.toHaveBeenCalled();
+    expect(sendToConnection).not.toHaveBeenCalled();
+  });
+
+  it('clearPresentationForConnection removes entries and broadcasts idempotently', () => {
+    const { saasSvc, hostSvc, saasWc, hostWc, saasConn } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+
+    publish(eventFor(saasWc), {
+      v: 1,
+      state: 'online',
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+      ],
+      dms: [],
+    });
+    publish(eventFor(hostWc), {
+      v: 1,
+      state: 'online',
+      communities: [
+        { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+      ],
+      dms: [],
+    });
+
+    broadcast.mockClear();
+    expect(clearPresentationForConnection(saasConn.connectionId)).toBe(true);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    const snap = getSnapshot(eventFor(hostWc)) as PresentationSnapshot;
+    expect(snap.services.map((s) => s.serviceId)).toEqual([hostSvc.serviceId]);
+    expect(snap.services.filter((s) => s.serviceId === saasSvc.serviceId)).toEqual([]);
+
+    broadcast.mockClear();
+    expect(clearPresentationForConnection(saasConn.connectionId)).toBe(false);
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('keeps connection A entries across token refresh and cancelled navigation', () => {
+    const { saasSvc, hostWc, saasWc, saasConn } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+
+    publish(eventFor(saasWc), {
+      v: 1,
+      state: 'online',
+      communities: [
+        { id: 'a-c1', name: 'SaaS Guild', unreadCount: 1, hasMention: false, muted: false },
+      ],
+      dms: [],
+    });
+
+    broadcast.mockClear();
+    // Cancelled navigation emits `document` (or nothing); credential-start precedes new auth.
+    advanceGeneration(saasConn.connectionId, 'document');
+    advanceGeneration(saasConn.connectionId, 'credential-start');
+    // Token refresh rotates in-place and emits no credential-end event.
+    expect(broadcast).not.toHaveBeenCalled();
+
+    const snap = getSnapshot(eventFor(hostWc)) as PresentationSnapshot;
+    expect(snap.services.map((s) => s.serviceId)).toEqual([saasSvc.serviceId]);
+    expect(snap.communities.map((c) => c.id)).toEqual(['a-c1']);
+  });
+
+  it('refuses presentation:publish when the sender has no live credential in custody', () => {
+    const { saasSvc, hostSvc, saasWc, hostWc, setCredentialOwner } = setupTwoConnections();
+    const publish = mocks.handlers.get(PRESENTATION_PUBLISH)!;
+    const getSnapshot = mocks.handlers.get(PRESENTATION_GET_SNAPSHOT)!;
+
+    expect(
+      publish(eventFor(saasWc), {
+        v: 1,
+        state: 'online',
+        communities: [
+          { id: 'a-c1', name: 'SaaS Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [],
+      })
+    ).toBe(true);
+
+    setCredentialOwner('host', null);
+    broadcast.mockClear();
+
+    expect(
+      publish(eventFor(hostWc), {
+        v: 1,
+        state: 'offline',
+        communities: [
+          { id: 'b-c1', name: 'Host Guild', unreadCount: 0, hasMention: false, muted: false },
+        ],
+        dms: [],
+      })
+    ).toBe(false);
+    expect(broadcast).not.toHaveBeenCalled();
+
+    const snap = getSnapshot(eventFor(saasWc)) as PresentationSnapshot;
+    expect(snap.services.map((s) => s.serviceId)).toEqual([saasSvc.serviceId]);
+    expect(snap.services.filter((s) => s.serviceId === hostSvc.serviceId)).toEqual([]);
   });
 });

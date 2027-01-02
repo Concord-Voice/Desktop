@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CONTRACT_VERSION, SPA_MIN_CONTRACT } from '../../../src/main/ipcContract';
 
 describe('IPC contract numbers', () => {
-  it('ships contract 53 and demands 51', () => {
+  it('ships contract 58 and demands 51', () => {
     // v36 (`electron.capture.*`) is feature-detected by the renderer
     // (`typeof globalThis.electron?.capture?.acquire === 'function'`), so a shell below
     // 36 keeps today's capture behaviour: capability, not demand.
@@ -65,7 +65,12 @@ describe('IPC contract numbers', () => {
     // v56 (Self-Hosted#114) adds `presentation:routeAction` and the
     // `presentation:action` push for cross-service modal action handoff;
     // `SPA_MIN_CONTRACT` stays 51.
-    expect(IPC_CONTRACT_VERSION).toBe(56);
+    // v57 adds optional `channelId` on `PresentationNotifyTarget` and
+    // `PresentationNavigateEvent` for `kind: 'community'` so channel
+    // notification clicks open the notified channel; `SPA_MIN_CONTRACT` stays 51.
+    // v58 adds `presentation:clear` (`connection-bound`, zero arguments) for
+    // sign-out cleanup of the unified presentation index; `SPA_MIN_CONTRACT` stays 51.
+    expect(IPC_CONTRACT_VERSION).toBe(58);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

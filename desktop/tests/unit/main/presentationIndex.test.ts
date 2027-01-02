@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ConnectionId, Generation, ServiceId } from '../../../src/shared/connectionIdentity';
 import {
+  clearPresentation,
   getPresentationSnapshot,
   handlePresentationGeneration,
   presentationEntryCount,
@@ -115,7 +116,59 @@ describe('main/presentationIndex', () => {
     expect(snap.dms.map((d) => d.serviceId)).toEqual([HOST_A, HOST_B, SAAS]);
   });
 
-  it('retains entries on credential refresh/document advance and drops on renderer-gone/disposed', () => {
+  it('retains entries on document/credential-start and drops on credential-end/renderer-gone/disposed', () => {
+    const owner = {
+      connectionId: CONN_A,
+      generation: GEN_1,
+      serviceId: HOST_A,
+      kind: 'selfhost' as const,
+      label: 'Guild A',
+    };
+    const payload = {
+      v: 1 as const,
+      state: 'online' as const,
+      communities: [{ id: 'c1', name: 'Ops', unreadCount: 1, hasMention: false, muted: false }],
+      dms: [
+        {
+          id: 'dm-1',
+          name: 'Alex',
+          unreadCount: 2,
+          hasMention: false,
+          muted: false,
+          lastActivityMs: 100,
+          isGroup: false,
+        },
+      ],
+    };
+
+    publishPresentation(owner, payload);
+    // Cancelled navigation (document) and credential-start keep entries under the new generation.
+    expect(handlePresentationGeneration(CONN_A, GEN_2, 'document')).toBe(false);
+    expect(presentationEntryCount()).toBe(1);
+    expect(handlePresentationGeneration(CONN_A, GEN_2, 'credential-start')).toBe(false);
+    expect(presentationEntryCount()).toBe(1);
+
+    // Real sign-out (credential-end) removes the entry immediately.
+    expect(handlePresentationGeneration(CONN_A, GEN_2, 'credential-end')).toBe(true);
+    expect(presentationEntryCount()).toBe(0);
+    expect(getPresentationSnapshot(null)).toEqual({
+      v: 1,
+      services: [],
+      communities: [],
+      dms: [],
+    });
+
+    // renderer-gone and disposed also remove entries.
+    publishPresentation(owner, payload);
+    expect(handlePresentationGeneration(CONN_A, GEN_2, 'renderer-gone')).toBe(true);
+    expect(presentationEntryCount()).toBe(0);
+
+    publishPresentation(owner, payload);
+    expect(handlePresentationGeneration(CONN_A, GEN_2, 'disposed')).toBe(true);
+    expect(presentationEntryCount()).toBe(0);
+  });
+
+  it('clearPresentation removes a connection entry idempotently', () => {
     publishPresentation(
       {
         connectionId: CONN_A,
@@ -126,9 +179,8 @@ describe('main/presentationIndex', () => {
       },
       { v: 1, state: 'online', communities: [], dms: [] }
     );
-    expect(handlePresentationGeneration(CONN_A, GEN_2, 'credential-end')).toBe(false);
-    expect(presentationEntryCount()).toBe(1);
-    expect(handlePresentationGeneration(CONN_A, GEN_2, 'renderer-gone')).toBe(true);
+    expect(clearPresentation(CONN_A)).toBe(true);
     expect(presentationEntryCount()).toBe(0);
+    expect(clearPresentation(CONN_A)).toBe(false);
   });
 });

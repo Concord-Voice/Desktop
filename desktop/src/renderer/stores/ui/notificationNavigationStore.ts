@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { wrapStore } from '../../utils/runtime/createStore';
 
-interface PendingNavigation {
+export interface PendingNavigation {
   type: 'channel' | 'dm';
   targetId: string;
   serverId?: string;
