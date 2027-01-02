@@ -142,23 +142,55 @@ async function refetchServersAfterInFlight(): Promise<void> {
   await useServerStore.getState().fetchServers();
 }
 
-function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void {
+function evictInactiveRbacCaches(
+  serverId: string,
+  serverChannelIds: readonly string[],
+  options: RbacRefreshOptions
+): void {
   const permissions = usePermissionStore.getState();
   const members = useMemberStore.getState();
+  if (options.refreshServerPerms) permissions.evictServerPermissions([serverId]);
+  if (options.refreshServerPerms || options.refreshChannels) {
+    permissions.evictChannelPermissions(serverChannelIds);
+  }
+  if (options.refreshChannelMembers) members.invalidateChannelMembers(serverChannelIds);
+}
+
+function refreshActiveRbacMembers(
+  serverId: string,
+  activeChannelId: string | null,
+  serverChannelIds: readonly string[],
+  options: RbacRefreshOptions
+): void {
+  const permissions = usePermissionStore.getState();
+  const members = useMemberStore.getState();
+  const matchesServer =
+    members.membersServerId === serverId || members.membersLoadingServerId === serverId;
+  if (options.refreshMembers && matchesServer) {
+    void members.fetchMembers(serverId);
+  }
+  if (!options.refreshChannelMembers) return;
+  members.invalidateChannelMembers(serverChannelIds);
+  if (
+    activeChannelId !== null &&
+    permissions.channelMembersCapability[serverId] === true &&
+    members.memberListScope === 'channel'
+  ) {
+    void members.fetchChannelMembers(activeChannelId, serverId);
+  }
+}
+
+function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void {
+  const permissions = usePermissionStore.getState();
   const channelStore = useChannelStore.getState();
   const serverStore = useServerStore.getState();
-  const isActive = serverStore.activeServerId === serverId;
   const serverChannelIds = channelStore.channelIdsByServer[serverId] ?? [];
 
   if (options.refreshRoles) void permissions.fetchRoles(serverId);
   if (options.refreshServers) void refetchServersAfterInFlight();
 
-  if (!isActive) {
-    if (options.refreshServerPerms) permissions.evictServerPermissions([serverId]);
-    if (options.refreshServerPerms || options.refreshChannels) {
-      permissions.evictChannelPermissions(serverChannelIds);
-    }
-    if (options.refreshChannelMembers) members.invalidateChannelMembers(serverChannelIds);
+  if (serverStore.activeServerId !== serverId) {
+    evictInactiveRbacCaches(serverId, serverChannelIds, options);
     return;
   }
 
@@ -170,22 +202,7 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
     if (activeChannelId !== null) void permissions.fetchChannelPermissions(activeChannelId);
   }
   if (options.refreshChannels) void channelStore.fetchChannels(serverId);
-  if (
-    options.refreshMembers &&
-    (members.membersServerId === serverId || members.membersLoadingServerId === serverId)
-  ) {
-    void members.fetchMembers(serverId);
-  }
-  if (options.refreshChannelMembers) {
-    members.invalidateChannelMembers(serverChannelIds);
-    if (
-      activeChannelId !== null &&
-      permissions.channelMembersCapability[serverId] === true &&
-      members.memberListScope === 'channel'
-    ) {
-      void members.fetchChannelMembers(activeChannelId, serverId);
-    }
-  }
+  refreshActiveRbacMembers(serverId, activeChannelId, serverChannelIds, options);
 }
 
 function executeChannelPermissionsRefresh(serverId: string, channelIds: readonly string[]): void {

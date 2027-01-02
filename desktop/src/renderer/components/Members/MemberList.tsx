@@ -124,6 +124,45 @@ const CompactMemberGroups: React.FC<CompactMemberGroupsProps> = ({
   </>
 );
 
+function findLiveMember(
+  userId: string | null | undefined,
+  displayedMembers: readonly ServerMember[],
+  members: readonly ServerMember[]
+): ServerMember | null {
+  if (!userId) return null;
+  return (
+    displayedMembers.find((m) => m.user_id === userId) ??
+    members.find((m) => m.user_id === userId) ??
+    null
+  );
+}
+
+const MemberScopeToggle: React.FC<{
+  scope: 'channel' | 'all';
+  onChange: (scope: 'channel' | 'all') => void;
+}> = ({ scope, onChange }) => (
+  <fieldset className="member-scope-toggle" aria-label="Member list scope">
+    <button
+      type="button"
+      className={`member-scope-btn${scope === 'channel' ? ' active' : ''}`}
+      aria-pressed={scope === 'channel'}
+      title="Showing members who can view this channel"
+      onClick={() => onChange('channel')}
+    >
+      Channel
+    </button>
+    <button
+      type="button"
+      className={`member-scope-btn${scope === 'all' ? ' active' : ''}`}
+      aria-pressed={scope === 'all'}
+      title="Showing all server members"
+      onClick={() => onChange('all')}
+    >
+      All
+    </button>
+  </fieldset>
+);
+
 const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
   const activeServerId = useServerStore((state) => state.activeServerId);
   const activeChannelId = useChannelStore((state) => state.activeChannelId);
@@ -189,17 +228,9 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
 
   // Derive live member data from store (prefer displayed roster, fall back to full roster
   // so an open profile card never flickers when toggling Channel/All scope).
-  const selectedMemberData = selectedMember
-    ? (displayedMembers.find((m) => m.user_id === selectedMember.userId) ??
-      members.find((m) => m.user_id === selectedMember.userId) ??
-      null)
-    : null;
+  const selectedMemberData = findLiveMember(selectedMember?.userId, displayedMembers, members);
 
-  const fullProfileMemberData = fullProfileUserId
-    ? (displayedMembers.find((m) => m.user_id === fullProfileUserId) ??
-      members.find((m) => m.user_id === fullProfileUserId) ??
-      null)
-    : null;
+  const fullProfileMemberData = findLiveMember(fullProfileUserId, displayedMembers, members);
 
   // Track collapsed role groups
   // eslint-disable-next-line @eslint-react/use-state -- Set() is cheap to construct; lazy initializer would add noise without benefit
@@ -444,32 +475,21 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
     }
   }, [openGroup, selectedGroup]);
 
+  const handleRetry = useCallback(() => {
+    if (isChannelScoped && activeChannelId) {
+      void fetchChannelMembers(activeChannelId, activeServerId ?? undefined);
+    } else if (activeServerId) {
+      void fetchMembers(activeServerId);
+    }
+  }, [isChannelScoped, activeChannelId, activeServerId, fetchChannelMembers, fetchMembers]);
+
   return (
     <div ref={listRef} className={`member-list${compact ? ' member-list--compact' : ''}`}>
       {!compact && (
         <div className="member-list-header">
           <h3 title="Members">Members</h3>
           {canFilterByChannel && (
-            <div className="member-scope-toggle" role="group" aria-label="Member list scope">
-              <button
-                type="button"
-                className={`member-scope-btn${memberListScope === 'channel' ? ' active' : ''}`}
-                aria-pressed={memberListScope === 'channel'}
-                title="Showing members who can view this channel"
-                onClick={() => setMemberListScope('channel')}
-              >
-                Channel
-              </button>
-              <button
-                type="button"
-                className={`member-scope-btn${memberListScope === 'all' ? ' active' : ''}`}
-                aria-pressed={memberListScope === 'all'}
-                title="Showing all server members"
-                onClick={() => setMemberListScope('all')}
-              >
-                All
-              </button>
-            </div>
+            <MemberScopeToggle scope={memberListScope} onChange={setMemberListScope} />
           )}
         </div>
       )}
@@ -589,16 +609,7 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       {displayedError && displayedMembers.length === 0 && !displayedLoading && (
         <div className="member-list-error">
           <p>{displayedError}</p>
-          <button
-            onClick={() => {
-              if (isChannelScoped && activeChannelId) {
-                void fetchChannelMembers(activeChannelId, activeServerId ?? undefined);
-              } else if (activeServerId) {
-                void fetchMembers(activeServerId);
-              }
-            }}
-            className="retry-btn"
-          >
+          <button onClick={handleRetry} className="retry-btn">
             Retry
           </button>
         </div>
