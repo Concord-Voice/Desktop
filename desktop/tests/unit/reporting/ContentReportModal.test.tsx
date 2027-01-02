@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ContentReportModal from '../../../src/renderer/components/Reporting/ContentReportModal';
 import ContentReportModalHost from '../../../src/renderer/components/Reporting/ContentReportModalHost';
@@ -9,7 +10,14 @@ import * as service from '../../../src/renderer/services/system/reporting/conten
 import * as snapshot from '../../../src/renderer/services/system/reporting/reportSnapshot';
 import MessageContextMenu from '../../../src/renderer/components/Chat/MessageContextMenu';
 import ChannelContextMenu from '../../../src/renderer/components/Channels/ChannelContextMenu';
+import ServerContextMenu from '../../../src/renderer/components/Servers/ServerContextMenu';
+import MemberContextMenu from '../../../src/renderer/components/Members/MemberContextMenu';
+import DMConversationContextMenu from '../../../src/renderer/components/DirectMessages/DMConversationContextMenu';
+import { useUserStore } from '../../../src/renderer/stores/auth/userStore';
 import type { MessageWithStatus, Channel } from '../../../src/renderer/types/chat';
+import type { ServerWithRole } from '../../../src/renderer/types/server';
+import type { ServerMember } from '../../../src/renderer/stores/chat/memberStore';
+import type { DMConversation } from '../../../src/renderer/stores/chat/dmStore';
 
 const CHANNEL_ID = '22222222-2222-4222-8222-222222222222';
 const MSG_ID = '33333333-3333-4333-8333-333333333333';
@@ -150,6 +158,157 @@ describe('ContentReportModal & context menu capability gating', () => {
       />
     );
     expect(screen.getByText('Report Channel')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Report Channel'));
+    expect(useContentReportStore.getState().target?.contextType).toBe('channel');
+  });
+
+  it('gates Report items across Server, Member, and DM context menus', () => {
+    useUserStore.setState({
+      user: { id: 'self-id', username: 'me', email: 'me@example.test' } as ReturnType<
+        typeof useUserStore.getState
+      >['user'],
+    });
+    const server: ServerWithRole = {
+      id: 'srv-1',
+      name: 'Alpha',
+      owner_id: 'other-owner',
+      role: 'member',
+    } as ServerWithRole;
+    const member: ServerMember = {
+      user_id: AUTHOR_ID,
+      username: 'alice',
+      display_name: 'Alice',
+      roles: [],
+    } as unknown as ServerMember;
+    const dm: DMConversation = {
+      id: CHANNEL_ID,
+      isGroup: false,
+      isPersonal: false,
+      createdBy: AUTHOR_ID,
+      unreadCount: 0,
+      participants: [
+        { userId: 'self-id', username: 'me', displayName: 'Me', role: 'member' },
+        { userId: AUTHOR_ID, username: 'alice', displayName: 'Alice', role: 'member' },
+      ],
+    } as unknown as DMConversation;
+
+    setSupported(true);
+    const { container: c1 } = render(
+      <ServerContextMenu
+        server={server}
+        position={{ x: 0, y: 0 }}
+        onClose={vi.fn()}
+        onEditServer={vi.fn()}
+        onDeleteServer={vi.fn()}
+        onLeaveServer={vi.fn()}
+        onInvite={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByText('Report Server'));
+    expect(useContentReportStore.getState().target?.contextType).toBe('server');
+    c1.remove();
+
+    render(
+      <MemoryRouter>
+        <MemberContextMenu
+          member={member}
+          position={{ x: 0, y: 0 }}
+          serverId="srv-1"
+          ownerUserId="other-owner"
+          onClose={vi.fn()}
+          onViewProfile={vi.fn()}
+          onBan={vi.fn()}
+          onKick={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByText('Report User'));
+    expect(useContentReportStore.getState().target?.contextType).toBe('user');
+
+    render(
+      <DMConversationContextMenu
+        conversation={dm}
+        currentUserId="self-id"
+        position={{ x: 0, y: 0 }}
+        onClose={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByText('Report Conversation'));
+    expect(useContentReportStore.getState().target?.contextType).toBe('dm');
+  });
+
+  it('covers loading/empty/plural states, screenshot upload, and error snapshot paths', async () => {
+    vi.spyOn(service, 'uploadReportScreenshot').mockResolvedValue({
+      ok: true,
+      id: '55555555-5555-4555-8555-555555555555',
+      sha256: 'd'.repeat(64),
+    });
+    vi.spyOn(snapshot, 'captureInitiationSnapshot').mockResolvedValue({
+      ok: false,
+      code: 'unavailable',
+      message: 'Snapshot failed',
+    });
+
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:shot');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const { rerender } = render(
+        <ModalProvider>
+          <ContentReportModal
+            isOpen
+            target={{ contextType: 'dm', contextId: CHANNEL_ID, label: 'Alice' }}
+            snapshotStatus="loading"
+            snapshots={[]}
+            skippedCount={2}
+            preselectedIds={[]}
+            snapshotError={null}
+            onClose={vi.fn()}
+          />
+        </ModalProvider>
+      );
+      expect(screen.getByText('Report Conversation')).toBeInTheDocument();
+      expect(screen.getByText(/Decrypting recent message snapshot/i)).toBeInTheDocument();
+      expect(screen.getByText(/2 messages could not be decrypted/i)).toBeInTheDocument();
+
+      const fileInput = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      const file = new File(['png'], 'shot.png', { type: 'image/png' });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      expect(await screen.findByText('Ready')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }));
+      expect(screen.queryByText('Ready')).not.toBeInTheDocument();
+
+      rerender(
+        <ModalProvider>
+          <ContentReportModal
+            isOpen
+            target={{ contextType: 'channel', contextId: CHANNEL_ID, label: '#general' }}
+            snapshotStatus="ready"
+            snapshots={[]}
+            skippedCount={0}
+            preselectedIds={[]}
+            snapshotError={null}
+            onClose={vi.fn()}
+          />
+        </ModalProvider>
+      );
+      expect(screen.getByText('Report Channel')).toBeInTheDocument();
+      expect(screen.getByText('No decryptable messages were captured.')).toBeInTheDocument();
+
+      setSupported(true);
+      act(() => {
+        useContentReportStore
+          .getState()
+          .openReport({ contextType: 'channel', contextId: CHANNEL_ID });
+      });
+      await waitFor(() => {
+        expect(useContentReportStore.getState().snapshotStatus).toBe('error');
+      });
+    } finally {
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+    }
   });
 
   it('renders Report Message in MessageContextMenu only when onReport is provided', () => {

@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import fixture from '../../fixtures/report-canonical-v1.json';
+import { e2eeService } from '../../../src/renderer/services/e2ee/e2eeService';
 import {
   buildCanonicalMessageDigestBytes,
   buildCanonicalReportBytes,
   computeMessageDigest,
   formatCreatedAtUtc,
   MAX_MESSAGE_DIGESTS,
+  validateMessageEvidence,
   validateReportEnvelope,
   type ReportEnvelope,
 } from '../../../src/renderer/services/system/reporting/canonicalReport';
@@ -124,6 +126,42 @@ describe('canonicalReport (report/v1 & msg-digest/v1 parity)', () => {
       sha256: 'a'.repeat(64),
     }));
     expect(() => validateReportEnvelope({ ...base, message_digests: tooMany })).toThrow();
+    expect(() =>
+      validateReportEnvelope({ ...base, context_type: 'bogus' as ReportEnvelope['context_type'] })
+    ).toThrow();
+    expect(() => validateReportEnvelope({ ...base, context_id: 'BAD' })).toThrow();
+    expect(() => validateReportEnvelope({ ...base, target_user_id: 'BAD' })).toThrow();
+    expect(() =>
+      validateReportEnvelope({ ...base, category: 'bogus' as ReportEnvelope['category'] })
+    ).toThrow();
+    expect(() =>
+      validateMessageEvidence({ ...fixture.message_evidence, message_id: 'BAD' })
+    ).toThrow();
+    expect(() =>
+      validateMessageEvidence({ ...fixture.message_evidence, author_id: 'BAD' })
+    ).toThrow();
+    expect(() =>
+      validateMessageEvidence({ ...fixture.message_evidence, created_at: '2026-12-29' })
+    ).toThrow();
+    expect(() =>
+      validateMessageEvidence({ ...fixture.message_evidence, key_version: 0 })
+    ).toThrow();
+    expect(() =>
+      validateMessageEvidence({
+        ...fixture.message_evidence,
+        plaintext: 123 as unknown as string,
+      })
+    ).toThrow();
     expect(encoder.encode('ok').byteLength).toBe(2);
+  });
+
+  it('delegates e2eeService.signReportEnvelope and computes e2eeService.sha256Hex', async () => {
+    const hash = await e2eeService.sha256Hex(encoder.encode('abc'));
+    expect(hash).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+
+    const signSpy = vi.spyOn(e2eeService, 'signAgeClaim').mockResolvedValue('sig-b64');
+    const bytes = encoder.encode('report/v1');
+    expect(await e2eeService.signReportEnvelope(bytes)).toBe('sig-b64');
+    expect(signSpy).toHaveBeenCalledWith(bytes);
   });
 });

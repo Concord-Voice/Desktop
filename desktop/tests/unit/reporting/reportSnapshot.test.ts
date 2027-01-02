@@ -124,4 +124,72 @@ describe('captureInitiationSnapshot', () => {
       expect(result.code).toBe('unavailable');
     }
   });
+
+  it('uses decryptForChannel when key_version is absent, handles author labels and decrypt errors', async () => {
+    const fetchSpy = vi.spyOn(apiClient, 'apiFetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: MSG_ID,
+              user_id: AUTHOR_ID,
+              username: 'bob_handle',
+              content: 'cipher-unlabelled',
+              created_at: '2026-12-29T12:00:00Z',
+            },
+            {
+              id: '66666666-6666-4666-8666-666666666666',
+              user_id: AUTHOR_ID,
+              content: 'cipher-id-only',
+              created_at: '2026-12-29T12:01:00Z',
+            },
+            {
+              id: '77777777-7777-4777-8777-777777777777',
+              user_id: AUTHOR_ID,
+              content: 'broken',
+              created_at: '2026-12-29T12:02:00Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const decryptSpy = vi
+      .spyOn(e2eeService, 'decryptForChannel')
+      .mockResolvedValueOnce('unlabelled text')
+      .mockResolvedValueOnce('id-only text')
+      .mockRejectedValueOnce(new Error('decrypt failed'));
+    vi.spyOn(e2eeService, 'sha256Hex').mockResolvedValue('c'.repeat(64));
+
+    const result = await captureInitiationSnapshot({
+      contextType: 'channel',
+      contextId: CHANNEL_ID,
+      limit: 999,
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/v1/channels/${CHANNEL_ID}/messages?limit=50`,
+      expect.any(Object)
+    );
+    expect(decryptSpy).toHaveBeenCalledTimes(3);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.skippedCount).toBe(1);
+    expect(result.items[0].authorLabel).toBe('bob_handle');
+    expect(result.items[1].authorLabel).toBe(AUTHOR_ID.slice(0, 8));
+  });
+
+  it('returns unavailable on network throw or malformed JSON', async () => {
+    vi.spyOn(apiClient, 'apiFetch')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        new Response('not json', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      );
+
+    expect(
+      (await captureInitiationSnapshot({ contextType: 'channel', contextId: CHANNEL_ID })).ok
+    ).toBe(false);
+    expect(
+      (await captureInitiationSnapshot({ contextType: 'channel', contextId: CHANNEL_ID })).ok
+    ).toBe(false);
+  });
 });
