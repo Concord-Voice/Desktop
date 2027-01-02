@@ -748,6 +748,17 @@ useSettingsStore.subscribe(
     // Suppress server sync during draft mode — sync happens on Apply
     if (isSyncSuppressed()) return;
 
+    // Self-Hosted#113: never automatically push global client theme/colorScheme
+    // changes to self-hosted service accounts; account color_scheme is explicit.
+    if (
+      (
+        globalThis.electron as
+          { connection?: { whoAmI?: () => { kind?: string } | null } } | undefined
+      )?.connection?.whoAmI?.()?.kind === 'selfhost'
+    ) {
+      return;
+    }
+
     // Debounced sync
     if (colorSyncTimer) clearTimeout(colorSyncTimer);
     colorSyncTimer = setTimeout(syncColorSchemeToServer, 500);

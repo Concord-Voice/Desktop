@@ -5,7 +5,9 @@ import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
 import { useAuthStore } from '../../stores/auth/authStore';
 import { useSettingsNavStore, type SettingsSection } from '../../stores/ui/settingsNavStore';
 import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
+import { isSelfHostedConnection } from '../../services/system/connectionScope';
 import AppearanceSection from './AppearanceSection';
+import SettingsConnectionBar from './SettingsConnectionBar';
 import PrivacySection from './PrivacySection';
 import type { AccountErasureConfirmation } from './AccountErasureSection';
 import SecuritySection from './SecuritySection';
@@ -214,6 +216,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const activityHistoryCapability = useClientConfigStore(
     (state) => state.activityHistoryCapability
   );
+  useClientConfigStore((state) => state.serviceDescriptor);
+  const hideSubscription = isSelfHostedConnection();
   // Unsupported activation can still expose retained history during a drain.
   // Offer its navigation once the pane confirms a real destination.
   const [activityHistoryDestinationAvailable, setActivityHistoryDestinationAvailable] =
@@ -223,6 +227,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     !activityHistoryDestinationAvailable
       ? 'presence-history'
       : null;
+  const isHiddenSub = (id: string) =>
+    id === hiddenSubsectionId || (hideSubscription && id === 'subscription');
   const [activeSection, setActiveSection] = useState<SettingsSection>('appearance');
   const [isPending, startTransition] = useTransition();
   const [activeSubsection, setActiveSubsection] = useState<string | null>(null);
@@ -232,9 +238,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
   const observedIds = useMemo(
     () =>
       NAV_SUBSECTIONS[activeSection]
-        .filter((sub) => sub.id !== hiddenSubsectionId)
+        .filter(
+          (sub) => sub.id !== hiddenSubsectionId && !(hideSubscription && sub.id === 'subscription')
+        )
         .map((sub) => sub.targetId),
-    [activeSection, hiddenSubsectionId]
+    [activeSection, hiddenSubsectionId, hideSubscription]
   );
 
   // Resume a confirmation link at the Danger Zone itself: the focus-request effect
@@ -276,6 +284,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     if (focusRequest.section !== activeSection) {
       startTransition(() => setActiveSection(focusRequest.section));
       return; // re-runs on activeSection change once the pane mounts
+    }
+    if (!focusRequest.controlId) {
+      clearFocusRequest();
+      return;
     }
     const root = contentRef.current;
     let targetObserver: MutationObserver | null = null;
@@ -433,9 +445,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     const isActive = activeSection === item.id;
                     // Render every pane's sub-tree so sub-sections (e.g. System
                     // Permissions) are reachable from the top-level nav (#1743).
-                    const subs = NAV_SUBSECTIONS[item.id]?.filter(
-                      (sub) => sub.id !== hiddenSubsectionId
-                    );
+                    const subs = NAV_SUBSECTIONS[item.id]?.filter((sub) => !isHiddenSub(sub.id));
 
                     return (
                       <li key={item.id} className="settings-nav-group">
@@ -558,6 +568,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                   the active panel has no collapsible sections, so this row
                   collapses to zero visual cost on flat-layout future tabs. */}
               <div className="settings-content-header">
+                <SettingsConnectionBar activeSection={activeSection} />
                 <ExpandCollapseAllButton containerRef={contentRef} />
               </div>
               {renderSection()}

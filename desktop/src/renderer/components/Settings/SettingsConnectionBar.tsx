@@ -1,0 +1,124 @@
+import React, { useState } from 'react';
+import {
+  SECTION_SCOPE_SUMMARY,
+  type SettingsSectionId,
+} from '../../../shared/settingsOwnershipRegistry';
+import { useConnectionsCatalog } from '../../hooks/useConnectionsCatalog';
+import { currentServiceId } from '../../services/system/connectionScope';
+import { useClientConfigStore } from '../../stores/ui/clientConfigStore';
+import { useDraftSettingsStore } from '../../stores/ui/draftSettingsStore';
+import { useServicePreferencesStore } from '../../stores/ui/servicePreferencesStore';
+import { CopySettingsModal } from './CopySettingsModal';
+import { SettingScopeBadge } from './SettingScopeBadge';
+
+interface SettingsConnectionBarProps {
+  readonly activeSection: SettingsSectionId;
+}
+
+function entryLabel(entry: {
+  kind: string;
+  label: string | null;
+  displayName: string | null;
+  origin: string;
+}): string {
+  if (entry.kind === 'saas') return 'Concord Voice';
+  return entry.label ?? entry.displayName ?? entry.origin;
+}
+
+/**
+ * Displays the Connection selector dropdown and one-time Copy Settings trigger
+ * on Settings modals with connection-owned controls whenever >= 2 connections
+ * exist (Self-Hosted#113, DoR §14). Pure client-global modals show a shared notice.
+ */
+export const SettingsConnectionBar: React.FC<SettingsConnectionBarProps> = ({ activeSection }) => {
+  const catalog = useConnectionsCatalog();
+  const [copyOpen, setCopyOpen] = useState(false);
+  const serviceDescriptor = useClientConfigStore((s) => s.serviceDescriptor);
+  const sectionScope = SECTION_SCOPE_SUMMARY[activeSection];
+
+  if (!catalog.supported || catalog.entries.length < 2) return null;
+  if (sectionScope === 'connections-manager') return null;
+
+  const activeId = currentServiceId();
+  const activeEntry = catalog.entries.find((e) => e.serviceId === activeId) ?? catalog.entries[0];
+  const otherEntries = catalog.entries.filter((e) => e.serviceId !== activeEntry.serviceId);
+
+  if (sectionScope === 'client-global') {
+    return (
+      <output className="settings-connection-global-notice" data-testid="settings-global-notice">
+        <SettingScopeBadge scope="device" /> Shared across all connections on this device. Hardware
+        settings stay local to this machine.
+      </output>
+    );
+  }
+
+  const handleSwitch = (targetServiceId: string) => {
+    if (!targetServiceId || targetServiceId === activeId) return;
+    // Fence any in-flight reads and pending drafts for the outgoing owner BEFORE routing.
+    useServicePreferencesStore.getState().beginOwnerSwitch();
+    useDraftSettingsStore.getState().revert();
+    const switchFn = globalThis.electron?.preferences?.switchSettingsConnection;
+    if (typeof switchFn === 'function') {
+      void switchFn(targetServiceId, activeSection);
+      return;
+    }
+    void catalog.openConnection(targetServiceId);
+  };
+
+  const targetConstraints = {
+    emailPolicy: serviceDescriptor?.registration?.emailPolicy,
+    agePolicy: serviceDescriptor?.registration?.agePolicy,
+  };
+
+  return (
+    <div className="settings-connection-bar" data-testid="settings-connection-bar">
+      <div className="settings-connection-bar-row">
+        <label htmlFor="settings-connection-select" className="settings-connection-label">
+          Connection
+        </label>
+        <select
+          id="settings-connection-select"
+          aria-label="Settings connection profile"
+          value={activeEntry.serviceId}
+          onChange={(e) => handleSwitch(e.target.value)}
+        >
+          {catalog.entries.map((entry) => (
+            <option key={entry.serviceId} value={entry.serviceId}>
+              {entryLabel(entry)} ({entry.origin})
+            </option>
+          ))}
+        </select>
+        {sectionScope === 'mixed' && <SettingScopeBadge scope="connection" />}
+        {otherEntries.length > 0 && !copyOpen && (
+          <button
+            type="button"
+            className="connection-btn"
+            data-testid="settings-copy-from-btn"
+            onClick={() => setCopyOpen(true)}
+          >
+            Copy settings from…
+          </button>
+        )}
+      </div>
+
+      {copyOpen && (
+        <CopySettingsModal
+          open={copyOpen}
+          targetLabel={entryLabel(activeEntry)}
+          targetConstraints={targetConstraints}
+          sources={otherEntries}
+          onClose={() => setCopyOpen(false)}
+          onApplied={(doc) => {
+            const store = useServicePreferencesStore.getState();
+            if (doc) {
+              const gen = store.beginOwnerSwitch();
+              store.applyDocument(doc, gen);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export default SettingsConnectionBar;

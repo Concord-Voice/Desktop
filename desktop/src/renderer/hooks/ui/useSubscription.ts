@@ -10,6 +10,7 @@ import {
   type StripeRow,
 } from '../../stores/auth/billingStore';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
+import { isSelfHostedConnection } from '../../services/system/connectionScope';
 
 // Subscription status for Settings ▸ Account ▸ Subscription: a thin selector
 // over billingStore's `GET /api/v1/subscriptions/me` read (#2033 PR-4).
@@ -55,11 +56,14 @@ export function useSubscription(): SubscriptionInfo {
   const storeTier = useSubscriptionStore((s) => s.entitlement.tier);
 
   useEffect(() => {
+    // CVNet subscriptions are unavailable on self-hosted connections (Self-Hosted#113).
+    if (isSelfHostedConnection()) return;
     // fetchMe resolves its own failures into `meError` and never rejects.
     void fetchMe();
   }, [fetchMe, storeTier]);
 
   const refetch = (): void => {
+    if (isSelfHostedConnection()) return;
     void fetchMe();
   };
 

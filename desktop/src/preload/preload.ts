@@ -292,6 +292,51 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke('connection:forget', serviceId) as Promise<ConnectionMutationResult>,
   },
 
+  // Self-Hosted#113 (contract v59): device-global and per-(service, account) preferences.
+  preferences: {
+    getGlobal: () => ipcRenderer.invoke('preferences:getGlobal') as Promise<unknown>,
+    updateGlobal: (patch: unknown) =>
+      ipcRenderer.invoke('preferences:updateGlobal', patch) as Promise<unknown>,
+    readService: () => ipcRenderer.invoke('preferences:readService') as Promise<unknown>,
+    writeService: (patch: unknown) =>
+      ipcRenderer.invoke('preferences:writeService', patch) as Promise<unknown>,
+    listCopySources: () => ipcRenderer.invoke('preferences:listCopySources') as Promise<unknown>,
+    previewCopy: (payload: unknown) =>
+      ipcRenderer.invoke('preferences:previewCopy', payload) as Promise<unknown>,
+    applyCopy: (payload: unknown) =>
+      ipcRenderer.invoke('preferences:applyCopy', payload) as Promise<unknown>,
+    switchSettingsConnection: (serviceId: string, section: string) =>
+      ipcRenderer.invoke('preferences:switchSettingsConnection', {
+        serviceId,
+        section,
+      }) as Promise<boolean>,
+    onGlobalUpdated: (callback: (snapshot: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        callback(data);
+      };
+      ipcRenderer.on('preferences:globalUpdated', handler);
+      return () => {
+        ipcRenderer.removeListener('preferences:globalUpdated', handler);
+      };
+    },
+    onOpenSection: (callback: (payload: { section: string; generation: number }) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        if (
+          typeof data === 'object' &&
+          data !== null &&
+          typeof (data as { section?: unknown }).section === 'string' &&
+          typeof (data as { generation?: unknown }).generation === 'number'
+        ) {
+          callback(data as { section: string; generation: number });
+        }
+      };
+      ipcRenderer.on('preferences:openSection', handler);
+      return () => {
+        ipcRenderer.removeListener('preferences:openSection', handler);
+      };
+    },
+  },
+
   // Desktop #89 (contract v55/v58). Display-only cross-service presentation index.
   presentation: {
     publish: (payload: PresentationPublishPayload) =>
@@ -1210,6 +1255,22 @@ export interface ElectronAPI {
     onUpdated: (callback: (snapshot: PresentationSnapshot) => void) => () => void;
     onNavigate: (callback: (event: PresentationNavigateEvent) => void) => () => void;
     onAction?: (callback: (event: PresentationActionEvent) => void) => () => void;
+  };
+
+  /** Self-Hosted#113 (contract v59): device-global and per-(service, account) preferences. */
+  preferences?: {
+    getGlobal: () => Promise<unknown>;
+    updateGlobal: (patch: unknown) => Promise<unknown>;
+    readService: () => Promise<unknown>;
+    writeService: (patch: unknown) => Promise<unknown>;
+    listCopySources: () => Promise<unknown>;
+    previewCopy: (payload: unknown) => Promise<unknown>;
+    applyCopy: (payload: unknown) => Promise<unknown>;
+    switchSettingsConnection: (serviceId: string, section: string) => Promise<boolean>;
+    onGlobalUpdated: (callback: (snapshot: unknown) => void) => () => void;
+    onOpenSection: (
+      callback: (payload: { section: string; generation: number }) => void
+    ) => () => void;
   };
 
   /** Split login credential (contract v51): absent on an older shell. */

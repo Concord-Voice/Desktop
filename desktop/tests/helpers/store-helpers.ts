@@ -14,6 +14,7 @@ import { usePrivacyStore } from '../../src/renderer/stores/ui/privacyStore';
 import { useLinkPreviewStore } from '../../src/renderer/stores/ui/linkPreviewStore';
 import { useContentReportStore } from '../../src/renderer/stores/ui/contentReportStore';
 import { useConnectionVaultStore } from '../../src/renderer/stores/ui/connectionVaultStore';
+import { useServicePreferencesStore } from '../../src/renderer/stores/ui/servicePreferencesStore';
 import { useSubscriptionStore } from '../../src/renderer/stores/auth/subscriptionStore';
 import { useBillingStore } from '../../src/renderer/stores/auth/billingStore';
 import { useMFAChallengeStore } from '../../src/renderer/stores/auth/mfaChallengeStore';
@@ -158,6 +159,7 @@ export function resetAllStores(): void {
   resetToInitialState(useSettingsNavStore);
   resetToInitialState(useSettingsOverlayStore);
   useSettingsOverlayStore.getState().setDialogElement(null);
+  useServicePreferencesStore.getState().reset();
   resetToInitialState(useTTSSettingsStore);
   resetToInitialState(useVideoSettingsStore);
   useTotpAcceptedStore.getState().reset();

@@ -486,6 +486,43 @@ suppressed on self-hosted connections.
   immediately, and expired tokens (`sso_token_invalid`) route back there when the user
   clicks **Sign in with Concord Voice again**.
 
+## Connection-Aware Preferences, Ownership & One-Time Copy
+
+Settings follow explicit field-level ownership across CVNet and self-hosted
+connections ([Self-Hosted#113](https://github.com/Concord-Voice/Self-Hosted/issues/113),
+[Settings Ownership Matrix](settings-ownership-matrix.md)):
+
+- **Shared client/device settings (`This device`):** Application Appearance,
+  Layout docks, Client Behavior, Audio processing & master volumes, Video, TTS,
+  and device-local notification toggles/volumes/quiet hours are stored in
+  `<userData>/client-global-preferences.json` with a monotonic trusted-client
+  `revision` and broadcast live across open connections. Arbitrary service
+  timestamps or preference payloads cannot override newer client-global edits,
+  update channels, capture protection, security authority, the connection list,
+  or a device's vault Restore / Start Fresh choice.
+- **Independent per-connection preferences (`This connection`):** Privacy,
+  presence policy, link-preview policy, and account `color_scheme` decoration
+  are stored independently per `(serviceId, accountKey)` under
+  `<userData>/profiles/<dirKey>/prefs/<accountKey>/service-preferences.json`
+  and initialized from validated defaults. Switching the **Connection** dropdown
+  in Settings fences in-flight reads and reverts pending drafts before routing
+  to the selected connection.
+- **Composite-owner volume isolation:** Per-participant and per-screen-share
+  audio volume overrides are namespaced by `(serviceId, userId)` so colliding
+  user IDs across services never share state and are excluded from global
+  client replication.
+- **Explicit one-time read-only copy:** Click **Copy settings from…** to preview
+  a named source profile read-only with explicit **Source → Destination**
+  direction. Incompatible fields (such as `searchableByEmail` when a target
+  disables email, or `nsfwAccessEnabled` when age policy is disabled) require
+  an explicit *Use target default* or *Skip this field* choice before applying.
+  Writes are atomic to the destination only, leave the source unchanged, never
+  enable continuous cross-profile sync, and never copy credentials, E2EE keys,
+  SSO/recovery identity, subscriptions, machine IDs, endpoint approvals, or TLS
+  exceptions.
+- **CVNet-only subscriptions:** **Settings › Account › Subscription** and
+  billing fetches are hidden on self-hosted connections.
+
 ## TLS Modes
 
 - **Let's Encrypt / public CA:** supported.

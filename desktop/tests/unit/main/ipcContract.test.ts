@@ -70,7 +70,7 @@ describe('IPC contract numbers', () => {
     // notification clicks open the notified channel; `SPA_MIN_CONTRACT` stays 51.
     // v58 adds `presentation:clear` (`connection-bound`, zero arguments) for
     // sign-out cleanup of the unified presentation index; `SPA_MIN_CONTRACT` stays 51.
-    expect(IPC_CONTRACT_VERSION).toBe(58);
+    expect(IPC_CONTRACT_VERSION).toBe(59);
     expect(SPA_MIN_CONTRACT).toBe(51);
   });
 });

@@ -87,6 +87,12 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
   if (!isCurrent()) return;
   await connectionVaultSyncService.hydrateIfOptedIn(guard);
   if (!isCurrent()) return;
+  const { hydrateClientGlobalPreferences, startClientGlobalPreferencesListener } =
+    await import('./clientGlobalPreferencesSync');
+  if (!isCurrent()) return;
+  startClientGlobalPreferencesListener();
+  await hydrateClientGlobalPreferences();
+  if (!isCurrent()) return;
 
   savedGifsSyncService.startWatching();
   if (!isCurrent()) return;

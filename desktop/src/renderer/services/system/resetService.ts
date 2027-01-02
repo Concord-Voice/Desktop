@@ -62,6 +62,7 @@ import { friendOrgSyncService } from './friendOrgSync';
 import { presenceOverrideSyncService } from './presenceOverrideSync';
 import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
 import { useConnectionVaultStore } from '../../stores/ui/connectionVaultStore';
+import { useServicePreferencesStore } from '../../stores/ui/servicePreferencesStore';
 import { clearFriendEligibilityCache } from './friendEligibility';
 import { clearMutualServersCache } from './mutualServers';
 import { stopExpirySweep } from './notificationPrefsService';
@@ -125,8 +126,12 @@ export function gracefulReset(opts?: { keepDeepLinks?: boolean }): void {
   friendOrgSyncService.stopWatching();
   linkPreviewPolicySyncService.reset();
   useConnectionVaultStore.getState().reset();
+  useServicePreferencesStore.getState().reset();
   void import('./connectionVaultSync').then(({ connectionVaultSyncService }) => {
     connectionVaultSyncService.reset();
+  });
+  void import('./clientGlobalPreferencesSync').then(({ stopClientGlobalPreferencesListener }) => {
+    stopClientGlobalPreferencesListener();
   });
   stopExpirySweep();
   // Clear renderer E2EE key custody. EVERY gracefulReset caller reaches the login

@@ -528,8 +528,17 @@ import type {
  *        notifications on sign-out paths that do not emit `credential-end`
  *        (e.g., `rememberMe: true` refresh failure). Additive and
  *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
+ * - v59: Connection-aware preferences (Self-Hosted#113, DoR §14). Adds
+ *        `preferences:getGlobal` (`app-global-read`),
+ *        `preferences:updateGlobal` (`app-global-mutate`),
+ *        `preferences:readService` / `preferences:writeService` (`connection-bound`),
+ *        `preferences:listCopySources` / `preferences:previewCopy` /
+ *        `preferences:applyCopy` / `preferences:switchSettingsConnection`
+ *        (`app-global-mutate`), plus `preferences:globalUpdated` and
+ *        `preferences:openSection` main-to-renderer pushes. Additive and
+ *        feature-detected in the renderer, so `SPA_MIN_CONTRACT` stays 51.
  */
-export const IPC_CONTRACT_VERSION = 58;
+export const IPC_CONTRACT_VERSION = 59;
 
 export type {
   PresentationActionEvent,
