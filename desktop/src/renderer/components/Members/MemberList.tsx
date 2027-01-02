@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useId, useRef, useMemo } from 'react';
 import { prefetchEligibility } from '../../services/system/friendEligibility';
 import { useServerStore } from '../../stores/chat/serverStore';
+import { useChannelStore } from '../../stores/chat/channelStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useMemberStore, ServerMember, PresenceStatus } from '../../stores/chat/memberStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
@@ -10,7 +11,7 @@ import MemberContextMenu from './MemberContextMenu';
 import UserProfileModal from './UserProfileModal';
 import { focusTargetIn } from '../ui/focusTarget';
 import { ModerationDialog } from './purgeOnModeration';
-import { Moon, Search, Users } from 'lucide-react';
+import { Eye, Moon, Search, Users } from 'lucide-react';
 import { AttributedPopover } from '../Layout/AttributedPopover';
 import { memberAutocomplete } from './memberAutocomplete';
 import './MemberList.css';
@@ -125,10 +126,17 @@ const CompactMemberGroups: React.FC<CompactMemberGroupsProps> = ({
 
 const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
   const activeServerId = useServerStore((state) => state.activeServerId);
+  const activeChannelId = useChannelStore((state) => state.activeChannelId);
   const servers = useServerStore((state) => state.servers);
   const activeServer = servers.find((s) => s.id === activeServerId) || null;
   const selfUser = useUserStore((state) => state.user);
   const members = useMemberStore((state) => state.members);
+  const memberListScope = useMemberStore((state) => state.memberListScope);
+  const setMemberListScope = useMemberStore((state) => state.setMemberListScope);
+  const channelMembersByChannel = useMemberStore((state) => state.channelMembersByChannel);
+  const channelMembersLoading = useMemberStore((state) => state.channelMembersLoading);
+  const channelMembersError = useMemberStore((state) => state.channelMembersError);
+  const fetchChannelMembers = useMemberStore((state) => state.fetchChannelMembers);
   const onlineUserIds = useMemberStore((state) => state.onlineUserIds);
   const userStatuses = useMemberStore((state) => state.userStatuses);
   const lastSeenByUser = useMemberStore((state) => state.lastSeenByUser);
@@ -139,6 +147,16 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
   const clearMembers = useMemberStore((state) => state.clearMembers);
   const fetchRoles = usePermissionStore((state) => state.fetchRoles);
   const serverRoles = usePermissionStore((state) => state.serverRoles);
+  const supportsChannelMembers = usePermissionStore(
+    (state) => activeServerId !== null && state.channelMembersCapability[activeServerId] === true
+  );
+
+  const canFilterByChannel = Boolean(activeServerId && activeChannelId && supportsChannelMembers);
+  const isChannelScoped = canFilterByChannel && memberListScope === 'channel';
+  const activeChannelMembers = activeChannelId ? channelMembersByChannel[activeChannelId] : undefined;
+  const displayedMembers = isChannelScoped ? (activeChannelMembers ?? []) : members;
+  const displayedLoading = isChannelScoped ? channelMembersLoading : isLoading;
+  const displayedError = isChannelScoped ? channelMembersError : error;
 
   const [selectedMember, setSelectedMember] = useState<{
     userId: string;
@@ -164,13 +182,18 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
   // when verification closes with nothing to return to, focus goes to the list.
   const focusMemberList = useCallback(() => focusTargetIn(listRef.current), []);
 
-  // Derive live member data from store (not stale snapshots)
+  // Derive live member data from store (prefer displayed roster, fall back to full roster
+  // so an open profile card never flickers when toggling Channel/All scope).
   const selectedMemberData = selectedMember
-    ? (members.find((m) => m.user_id === selectedMember.userId) ?? null)
+    ? (displayedMembers.find((m) => m.user_id === selectedMember.userId) ??
+      members.find((m) => m.user_id === selectedMember.userId) ??
+      null)
     : null;
 
   const fullProfileMemberData = fullProfileUserId
-    ? (members.find((m) => m.user_id === fullProfileUserId) ?? null)
+    ? (displayedMembers.find((m) => m.user_id === fullProfileUserId) ??
+      members.find((m) => m.user_id === fullProfileUserId) ??
+      null)
     : null;
 
   // Track collapsed role groups
@@ -205,6 +228,12 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       clearMembers();
     }
   }, [activeServerId, fetchMembers, fetchRoles, clearMembers]);
+
+  useEffect(() => {
+    if (isChannelScoped && activeChannelId && activeChannelMembers === undefined) {
+      void fetchChannelMembers(activeChannelId);
+    }
+  }, [isChannelScoped, activeChannelId, activeChannelMembers, fetchChannelMembers]);
 
   useEffect(() => {
     if (!compact) {
@@ -283,11 +312,11 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
     [getMemberStatus]
   );
 
-  // Search only the roster already visible to this server member. A short query
-  // leaves the ordinary role/presence list in place until autocomplete starts.
+  // Search only the roster currently in scope. A short query leaves the
+  // ordinary role/presence list in place until autocomplete starts.
   const { isActive: isSearchActive, members: filteredMembers } = useMemo(
-    () => memberAutocomplete(members, searchQuery),
-    [members, searchQuery]
+    () => memberAutocomplete(displayedMembers, searchQuery),
+    [displayedMembers, searchQuery]
   );
 
   // Build role-based groups using RBAC roles with display_separately
@@ -415,6 +444,28 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       {!compact && (
         <div className="member-list-header">
           <h3>Members</h3>
+          {canFilterByChannel && (
+            <div className="member-scope-toggle" role="group" aria-label="Member list scope">
+              <button
+                type="button"
+                className={`member-scope-btn${memberListScope === 'channel' ? ' active' : ''}`}
+                aria-pressed={memberListScope === 'channel'}
+                title="Showing members who can view this channel"
+                onClick={() => setMemberListScope('channel')}
+              >
+                Channel
+              </button>
+              <button
+                type="button"
+                className={`member-scope-btn${memberListScope === 'all' ? ' active' : ''}`}
+                aria-pressed={memberListScope === 'all'}
+                title="Showing all server members"
+                onClick={() => setMemberListScope('all')}
+              >
+                All
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -440,8 +491,35 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
         {moderationNotice}
       </output>
 
-      {/* Search */}
-      {compact && members.length > 0 && (
+      {/* Search & Scope Toggle */}
+      {compact && canFilterByChannel && (
+        <button
+          id={`${compactTriggerId}-member-scope`}
+          type="button"
+          className={`member-compact-trigger member-scope-trigger${
+            memberListScope === 'all' ? ' member-scope-trigger--all' : ''
+          }`}
+          aria-pressed={memberListScope === 'all'}
+          aria-label={
+            memberListScope === 'channel'
+              ? 'Showing channel members — switch to all server members'
+              : 'Showing all server members — switch to channel members'
+          }
+          title={
+            memberListScope === 'channel'
+              ? 'Channel members (click for all)'
+              : 'All server members (click for channel)'
+          }
+          onClick={() => setMemberListScope(memberListScope === 'channel' ? 'all' : 'channel')}
+        >
+          {memberListScope === 'channel' ? (
+            <Eye size={20} aria-hidden="true" />
+          ) : (
+            <Users size={20} aria-hidden="true" />
+          )}
+        </button>
+      )}
+      {compact && displayedMembers.length > 0 && (
         <>
           <button
             id={`${compactTriggerId}-member-search`}
@@ -479,7 +557,7 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
           </AttributedPopover>
         </>
       )}
-      {!compact && members.length > 0 && (
+      {!compact && displayedMembers.length > 0 && (
         <div className="member-list-search">
           <input
             type="text"
@@ -492,7 +570,7 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       )}
 
       {/* Loading State */}
-      {isLoading && members.length === 0 && (
+      {displayedLoading && displayedMembers.length === 0 && (
         <div className="member-list-skeletons">
           <div className="member-skeleton" />
           <div className="member-skeleton" />
@@ -503,11 +581,17 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       )}
 
       {/* Error State */}
-      {error && members.length === 0 && !isLoading && (
+      {displayedError && displayedMembers.length === 0 && !displayedLoading && (
         <div className="member-list-error">
-          <p>{error}</p>
+          <p>{displayedError}</p>
           <button
-            onClick={() => activeServerId && fetchMembers(activeServerId)}
+            onClick={() => {
+              if (isChannelScoped && activeChannelId) {
+                void fetchChannelMembers(activeChannelId);
+              } else if (activeServerId) {
+                void fetchMembers(activeServerId);
+              }
+            }}
             className="retry-btn"
           >
             Retry
@@ -516,18 +600,21 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
       )}
 
       {/* Empty State */}
-      {!isLoading && !error && members.length === 0 && (
+      {!displayedLoading && !displayedError && displayedMembers.length === 0 && (
         <div className="member-list-empty">
-          <p>No members</p>
+          <p>{isChannelScoped ? 'No members with channel access' : 'No members'}</p>
         </div>
       )}
 
       {/* Search empty state */}
-      {!isLoading && isSearchActive && filteredMembers.length === 0 && members.length > 0 && (
-        <div className="member-list-empty">
-          <p>No members found</p>
-        </div>
-      )}
+      {!displayedLoading &&
+        isSearchActive &&
+        filteredMembers.length === 0 &&
+        displayedMembers.length > 0 && (
+          <div className="member-list-empty">
+            <p>No members found</p>
+          </div>
+        )}
 
       {/* Member Groups */}
       {filteredMembers.length > 0 &&

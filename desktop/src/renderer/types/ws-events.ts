@@ -12,7 +12,7 @@
  * arrives from the server), while `chat.ts` defines APPLICATION models (what
  * stores hold). Handlers in useWebSocketMessages.ts transform wire → app.
  *
- * 91 schemas total: 87 subscriber events (handled via wsService.on) + 4
+ * 94 schemas total: 90 subscriber events (handled via wsService.on) + 4
  * envelope-only events (connected, connection_ready, heartbeat_ack,
  * auth_renew_result) consumed
  * internally by wsService.handleMessage — all must be in the union so that
@@ -1613,6 +1613,43 @@ export const PermissionsChangedSchema = z.object({
   data: z.object({}),
 });
 
+/**
+ * `channel_permissions_updated` — viewer-projected notification emitted after
+ * channel/category SBAC override, permission-sync, or synced-topology changes.
+ * Each recipient receives only the channel IDs it can currently view.
+ */
+export const ChannelPermissionsUpdatedSchema = z.object({
+  type: z.literal('channel_permissions_updated'),
+  data: z.object({
+    server_id: UUID,
+    channel_ids: z.array(UUID).min(1),
+  }),
+});
+
+/**
+ * `ownership_transferred` — server ownership transfer completed.
+ */
+export const OwnershipTransferredSchema = z.object({
+  type: z.literal('ownership_transferred'),
+  data: z.object({
+    server_id: UUID,
+    old_owner_id: UUID,
+    new_owner_id: UUID,
+  }),
+});
+
+/**
+ * `ownership_transfer_reversed` — server ownership transfer reversed back to
+ * the previous owner.
+ */
+export const OwnershipTransferReversedSchema = z.object({
+  type: z.literal('ownership_transfer_reversed'),
+  data: z.object({
+    server_id: UUID,
+    owner_id: UUID,
+  }),
+});
+
 // ──────────── E2EE (3 events) — Task A9 (security-verified) ───────────
 
 /**
@@ -2092,7 +2129,7 @@ export const ServerPurgedSchema = z.object({
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// 4. The discriminated union (91 schemas: 87 subscriber + 4 envelope)
+// 4. The discriminated union (94 schemas: 90 subscriber + 4 envelope)
 // ════════════════════════════════════════════════════════════════════════
 
 /** Message-expiration policy change (#1351).
@@ -2270,9 +2307,12 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   RoleAssignedSchema,
   RoleUnassignedSchema,
 
-  // Permission refresh (#3456) (2)
+  // Permission refresh (#3456) + live RBAC/SBAC/ownership updates (5)
   ServerPermissionsChangedSchema,
   PermissionsChangedSchema,
+  ChannelPermissionsUpdatedSchema,
+  OwnershipTransferredSchema,
+  OwnershipTransferReversedSchema,
 
   // E2EE (3)
   KeyNeededSchema,
@@ -2309,12 +2349,13 @@ export const WebSocketEventSchema = z.discriminatedUnion('type', [
   HeartbeatAckSchema,
   AuthRenewResultSchema,
 ]);
-// TOTAL: 91 schemas (87 subscriber + 4 envelope-only;
+// TOTAL: 94 schemas (90 subscriber + 4 envelope-only;
 // +channel_purged/dm_purged/server_purged #1352; +heartbeat_ack CF keepalive;
 // +6 server-role events #2359; +server_permissions_changed/permissions_changed
 // #3456; +auth_renew_result control-socket token renewal;
 // +voice_roster_snapshot voice roster v2; +afterburner_pool_updated;
-// +subscription_grace_started).
+// +subscription_grace_started; +channel_permissions_updated,
+// ownership_transferred, ownership_transfer_reversed).
 // The count is asserted in tests/unit/types/ws-events.test.ts so an addition
 // cannot silently drift the number quoted in internal-reference
 
@@ -2423,6 +2464,13 @@ export type ServerPermissionsChangedPayload = z.infer<
   typeof ServerPermissionsChangedSchema
 >['data'];
 export type PermissionsChangedPayload = z.infer<typeof PermissionsChangedSchema>['data'];
+export type ChannelPermissionsUpdatedPayload = z.infer<
+  typeof ChannelPermissionsUpdatedSchema
+>['data'];
+export type OwnershipTransferredPayload = z.infer<typeof OwnershipTransferredSchema>['data'];
+export type OwnershipTransferReversedPayload = z.infer<
+  typeof OwnershipTransferReversedSchema
+>['data'];
 
 // E2EE
 export type KeyNeededPayload = z.infer<typeof KeyNeededSchema>['data'];

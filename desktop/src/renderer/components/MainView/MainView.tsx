@@ -243,6 +243,7 @@ const MainView: React.FC = () => {
   const leftPinned = useLayoutStore((state) => selectSidebarDock(state, 'server', 'left').pinned);
   const getLinkedTextChannel = useChannelStore((s) => s.getLinkedTextChannel);
   const fetchServerPermissions = usePermissionStore((s) => s.fetchServerPermissions);
+  const fetchChannelPermissions = usePermissionStore((s) => s.fetchChannelPermissions);
   const activeServerPerms = usePermissionStore(
     (s) => (activeServerId ? s.serverPermissions[activeServerId] : undefined) ?? 0n
   );
@@ -254,6 +255,13 @@ const MainView: React.FC = () => {
       fetchServerPermissions(activeServerId);
     }
   }, [activeServerId, fetchServerPermissions]);
+
+  // Fetch channel permissions when active channel changes (covers text, bulletin, and voice)
+  useEffect(() => {
+    if (activeChannelId) {
+      fetchChannelPermissions(activeChannelId);
+    }
+  }, [activeChannelId, fetchChannelPermissions]);
 
   const handleCreateServerSuccess = (server: ServerWithRole) => {
     setActiveServer(server.id);

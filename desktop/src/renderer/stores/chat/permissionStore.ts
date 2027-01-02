@@ -553,6 +553,10 @@ interface PermissionState {
   // Servers whose last GET /servers/:id/roles advertised `voice_any_rank`.
   // Absent: the role editor offers no any-rank sub-toggle.
   roleVoiceAnyRank: Record<string, true>;
+  // Servers whose last GET /servers/:id/roles or GET /channels/:id/permissions
+  // advertised `capabilities.channel_members`. Absent: older server without
+  // GET /api/v1/channels/:id/members, so MemberList falls back to server members.
+  channelMembersCapability: Record<string, true>;
   // What each override scope's last list GET advertised, keyed like
   // channelOverrides. Absent: not read yet, which counts as neither.
   overrideCapabilities: Record<string, OverrideCapabilities>;
@@ -612,6 +616,13 @@ interface PermissionState {
    * the next activation re-reads (#3456).
    */
   evictServerPermissions: (serverIds: readonly string[]) => void;
+  /**
+   * Re-read cached override lists for channels whose SBAC rules changed,
+   * skipping any scope with a local write currently in flight. Also drops
+   * cached `effectivePermissions` entries for those channels so open editors
+   * converge immediately.
+   */
+  refreshCachedOverrides: (channelIds: readonly string[]) => void;
 
   // --- Channel overrides (SBAC) ---
   fetchChannelOverrides: (channelId: string) => Promise<void>;
@@ -652,6 +663,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
   overrideCatalog: {},
   channelScopedManagement: {},
   roleVoiceAnyRank: {},
+  channelMembersCapability: {},
   overrideCapabilities: {},
   effectivePermissions: {},
 
@@ -676,6 +688,7 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       overrideCatalog: {},
       channelScopedManagement: {},
       roleVoiceAnyRank: {},
+      channelMembersCapability: {},
       overrideCapabilities: {},
       effectivePermissions: {},
     });
@@ -719,6 +732,11 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
           state.roleVoiceAnyRank,
           serverId,
           advertises(data, 'voice_any_rank')
+        ),
+        channelMembersCapability: withServerFlag(
+          state.channelMembersCapability,
+          serverId,
+          advertises(data, 'channel_members')
         ),
       }));
       return true;
@@ -971,6 +989,27 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
       }
       return { serverPermissions, mfaRestrictedByServer };
     });
+  },
+
+  refreshCachedOverrides: (channelIds: readonly string[]) => {
+    if (channelIds.length === 0) return;
+    const state = get();
+    const prefixes = channelIds.map((id) => `${id}|`);
+    const staleEffectiveKeys = Object.keys(state.effectivePermissions).filter((key) =>
+      prefixes.some((prefix) => key.startsWith(prefix))
+    );
+    if (staleEffectiveKeys.length > 0) {
+      set((current) => {
+        const next = { ...current.effectivePermissions };
+        for (const key of staleEffectiveKeys) delete next[key];
+        return { effectivePermissions: next };
+      });
+    }
+    for (const channelId of channelIds) {
+      if (!(channelId in state.channelOverrides)) continue;
+      if ((state.permissionWritesInFlight[channelId]?.length ?? 0) > 0) continue;
+      void get().fetchChannelOverrides(channelId);
+    }
   },
 
   // ─── Channel Overrides (SBAC) ──────────────────────────────────────

@@ -2152,7 +2152,8 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         const role: KnownRole = KNOWN_ROLES.includes(data.role as KnownRole)
           ? (data.role as KnownRole)
           : 'member';
-        useMemberStore.getState().addMember({
+        const memberStore = useMemberStore.getState();
+        memberStore.addMember({
           user_id: data.user_id,
           username: data.username || 'Unknown',
           display_name: data.display_name ?? undefined,
@@ -2162,6 +2163,15 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           joined_at: new Date().toISOString(),
           roles: [],
         });
+        memberStore.invalidateChannelMembers();
+        const activeChannelId = useChannelStore.getState().activeChannelId;
+        if (
+          activeChannelId &&
+          memberStore.memberListScope === 'channel' &&
+          usePermissionStore.getState().channelMembersCapability[data.server_id] === true
+        ) {
+          void memberStore.fetchChannelMembers(activeChannelId);
+        }
       }
     });
 
@@ -2423,28 +2433,52 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       void usePermissionStore.getState().fetchRoles(msg.data.server_id);
     });
 
-    const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
-      void usePermissionStore.getState().fetchRoles(msg.data.server_id);
+    const fullRbacRefresh = (serverId: string) => {
+      permissionRefresh.rbacChanged(serverId, {
+        refreshRoles: true,
+        refreshServerPerms: true,
+        refreshChannels: true,
+        refreshServers: true,
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
+    };
+
+    const unsubRoleUpdated = wsService.on('role_updated', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
     });
 
-    // A bulk role change sends one event per member, so the member list is
-    // refetched once, after the burst; the in-view check runs again then.
-    let memberRefetchTimer: ReturnType<typeof setTimeout> | undefined;
-    const membersInView = (serverId: string) =>
-      useMemberStore.getState().membersServerId === serverId &&
-      useServerStore.getState().activeServerId === serverId;
+    const unsubRoleDeleted = wsService.on('role_deleted', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
+    });
+
+    // A bulk role change sends one event per member, so permissionRefresh
+    // coalesces the refetch burst per server. Self-targeted changes refresh
+    // roles, effective permissions, channels, servers, and members.
     const refetchRanks = ({ server_id, user_id }: { server_id: string; user_id: string }) => {
       if (user_id === useUserStore.getState().user?.id) {
-        void usePermissionStore.getState().fetchRoles(server_id);
+        fullRbacRefresh(server_id);
+        return;
       }
-      if (!membersInView(server_id)) return;
-      clearTimeout(memberRefetchTimer);
-      memberRefetchTimer = setTimeout(() => {
-        if (membersInView(server_id)) void useMemberStore.getState().fetchMembers(server_id);
-      }, MEMBER_REFETCH_DEBOUNCE_MS);
+      permissionRefresh.rbacChanged(server_id, {
+        refreshMembers: true,
+        refreshChannelMembers: true,
+      });
     };
     const unsubRoleAssigned = wsService.on('role_assigned', (msg) => refetchRanks(msg.data));
     const unsubRoleUnassigned = wsService.on('role_unassigned', (msg) => refetchRanks(msg.data));
+
+    const unsubChannelPermissionsUpdated = wsService.on('channel_permissions_updated', (msg) => {
+      permissionRefresh.channelPermissionsUpdated(msg.data.server_id, msg.data.channel_ids);
+    });
+
+    const unsubOwnershipTransferred = wsService.on('ownership_transferred', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
+    });
+
+    const unsubOwnershipTransferReversed = wsService.on('ownership_transfer_reversed', (msg) => {
+      fullRbacRefresh(msg.data.server_id);
+    });
 
     // Permission-change events (#3456). The payloads carry no direction and no
     // permission data: they only say "re-read", and the schedule (jitter, drop
@@ -3406,10 +3440,13 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       unsubChannelsReordered();
       unsubRolesReordered();
       unsubRoleCreated();
+      unsubRoleUpdated();
       unsubRoleDeleted();
       unsubRoleAssigned();
       unsubRoleUnassigned();
-      clearTimeout(memberRefetchTimer);
+      unsubChannelPermissionsUpdated();
+      unsubOwnershipTransferred();
+      unsubOwnershipTransferReversed();
       unsubServerPermissionsChanged();
       unsubPermissionsChanged();
       permissionRefresh.dispose();

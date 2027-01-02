@@ -5,6 +5,7 @@ import { apiFetch } from '../../services/system/apiClient';
 import type { MemberRoleInfo, ServerTag } from '../../types/server';
 
 export type PresenceStatus = 'online' | 'offline' | 'dnd' | 'invisible';
+export type MemberListScope = 'channel' | 'all';
 
 export interface ServerMember {
   user_id: string;
@@ -28,6 +29,12 @@ interface MemberState {
   members: ServerMember[];
   /** The server `members` was loaded for; null until a load lands. */
   membersServerId: string | null;
+  /** Whether MemberList shows only viewers of the active channel or the whole server. */
+  memberListScope: MemberListScope;
+  /** Cached channel viewer lists keyed by channel ID. */
+  channelMembersByChannel: Record<string, ServerMember[]>;
+  channelMembersLoading: boolean;
+  channelMembersError: string | null;
   onlineUserIds: Set<string>;
   userStatuses: Map<string, PresenceStatus>;
   lastSeenByUser: Map<string, number>;
@@ -36,6 +43,9 @@ interface MemberState {
   error: string | null;
 
   fetchMembers: (serverId: string) => Promise<void>;
+  fetchChannelMembers: (channelId: string) => Promise<void>;
+  setMemberListScope: (scope: MemberListScope) => void;
+  invalidateChannelMembers: (channelIds?: readonly string[]) => void;
   addMember: (member: ServerMember) => void;
   removeMember: (userId: string) => void;
   updateMemberProfile: (
@@ -66,6 +76,25 @@ interface MemberState {
 // The latest fetchMembers call, or a clear, owns the list: an older response
 // that lands later (another server, or before a clear) writes nothing.
 let membersRequestSeq = 0;
+let channelMembersRequestSeq = 0;
+
+function updateMemberInChannelCaches(
+  cache: Record<string, ServerMember[]>,
+  updater: (list: ServerMember[]) => ServerMember[] | null
+): Record<string, ServerMember[]> {
+  let changed = false;
+  const next: Record<string, ServerMember[]> = {};
+  for (const [channelId, list] of Object.entries(cache)) {
+    const updated = updater(list);
+    if (updated !== null) {
+      changed = true;
+      next[channelId] = updated;
+    } else {
+      next[channelId] = list;
+    }
+  }
+  return changed ? next : cache;
+}
 
 export const useMemberStore = wrapStore(
   create<MemberState>()(
@@ -73,6 +102,10 @@ export const useMemberStore = wrapStore(
       (set, get) => ({
         members: [],
         membersServerId: null,
+        memberListScope: 'channel' as MemberListScope,
+        channelMembersByChannel: {},
+        channelMembersLoading: false,
+        channelMembersError: null,
         onlineUserIds: new Set<string>(),
         userStatuses: new Map<string, PresenceStatus>(),
         lastSeenByUser: new Map<string, number>(),
@@ -119,6 +152,69 @@ export const useMemberStore = wrapStore(
           }
         },
 
+        fetchChannelMembers: async (channelId: string) => {
+          const seq = ++channelMembersRequestSeq;
+          set({ channelMembersLoading: true, channelMembersError: null });
+
+          try {
+            const response = await apiFetch(`/api/v1/channels/${channelId}/members`);
+            if (!response.ok) {
+              const data = await response.json().catch(() => ({}));
+              throw new Error(data.error || 'Failed to load channel members');
+            }
+
+            const data = await response.json();
+            if (seq !== channelMembersRequestSeq) return;
+            const channelMembers = (data.members || []) as ServerMember[];
+
+            set((state) => {
+              const nextLastSeen = new Map(state.lastSeenByUser);
+              for (const m of channelMembers) {
+                if (m.last_seen) nextLastSeen.set(m.user_id, m.last_seen);
+              }
+              return {
+                channelMembersByChannel: {
+                  ...state.channelMembersByChannel,
+                  [channelId]: channelMembers,
+                },
+                channelMembersLoading: false,
+                lastSeenByUser: nextLastSeen,
+              };
+            });
+          } catch (error) {
+            if (seq !== channelMembersRequestSeq) return;
+            set({
+              channelMembersError:
+                error instanceof Error ? error.message : 'Failed to load channel members',
+              channelMembersLoading: false,
+            });
+          }
+        },
+
+        setMemberListScope: (scope: MemberListScope) => {
+          set({ memberListScope: scope });
+        },
+
+        invalidateChannelMembers: (channelIds?: readonly string[]) => {
+          if (!channelIds) {
+            channelMembersRequestSeq += 1;
+            set({
+              channelMembersByChannel: {},
+              channelMembersLoading: false,
+              channelMembersError: null,
+            });
+            return;
+          }
+          if (channelIds.length === 0) return;
+          set((state) => {
+            const present = channelIds.filter((id) => id in state.channelMembersByChannel);
+            if (present.length === 0) return state;
+            const next = { ...state.channelMembersByChannel };
+            for (const id of present) delete next[id];
+            return { channelMembersByChannel: next };
+          });
+        },
+
         addMember: (member: ServerMember) => {
           set((state) => {
             // Avoid duplicates
@@ -132,26 +228,51 @@ export const useMemberStore = wrapStore(
         removeMember: (userId: string) => {
           set((state) => ({
             members: state.members.filter((m) => m.user_id !== userId),
+            channelMembersByChannel: updateMemberInChannelCaches(
+              state.channelMembersByChannel,
+              (list) => {
+                const filtered = list.filter((m) => m.user_id !== userId);
+                return filtered.length === list.length ? null : filtered;
+              }
+            ),
           }));
         },
 
         updateMemberProfile: (userId: string, updates) => {
           set((state) => {
             const idx = state.members.findIndex((m) => m.user_id === userId);
-            if (idx < 0) return state;
-            const updated = [...state.members];
-            updated[idx] = { ...updated[idx], ...updates };
-            return { members: updated };
+            const updatedMembers = idx >= 0 ? [...state.members] : state.members;
+            if (idx >= 0) {
+              updatedMembers[idx] = { ...updatedMembers[idx], ...updates };
+            }
+            const nextCache = updateMemberInChannelCaches(state.channelMembersByChannel, (list) => {
+              const memberIdx = list.findIndex((m) => m.user_id === userId);
+              if (memberIdx < 0) return null;
+              const copy = [...list];
+              copy[memberIdx] = { ...copy[memberIdx], ...updates };
+              return copy;
+            });
+            if (idx < 0 && nextCache === state.channelMembersByChannel) return state;
+            return { members: updatedMembers, channelMembersByChannel: nextCache };
           });
         },
 
         setMemberTimeout: (userId: string, timedOutUntil: string | null) => {
           set((state) => {
             const idx = state.members.findIndex((m) => m.user_id === userId);
-            if (idx < 0) return state;
-            const updated = [...state.members];
-            updated[idx] = { ...updated[idx], timed_out_until: timedOutUntil };
-            return { members: updated };
+            const updatedMembers = idx >= 0 ? [...state.members] : state.members;
+            if (idx >= 0) {
+              updatedMembers[idx] = { ...updatedMembers[idx], timed_out_until: timedOutUntil };
+            }
+            const nextCache = updateMemberInChannelCaches(state.channelMembersByChannel, (list) => {
+              const memberIdx = list.findIndex((m) => m.user_id === userId);
+              if (memberIdx < 0) return null;
+              const copy = [...list];
+              copy[memberIdx] = { ...copy[memberIdx], timed_out_until: timedOutUntil };
+              return copy;
+            });
+            if (idx < 0 && nextCache === state.channelMembersByChannel) return state;
+            return { members: updatedMembers, channelMembersByChannel: nextCache };
           });
         },
 
@@ -229,9 +350,13 @@ export const useMemberStore = wrapStore(
         clearMembers: () => {
           // Preserve presence state — it's global, not tied to a specific server's member list
           membersRequestSeq += 1;
+          channelMembersRequestSeq += 1;
           set({
             members: [],
             membersServerId: null,
+            channelMembersByChannel: {},
+            channelMembersLoading: false,
+            channelMembersError: null,
             isLoading: false,
             error: null,
           });

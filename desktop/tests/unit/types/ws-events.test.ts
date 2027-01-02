@@ -2712,10 +2712,37 @@ describe('Server role events (#2359)', () => {
     }
   });
 
-  it('WebSocketEventSchema has exactly 91 members', () => {
+  it('WebSocketEventSchema has exactly 94 members', () => {
     // Pins the count quoted in internal-reference and in the ws-events.ts
     // header, so a future addition cannot silently drift the docs.
-    expect(WebSocketEventSchema.options).toHaveLength(91);
+    expect(WebSocketEventSchema.options).toHaveLength(94);
+  });
+
+  it('WebSocketEventSchema accepts channel_permissions_updated, ownership_transferred, and ownership_transfer_reversed', () => {
+    const valid = [
+      {
+        type: 'channel_permissions_updated',
+        data: { server_id: UUID_B, channel_ids: [UUID_A] },
+      },
+      {
+        type: 'ownership_transferred',
+        data: { server_id: UUID_B, old_owner_id: UUID_A, new_owner_id: UUID_C },
+      },
+      {
+        type: 'ownership_transfer_reversed',
+        data: { server_id: UUID_B, owner_id: UUID_A },
+      },
+    ];
+    for (const envelope of valid) {
+      const result = WebSocketEventSchema.safeParse(envelope);
+      expect(result.success, `${envelope.type} must parse`).toBe(true);
+    }
+
+    const emptyChannels = WebSocketEventSchema.safeParse({
+      type: 'channel_permissions_updated',
+      data: { server_id: UUID_B, channel_ids: [] },
+    });
+    expect(emptyChannels.success).toBe(false);
   });
 
   it('WebSocketEventSchema accepts server_tier_changed and rejects invalid tier names', () => {
