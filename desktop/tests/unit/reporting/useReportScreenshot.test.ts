@@ -96,4 +96,28 @@ describe('useReportScreenshot', () => {
     });
     expect(result.current.screenshots).toHaveLength(0);
   });
+
+  it('enforces MAX_SCREENSHOT_DIGESTS across rapid consecutive addFiles calls before re-render', () => {
+    const onError = vi.fn();
+    const uploadSpy = vi
+      .spyOn(service, 'uploadReportScreenshot')
+      .mockReturnValue(new Promise(() => {}));
+    const { result } = renderHook(() => useReportScreenshot({ onError }));
+
+    act(() => {
+      result.current.addFiles([
+        new File(['1'], '1.png', { type: 'image/png' }),
+        new File(['2'], '2.png', { type: 'image/png' }),
+        new File(['3'], '3.png', { type: 'image/png' }),
+      ]);
+      result.current.addFiles([
+        new File(['4'], '4.png', { type: 'image/png' }),
+        new File(['5'], '5.png', { type: 'image/png' }),
+      ]);
+    });
+
+    expect(result.current.screenshots).toHaveLength(4);
+    expect(uploadSpy).toHaveBeenCalledTimes(4);
+    expect(onError).toHaveBeenCalledWith('You can attach up to 4 screenshots.');
+  });
 });

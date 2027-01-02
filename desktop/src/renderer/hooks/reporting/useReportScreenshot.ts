@@ -50,9 +50,15 @@ export function useReportScreenshot(
 
   const ref = useRef<ReportScreenshotItem[]>(screenshots);
   ref.current = screenshots;
+  const controllersRef = useRef<Map<string, AbortController>>(new Map());
 
   useEffect(() => {
+    const controllers = controllersRef.current;
     return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
       for (const item of ref.current) {
         URL.revokeObjectURL(item.previewUrl);
       }
@@ -61,7 +67,13 @@ export function useReportScreenshot(
 
   const upload = useCallback(
     async (item: ReportScreenshotItem) => {
-      const result = await uploadReportScreenshot(item.file);
+      const controller = new AbortController();
+      controllersRef.current.set(item.id, controller);
+      const result = await uploadReportScreenshot(item.file, controller.signal);
+      controllersRef.current.delete(item.id);
+      if (controller.signal.aborted) {
+        return;
+      }
       if (result.ok) {
         setScreenshots((prev) =>
           prev.map((s) =>
@@ -121,6 +133,8 @@ export function useReportScreenshot(
       }
 
       if (accepted.length === 0) return;
+      // Update ref synchronously so rapid consecutive addFiles calls cannot bypass MAX_SCREENSHOT_DIGESTS.
+      ref.current = [...ref.current, ...accepted];
       setScreenshots((prev) => [...prev, ...accepted]);
       for (const item of accepted) {
         void upload(item);
@@ -130,18 +144,30 @@ export function useReportScreenshot(
   );
 
   const remove = useCallback((id: string) => {
+    const controller = controllersRef.current.get(id);
+    if (controller) {
+      controller.abort();
+      controllersRef.current.delete(id);
+    }
     setScreenshots((prev) => {
       const found = prev.find((s) => s.id === id);
       if (found) URL.revokeObjectURL(found.previewUrl);
-      return prev.filter((s) => s.id !== id);
+      const next = prev.filter((s) => s.id !== id);
+      ref.current = next;
+      return next;
     });
   }, []);
 
   const clear = useCallback(() => {
+    for (const controller of controllersRef.current.values()) {
+      controller.abort();
+    }
+    controllersRef.current.clear();
     setScreenshots((prev) => {
       for (const item of prev) {
         URL.revokeObjectURL(item.previewUrl);
       }
+      ref.current = [];
       return [];
     });
   }, []);

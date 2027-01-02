@@ -28,6 +28,7 @@ export interface ContentReportModalProps {
   snapshots: ReadonlyArray<SnapshottedMessage>;
   skippedCount: number;
   preselectedIds: ReadonlyArray<string>;
+  initialMessageMissing?: boolean;
   snapshotError: string | null;
   onClearSnapshot?: () => void;
   onClose: () => void;
@@ -123,6 +124,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
   snapshots,
   skippedCount,
   preselectedIds,
+  initialMessageMissing = false,
   snapshotError,
   onClearSnapshot,
   onClose,
@@ -196,6 +198,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
 
   const isMessageContext = target?.contextType === 'channel' || target?.contextType === 'dm';
   const isRestricted = restriction.status !== 'active';
+  const hasFailedScreenshot = screenshots.screenshots.some((s) => s.status === 'error');
   const hasContent =
     description.trim().length > 0 || selectedIds.size > 0 || screenshots.screenshots.length > 0;
   const canSubmit =
@@ -205,6 +208,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
     consentChecked &&
     hasContent &&
     !screenshots.isUploading &&
+    !hasFailedScreenshot &&
     !submitting;
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -372,6 +376,13 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
                   were system entries and were skipped.
                 </p>
               )}
+
+              {snapshotStatus === 'ready' && initialMessageMissing && (
+                <p className="content-report-hint" role="alert">
+                  The selected message was outside the recent captured window or could not be
+                  decrypted. Describe the incident below or attach a screenshot.
+                </p>
+              )}
             </div>
           )}
 
@@ -407,7 +418,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
               type="file"
               accept={REPORT_SCREENSHOT_ALLOWED_TYPES.join(',')}
               multiple
-              disabled={isRestricted || submitting || screenshots.atCapacity}
+              disabled={isRestricted || submitting || !consentChecked || screenshots.atCapacity}
               onChange={(e) => {
                 if (e.target.files) {
                   setScreenshotError(null);
@@ -416,6 +427,11 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
                 e.target.value = '';
               }}
             />
+            {!consentChecked && !isRestricted && (
+              <p className="content-report-hint">
+                Confirm the disclosure notice below before attaching screenshots.
+              </p>
+            )}
             {screenshotError && (
               <p className="content-report-hint" role="alert">
                 {screenshotError}

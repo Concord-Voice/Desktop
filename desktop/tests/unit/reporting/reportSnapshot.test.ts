@@ -84,6 +84,7 @@ describe('captureInitiationSnapshot', () => {
 
     expect(result.skippedCount).toBe(1);
     expect(result.preselectedIds).toEqual([MSG_ID]);
+    expect(result.initialMessageMissing).toBe(false);
     const snap = result.items[0];
     const originalHash = snap.sha256;
     expect(Object.isFrozen(snap)).toBe(true);
@@ -116,8 +117,9 @@ describe('captureInitiationSnapshot', () => {
       contextId: CHANNEL_ID,
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/v1/dm/conversations/${CHANNEL_ID}/messages?limit=25`,
-      expect.any(Object)
+      `/api/v1/dm/conversations/${CHANNEL_ID}/messages`,
+      expect.any(Object),
+      { query: { limit: '25' } }
     );
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -167,8 +169,9 @@ describe('captureInitiationSnapshot', () => {
       limit: 999,
     });
     expect(fetchSpy).toHaveBeenCalledWith(
-      `/api/v1/channels/${CHANNEL_ID}/messages?limit=50`,
-      expect.any(Object)
+      `/api/v1/channels/${CHANNEL_ID}/messages`,
+      expect.any(Object),
+      { query: { limit: '50' } }
     );
     expect(decryptSpy).toHaveBeenCalledTimes(3);
     expect(result.ok).toBe(true);
@@ -178,11 +181,14 @@ describe('captureInitiationSnapshot', () => {
     expect(result.items[1].authorLabel).toBe(AUTHOR_ID.slice(0, 8));
   });
 
-  it('returns unavailable on network throw or malformed JSON', async () => {
+  it('returns unavailable on network throw, malformed JSON, or null payload', async () => {
     vi.spyOn(apiClient, 'apiFetch')
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce(
         new Response('not json', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      )
+      .mockResolvedValueOnce(
+        new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } })
       );
 
     expect(
@@ -191,5 +197,48 @@ describe('captureInitiationSnapshot', () => {
     expect(
       (await captureInitiationSnapshot({ contextType: 'channel', contextId: CHANNEL_ID })).ok
     ).toBe(false);
+    expect(
+      (await captureInitiationSnapshot({ contextType: 'channel', contextId: CHANNEL_ID })).ok
+    ).toBe(false);
+  });
+
+  it('skips null rows, enforces limit locally, and flags missing initialMessageId', async () => {
+    vi.spyOn(apiClient, 'apiFetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          messages: [
+            null,
+            {
+              id: MSG_ID,
+              user_id: AUTHOR_ID,
+              content: 'cipher-1',
+              created_at: '2026-12-29T12:00:00Z',
+            },
+            {
+              id: '88888888-8888-4888-8888-888888888888',
+              user_id: AUTHOR_ID,
+              content: 'cipher-2',
+              created_at: '2026-12-29T12:01:00Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.spyOn(e2eeService, 'decryptForChannel').mockResolvedValue('hello');
+    vi.spyOn(e2eeService, 'sha256Hex').mockResolvedValue('d'.repeat(64));
+
+    const result = await captureInitiationSnapshot({
+      contextType: 'channel',
+      contextId: CHANNEL_ID,
+      initialMessageId: '99999999-9999-4999-9999-999999999999',
+      limit: 2,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.items).toHaveLength(1);
+    expect(result.skippedCount).toBe(1);
+    expect(result.preselectedIds).toEqual([]);
+    expect(result.initialMessageMissing).toBe(true);
   });
 });

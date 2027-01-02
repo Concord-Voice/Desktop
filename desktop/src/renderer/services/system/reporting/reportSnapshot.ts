@@ -13,7 +13,7 @@ import {
   isContentReportingSupported,
   useClientConfigStore,
 } from '../../../stores/ui/clientConfigStore';
-import { apiFetch, safeJson } from '../apiClient';
+import { apiFetch, apiPath, safeJson } from '../apiClient';
 import {
   computeMessageDigest,
   formatCreatedAtUtc,
@@ -58,6 +58,7 @@ export type CaptureSnapshotResult =
       items: ReadonlyArray<SnapshottedMessage>;
       skippedCount: number;
       preselectedIds: ReadonlyArray<string>;
+      initialMessageMissing: boolean;
     }
   | { ok: false; code: 'reporting_unsupported' | 'unavailable'; message: string };
 
@@ -68,17 +69,10 @@ function clampLimit(limit: number | undefined): number {
   return Math.max(1, Math.min(MAX_MESSAGE_DIGESTS, Math.floor(limit)));
 }
 
-function buildSnapshotEndpoint(
-  contextType: 'channel' | 'dm',
-  contextId: string,
-  limit: number
-): string {
-  const base =
-    contextType === 'dm'
-      ? `/api/v1/dm/conversations/${encodeURIComponent(contextId)}/messages`
-      : `/api/v1/channels/${encodeURIComponent(contextId)}/messages`;
-  const params = new URLSearchParams({ limit: String(limit) });
-  return `${base}?${params.toString()}`;
+function buildSnapshotPath(contextType: 'channel' | 'dm', contextId: string): string {
+  return contextType === 'dm'
+    ? apiPath`/api/v1/dm/conversations/${contextId}/messages`
+    : apiPath`/api/v1/channels/${contextId}/messages`;
 }
 
 async function decryptWireMessage(contextId: string, msg: RawWireMessage): Promise<string> {
@@ -102,23 +96,27 @@ function authorLabelFor(msg: RawWireMessage): string {
   return typeof msg.user_id === 'string' ? msg.user_id.slice(0, 8) : 'Unknown';
 }
 
-function isSnapshotEligibleMessage(msg: RawWireMessage): msg is RawWireMessage & {
+function isSnapshotEligibleMessage(msg: unknown): msg is RawWireMessage & {
   id: string;
   user_id: string;
   created_at: string;
 } {
+  if (msg === null || typeof msg !== 'object') {
+    return false;
+  }
+  const candidate = msg as RawWireMessage;
   return (
-    msg.message_type !== 'system' &&
-    msg.message_type !== 'call_event' &&
-    typeof msg.id === 'string' &&
-    typeof msg.user_id === 'string' &&
-    typeof msg.created_at === 'string'
+    candidate.message_type !== 'system' &&
+    candidate.message_type !== 'call_event' &&
+    typeof candidate.id === 'string' &&
+    typeof candidate.user_id === 'string' &&
+    typeof candidate.created_at === 'string'
   );
 }
 
 async function snapshotSingleMessage(
   contextId: string,
-  msg: RawWireMessage
+  msg: unknown
 ): Promise<SnapshottedMessage | null> {
   if (!isSnapshotEligibleMessage(msg)) {
     return null;
@@ -171,9 +169,11 @@ export async function captureInitiationSnapshot(
   const limit = clampLimit(params.limit);
   let res: Response;
   try {
-    res = await apiFetch(buildSnapshotEndpoint(params.contextType, params.contextId, limit), {
-      signal: params.signal,
-    });
+    res = await apiFetch(
+      buildSnapshotPath(params.contextType, params.contextId),
+      { signal: params.signal },
+      { query: { limit: String(limit) } }
+    );
   } catch {
     return {
       ok: false,
@@ -190,9 +190,9 @@ export async function captureInitiationSnapshot(
     };
   }
 
-  let data: { messages?: RawWireMessage[] };
+  let data: unknown;
   try {
-    data = await safeJson<{ messages?: RawWireMessage[] }>(res);
+    data = await safeJson<unknown>(res);
   } catch {
     return {
       ok: false,
@@ -201,7 +201,16 @@ export async function captureInitiationSnapshot(
     };
   }
 
-  const rawMessages = Array.isArray(data.messages) ? data.messages : [];
+  if (data === null || typeof data !== 'object') {
+    return {
+      ok: false,
+      code: 'unavailable',
+      message: 'Could not read messages for this report.',
+    };
+  }
+
+  const rawMessagesList = (data as { messages?: unknown }).messages;
+  const rawMessages = Array.isArray(rawMessagesList) ? rawMessagesList.slice(0, limit) : [];
   const items: SnapshottedMessage[] = [];
   let skippedCount = 0;
 
@@ -218,13 +227,14 @@ export async function captureInitiationSnapshot(
   }
 
   const initialLower = params.initialMessageId?.toLowerCase();
-  const preselectedIds =
-    initialLower && items.some((item) => item.messageId === initialLower) ? [initialLower] : [];
+  const hasInitial = Boolean(initialLower && items.some((item) => item.messageId === initialLower));
+  const preselectedIds = hasInitial && initialLower ? [initialLower] : [];
 
   return {
     ok: true,
     items: Object.freeze(items),
     skippedCount,
     preselectedIds: Object.freeze(preselectedIds),
+    initialMessageMissing: Boolean(initialLower && !hasInitial),
   };
 }

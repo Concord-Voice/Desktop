@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { useContentReportStore } from '../../stores/ui/contentReportStore';
 
 const ContentReportModal = lazy(() => import('./ContentReportModal'));
@@ -16,9 +16,16 @@ const ContentReportModalHost: React.FC = () => {
   const snapshots = useContentReportStore((s) => s.snapshots);
   const skippedCount = useContentReportStore((s) => s.skippedCount);
   const preselectedIds = useContentReportStore((s) => s.preselectedIds);
+  const initialMessageMissing = useContentReportStore((s) => s.initialMessageMissing);
   const snapshotError = useContentReportStore((s) => s.snapshotError);
   const clearSnapshot = useContentReportStore((s) => s.clearSnapshot);
   const closeReport = useContentReportStore((s) => s.closeReport);
+
+  useEffect(() => {
+    return () => {
+      useContentReportStore.getState().closeReport();
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -36,6 +43,7 @@ const ContentReportModalHost: React.FC = () => {
         snapshots={snapshots}
         skippedCount={skippedCount}
         preselectedIds={preselectedIds}
+        initialMessageMissing={initialMessageMissing}
         snapshotError={snapshotError}
         onClearSnapshot={clearSnapshot}
         onClose={closeReport}

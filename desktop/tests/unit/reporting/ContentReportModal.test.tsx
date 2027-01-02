@@ -276,6 +276,11 @@ describe('ContentReportModal & context menu capability gating', () => {
       expect(screen.getByText(/2 messages could not be decrypted/i)).toBeInTheDocument();
 
       const fileInput = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(fileInput).toBeDisabled();
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: /I understand the selected evidence/i })
+      );
+      expect(fileInput).not.toBeDisabled();
       const file = new File(['png'], 'shot.png', { type: 'image/png' });
       fireEvent.change(fileInput, { target: { files: [file] } });
       expect(await screen.findByText('Ready')).toBeInTheDocument();
@@ -291,6 +296,7 @@ describe('ContentReportModal & context menu capability gating', () => {
             snapshots={[]}
             skippedCount={0}
             preselectedIds={[]}
+            initialMessageMissing
             snapshotError={null}
             onClose={vi.fn()}
           />
@@ -298,6 +304,9 @@ describe('ContentReportModal & context menu capability gating', () => {
       );
       expect(screen.getByText('Report Channel')).toBeInTheDocument();
       expect(screen.getByText('No decryptable messages were captured.')).toBeInTheDocument();
+      expect(
+        screen.getByText(/selected message was outside the recent captured window/i)
+      ).toBeInTheDocument();
 
       setSupported(true);
       act(() => {
@@ -367,6 +376,7 @@ describe('ContentReportModal & context menu capability gating', () => {
       ],
       skippedCount: 0,
       preselectedIds: [MSG_ID],
+      initialMessageMissing: false,
     });
     vi.spyOn(service, 'submitContentReport').mockResolvedValue({
       ok: false,
@@ -380,7 +390,7 @@ describe('ContentReportModal & context menu capability gating', () => {
     expect(snapSpy).not.toHaveBeenCalled();
 
     setSupported(true);
-    render(
+    const { unmount } = render(
       <ModalProvider>
         <ContentReportModalHost />
       </ModalProvider>
@@ -429,10 +439,63 @@ describe('ContentReportModal & context menu capability gating', () => {
       });
     });
     expect(useContentReportStore.getState().snapshotStatus).toBe('ready');
+    unmount();
+    expect(useContentReportStore.getState().isOpen).toBe(false);
     act(() => {
       useContentReportStore.getState().reset();
     });
     expect(useContentReportStore.getState().isOpen).toBe(false);
+  });
+
+  it('blocks submit while a failed screenshot remains attached', async () => {
+    vi.spyOn(service, 'uploadReportScreenshot').mockResolvedValue({
+      ok: false,
+      code: 'invalid_screenshot',
+    });
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:bad');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      render(
+        <ModalProvider>
+          <ContentReportModal
+            isOpen
+            target={{ contextType: 'user', contextId: AUTHOR_ID, label: 'Alice' }}
+            snapshotStatus="ready"
+            snapshots={[]}
+            skippedCount={0}
+            preselectedIds={[]}
+            snapshotError={null}
+            onClose={vi.fn()}
+          />
+        </ModalProvider>
+      );
+      fireEvent.change(screen.getByLabelText('Violation category'), {
+        target: { value: 'harassment' },
+      });
+      fireEvent.change(screen.getByLabelText('Description'), {
+        target: { value: 'Abuse details' },
+      });
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: /I understand the selected evidence/i })
+      );
+      const submitBtn = screen.getByRole('button', { name: 'Submit Report' });
+      expect(submitBtn).not.toBeDisabled();
+
+      const fileInput = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['bad'], 'bad.png', { type: 'image/png' })] },
+      });
+      expect(await screen.findByText('Failed')).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove bad.png' }));
+      expect(submitBtn).not.toBeDisabled();
+    } finally {
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+    }
   });
 
   it('shows revoked banner and handles policy link click via openExternal', async () => {

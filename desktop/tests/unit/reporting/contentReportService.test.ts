@@ -110,7 +110,8 @@ describe('contentReportService', () => {
   it('signs report/v1 envelope via e2eeService and handles 201 + 403/409', async () => {
     const signSpy = vi.spyOn(e2eeService, 'signReportEnvelope').mockResolvedValue('c2ln');
     const jsonHeaders = { 'Content-Type': 'application/json' };
-    vi.spyOn(apiClient, 'apiFetch')
+    const fetchSpy = vi
+      .spyOn(apiClient, 'apiFetch')
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ key_version: 3 }), { status: 200, headers: jsonHeaders })
       )
@@ -151,6 +152,12 @@ describe('contentReportService', () => {
 
     const okRes = await submitContentReport(input);
     expect(signSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/reports',
+      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ authoritative: false, context: expect.any(Object) })
+    );
     expect(okRes).toEqual({ ok: true, reportId: 'rep-1', status: 'submitted' });
     expect(await submitContentReport(input)).toEqual({ ok: false, code: 'replayed_nonce' });
     expect(await submitContentReport(input)).toEqual({
@@ -218,5 +225,14 @@ describe('contentReportService', () => {
     expect(await getMyReportingStatus()).toEqual({ ok: false, code: 'unavailable' });
     expect(await uploadReportScreenshot(file)).toEqual({ ok: false, code: 'request_too_large' });
     expect(await uploadReportScreenshot(file)).toEqual({ ok: false, code: 'invalid_screenshot' });
+  });
+
+  it('normalizes null JSON error body on 403 without throwing', async () => {
+    const jsonHeaders = { 'Content-Type': 'application/json' };
+    const file = new File(['png'], 'shot.png', { type: 'image/png' });
+    vi.spyOn(apiClient, 'apiFetch').mockResolvedValueOnce(
+      new Response('null', { status: 403, headers: jsonHeaders })
+    );
+    expect(await uploadReportScreenshot(file)).toEqual({ ok: false, code: 'unavailable' });
   });
 });

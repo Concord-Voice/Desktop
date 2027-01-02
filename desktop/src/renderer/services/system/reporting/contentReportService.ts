@@ -14,6 +14,11 @@ import {
 } from '../../../stores/ui/clientConfigStore';
 import { apiFetch, safeJson } from '../apiClient';
 import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  type ApiRequestContext,
+} from '../requestContext';
+import {
   buildCanonicalReportBytes,
   MAX_DESCRIPTION_LEN,
   REPORT_CANONICAL_VERSION,
@@ -91,8 +96,10 @@ async function getClientVersion(): Promise<string> {
   return clean.length > 0 ? clean : '0.0.0';
 }
 
-async function fetchCurrentKeyVersion(userId: string): Promise<number> {
-  const res = await apiFetch(`/api/v1/users/${encodeURIComponent(userId)}/public-key`);
+async function fetchCurrentKeyVersion(userId: string, context: ApiRequestContext): Promise<number> {
+  const res = await apiFetch(`/api/v1/users/${encodeURIComponent(userId)}/public-key`, undefined, {
+    context,
+  });
   if (!res.ok) {
     throw new Error('reporting: key-version fetch failed');
   }
@@ -118,7 +125,11 @@ function generateNonceHex(): string {
 
 async function parseErrorBody(res: Response): Promise<{ error?: string; timeout_until?: string }> {
   try {
-    return await safeJson<{ error?: string; timeout_until?: string }>(res);
+    const parsed = await safeJson<unknown>(res);
+    if (parsed !== null && typeof parsed === 'object') {
+      return parsed as { error?: string; timeout_until?: string };
+    }
+    return {};
   } catch {
     return {};
   }
@@ -152,7 +163,10 @@ export async function getMyReportingStatus(signal?: AbortSignal): Promise<Report
   }
 }
 
-export async function uploadReportScreenshot(file: File): Promise<UploadReportScreenshotResult> {
+export async function uploadReportScreenshot(
+  file: File,
+  signal?: AbortSignal
+): Promise<UploadReportScreenshotResult> {
   if (!isReportingEnabled()) {
     return { ok: false, code: 'reporting_unsupported' };
   }
@@ -160,7 +174,7 @@ export async function uploadReportScreenshot(file: File): Promise<UploadReportSc
   form.append('file', file, file.name);
   let res: Response;
   try {
-    res = await apiFetch('/api/v1/reports/screenshots', { method: 'POST', body: form });
+    res = await apiFetch('/api/v1/reports/screenshots', { method: 'POST', body: form, signal });
   } catch {
     return { ok: false, code: 'unavailable' };
   }
@@ -250,10 +264,16 @@ export async function submitContentReport(
     return { ok: false, code: 'unavailable' };
   }
 
+  const requestContext = captureApiRequestContext();
+
   let keyVersion: number;
   try {
-    keyVersion = await fetchCurrentKeyVersion(reporterId);
+    keyVersion = await fetchCurrentKeyVersion(reporterId, requestContext);
   } catch {
+    return { ok: false, code: 'unavailable' };
+  }
+
+  if (!apiRequestContextIsCurrent(requestContext) || !isReportingEnabled()) {
     return { ok: false, code: 'unavailable' };
   }
 
@@ -268,10 +288,18 @@ export async function submitContentReport(
     return { ok: false, code: 'invalid_request' };
   }
 
+  if (!apiRequestContextIsCurrent(requestContext) || !isReportingEnabled()) {
+    return { ok: false, code: 'unavailable' };
+  }
+
   let signature: string;
   try {
     signature = await e2eeService.signReportEnvelope(canonicalBytes);
   } catch {
+    return { ok: false, code: 'unavailable' };
+  }
+
+  if (!apiRequestContextIsCurrent(requestContext) || !isReportingEnabled()) {
     return { ok: false, code: 'unavailable' };
   }
 
@@ -292,11 +320,15 @@ export async function submitContentReport(
 
   let res: Response;
   try {
-    res = await apiFetch('/api/v1/reports', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    res = await apiFetch(
+      '/api/v1/reports',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      { context: requestContext, authoritative: false }
+    );
   } catch {
     return { ok: false, code: 'unavailable' };
   }

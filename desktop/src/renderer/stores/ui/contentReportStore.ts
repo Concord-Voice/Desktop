@@ -31,6 +31,7 @@ interface ContentReportState {
   snapshots: ReadonlyArray<SnapshottedMessage>;
   skippedCount: number;
   preselectedIds: ReadonlyArray<string>;
+  initialMessageMissing: boolean;
   snapshotError: string | null;
   generation: number;
   openReport: (target: ReportTarget) => void;
@@ -55,6 +56,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
   snapshots: [],
   skippedCount: 0,
   preselectedIds: [],
+  initialMessageMissing: false,
   snapshotError: null,
   generation: 0,
 
@@ -75,6 +77,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
       snapshots: [],
       skippedCount: 0,
       preselectedIds: [],
+      initialMessageMissing: false,
       snapshotError: null,
       generation: nextGeneration,
     });
@@ -104,6 +107,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
           snapshots: [],
           skippedCount: 0,
           preselectedIds: [],
+          initialMessageMissing: false,
           snapshotError: result.message,
         });
         return;
@@ -113,6 +117,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
         snapshots: result.items,
         skippedCount: result.skippedCount,
         preselectedIds: result.preselectedIds,
+        initialMessageMissing: result.initialMessageMissing,
         snapshotError: null,
       });
     });
@@ -125,6 +130,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
       snapshots: [],
       skippedCount: 0,
       preselectedIds: [],
+      initialMessageMissing: false,
       snapshotError: null,
       generation: state.generation + 1,
     }));
@@ -139,6 +145,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
       snapshots: [],
       skippedCount: 0,
       preselectedIds: [],
+      initialMessageMissing: false,
       snapshotError: null,
       generation: state.generation + 1,
     }));
@@ -153,6 +160,7 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
       snapshots: [],
       skippedCount: 0,
       preselectedIds: [],
+      initialMessageMissing: false,
       snapshotError: null,
       generation: state.generation + 1,
     }));
