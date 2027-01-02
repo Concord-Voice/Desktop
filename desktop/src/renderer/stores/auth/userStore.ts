@@ -43,11 +43,20 @@ import {
 import { sessionDescriptor } from '../../services/auth/confirmPassword';
 import { rememberAccount } from '../../services/auth/credentialSession';
 import {
+  newAccountKey,
   nextCredential,
   passwordProblem,
   rewrapAccountKey,
+  type NewAccountKey,
   type WrappedAccountKey,
 } from '../../services/auth/passwordProof';
+import {
+  extractRefusalCode,
+  parsePostRecoveryCooldown,
+  parseSecondaryMfaRequired,
+  type SecondaryMFARequiredBody,
+} from '../../services/auth/accountRecoveryApi';
+import { useAccountRecoveryStore } from './accountRecoveryStore';
 import { parsePresenceOverrides } from '../../utils/policy/presenceOverrides';
 import {
   captureAuthLifecycle,
@@ -79,6 +88,7 @@ export interface UserProfile {
   has_email?: boolean;
   email_verified?: boolean;
   mfa_setup_required?: boolean;
+  password_login_disabled?: boolean;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
@@ -123,8 +133,21 @@ interface UserState {
   changePassword: (
     currentPassword: string,
     newPassword: string,
-    mfaCode?: string
+    mfaCode?: string,
+    options?: ChangePasswordHardeningOptions
   ) => Promise<PasswordChangeResult>;
+}
+
+export interface ChangePasswordHardeningOptions {
+  secondaryChallengeId?: string;
+  secondaryMfa?: { method: 'totp' | 'webauthn' | 'backup_email' | 'phone'; code: string };
+  forgotPassword?: boolean;
+  e2eeReset?: boolean;
+  acknowledgeDataLoss?: boolean;
+  supplementalMfa?:
+    | { method: 'email_code'; challenge_id: string; code: string }
+    | { method: 'totp' | 'webauthn'; code: string }
+    | { method: 'sso_reauth'; sso_reauth_token: string };
 }
 
 export interface PasswordChangeResult {
@@ -132,6 +155,9 @@ export interface PasswordChangeResult {
   error?: string;
   /** The server's own refusal of the change, for the caller that asks for verification. */
   refused?: { status: number; body: unknown };
+  code?: string;
+  secondaryMfaRequired?: SecondaryMFARequiredBody;
+  postRecoveryCooldownUntil?: string;
 }
 
 interface PasswordChangeLifecycle {
@@ -770,6 +796,8 @@ interface PasswordSubmitContext {
   next: WrappedAccountKey;
   accountKeyGeneration: number;
   mfaCode?: string;
+  secondaryChallengeId?: string;
+  secondaryMfa?: NonNullable<ChangePasswordHardeningOptions['secondaryMfa']>;
   presenceOverrideEncryptedData: string;
   presenceOverrideExpectedVersion: number;
   signal: AbortSignal;
@@ -870,6 +898,49 @@ async function classifyPasswordChangeResponse(
   return classifyRejectedPasswordChange(response, finalAttempt, isCurrent);
 }
 
+function buildRefusalResult(status: number, raw: unknown): PasswordChangeResult {
+  const data = asRecord(raw);
+  const code = extractRefusalCode(raw) ?? undefined;
+  const message = typeof data.error === 'string' ? data.error : 'Failed to change password';
+  if (status === 403) {
+    const secondaryMfaRequired = parseSecondaryMfaRequired(raw);
+    if (secondaryMfaRequired) {
+      return {
+        success: false,
+        error: secondaryMfaRequired.error,
+        code: 'secondary_mfa_required',
+        secondaryMfaRequired,
+        refused: { status, body: raw },
+      };
+    }
+    const cooldownUntil = parsePostRecoveryCooldown(raw);
+    if (cooldownUntil) {
+      useAccountRecoveryStore.getState().setPostRecoveryCooldown(cooldownUntil);
+      return {
+        success: false,
+        error: message,
+        code: 'post_recovery_cooldown',
+        postRecoveryCooldownUntil: cooldownUntil,
+        refused: { status, body: raw },
+      };
+    }
+    if (code === 'secondary_mfa_not_ready' || code === 'sso_reauth_required') {
+      return {
+        success: false,
+        error: message,
+        code,
+        refused: { status, body: raw },
+      };
+    }
+  }
+  return {
+    success: false,
+    error: message,
+    ...(code ? { code } : {}),
+    refused: { status, body: raw },
+  };
+}
+
 async function classifyRejectedPasswordChange(
   response: Response,
   finalAttempt: boolean,
@@ -917,10 +988,9 @@ async function classifyRejectedPasswordChange(
     return { kind: 'retry' };
   }
 
-  const message = typeof data.error === 'string' ? data.error : 'Failed to change password';
   return {
     kind: 'terminal',
-    result: { success: false, error: message, refused: { status: response.status, body: raw } },
+    result: buildRefusalResult(response.status, raw),
   };
 }
 
@@ -930,6 +1000,59 @@ async function classifyRejectedPasswordChange(
  * domain-version conflict (with fresh fetches); a transport failure on the
  * POST reconciles against persisted key material before reporting.
  */
+function buildPasswordChangeBody(ctx: PasswordSubmitContext, syncDomains: unknown): string {
+  return JSON.stringify({
+    ...ctx.next.fields,
+    current_password: ctx.currentAuth,
+    new_password: ctx.next.credential.auth,
+    account_key_generation: ctx.accountKeyGeneration,
+    mfa_code: ctx.mfaCode,
+    ...(ctx.secondaryChallengeId ? { secondary_challenge_id: ctx.secondaryChallengeId } : {}),
+    ...(ctx.secondaryMfa ? { secondary_mfa: ctx.secondaryMfa } : {}),
+    presence_override: {
+      encrypted_data: ctx.presenceOverrideEncryptedData,
+      expected_version: ctx.presenceOverrideExpectedVersion,
+    },
+    sync_domains: syncDomains,
+  });
+}
+
+function isPasswordChangeSessionCurrent(
+  adoptionGeneration: number,
+  serverSelection: ReturnType<typeof captureApiRequestContext>['serverSelection']
+): boolean {
+  return (
+    useAuthStore.getState().authGeneration === adoptionGeneration &&
+    runtimeServerSelectionIsCurrent(serverSelection)
+  );
+}
+
+function hasAuthenticatedUser(userId: string | undefined): userId is string {
+  return userId !== undefined && useAuthStore.getState().accessToken !== null;
+}
+
+async function repushSkewedSyncDomainsIfNeeded(
+  submit: Extract<PasswordSubmitOutcome, { kind: 'committed' | 'committed-skew' }>,
+  signal: AbortSignal,
+  isCurrent: () => boolean
+): Promise<PasswordChangeResult | null> {
+  if (submit.kind !== 'committed-skew') return null;
+  console.warn(
+    'Password change committed without confirmed sync-domain rotation; re-pushing domains under the new key'
+  );
+  const failedRepairs = await repushDomainsUnderLiveKey(submit.plaintexts, signal, isCurrent);
+  assertPasswordChangeCurrent(isCurrent);
+  if (failedRepairs.length > 0) {
+    return {
+      success: false,
+      error:
+        'Your password WAS changed, but re-encrypting some synced settings failed ' +
+        `(${failedRepairs.join(', ')}). Log in with your new password; they will repair on the next edit.`,
+    };
+  }
+  return null;
+}
+
 async function submitAtomicPasswordChange(
   ctx: PasswordSubmitContext
 ): Promise<PasswordSubmitOutcome> {
@@ -956,18 +1079,7 @@ async function submitAtomicPasswordChange(
       response = await apiFetch('/api/v1/users/me/password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...ctx.next.fields,
-          current_password: ctx.currentAuth,
-          new_password: ctx.next.credential.auth,
-          account_key_generation: ctx.accountKeyGeneration,
-          mfa_code: ctx.mfaCode,
-          presence_override: {
-            encrypted_data: ctx.presenceOverrideEncryptedData,
-            expected_version: ctx.presenceOverrideExpectedVersion,
-          },
-          sync_domains: assembled.payload,
-        }),
+        body: buildPasswordChangeBody(ctx, assembled.payload),
         signal: ctx.signal,
       });
     } catch {
@@ -1089,6 +1201,154 @@ function validateSyncDomainVersions(
     }
   }
   return true;
+}
+
+async function submitForgotPasswordReset(params: {
+  newPassword: string;
+  mfaCode?: string;
+  options: ChangePasswordHardeningOptions;
+  lifecycle: PasswordChangeLifecycle;
+  lifecycleGuard: E2EEInitializationGuard;
+  adoptionGeneration: number;
+  serverSelection: RuntimeServerSelection;
+  user: UserProfile | null;
+  onSessionExpired: () => void;
+}): Promise<PasswordChangeResult> {
+  const {
+    newPassword,
+    mfaCode,
+    options,
+    lifecycle,
+    lifecycleGuard,
+    adoptionGeneration,
+    serverSelection,
+    user,
+    onSessionExpired,
+  } = params;
+  const { signal, isCurrent } = lifecycleGuard;
+
+  if (!options.supplementalMfa) {
+    return {
+      success: false,
+      error: 'Additional verification is required to reset your password.',
+    };
+  }
+  if (!options.e2eeReset || options.acknowledgeDataLoss !== true) {
+    return {
+      success: false,
+      error:
+        'Please acknowledge that resetting your encryption keys will permanently erase encrypted message history.',
+    };
+  }
+  const problem = passwordProblem(newPassword);
+  if (problem) return { success: false, error: problem };
+
+  const keysResponse = await apiFetch('/api/v1/users/me/keys', { signal });
+  assertPasswordChangeCurrent(isCurrent);
+  if (!keysResponse.ok) {
+    const raw: unknown = await keysResponse.json().catch(() => null);
+    assertPasswordChangeCurrent(isCurrent);
+    return buildRefusalResult(keysResponse.status, raw);
+  }
+  const keysBody: unknown = await keysResponse.json().catch(() => null);
+  assertPasswordChangeCurrent(isCurrent);
+  const place = nextCredential(keysBody, e2eeService.getSessionKeys()?.credentialDescriptor);
+  const fresh: NewAccountKey = await newAccountKey(newPassword, place.realm, place.generation);
+  assertPasswordChangeCurrent(isCurrent);
+
+  const { nuclearReset } = await import('../../services/system/resetService');
+  assertPasswordChangeCurrent(isCurrent);
+
+  preferencesSyncService.stopWatching();
+  savedGifsSyncService.stopWatching();
+  friendOrgSyncService.stopWatching();
+  linkPreviewPolicySyncService.pauseForRotation();
+  let failedClosed = false;
+
+  try {
+    const body: Record<string, unknown> = {
+      ...fresh.fields,
+      new_password: fresh.credential.auth,
+      account_key_generation: place.accountKeyGeneration,
+      forgot_password: true,
+      e2ee_reset: true,
+      acknowledge_data_loss: true,
+      supplemental_mfa: options.supplementalMfa,
+    };
+    if (mfaCode) body.mfa_code = mfaCode;
+    if (options.secondaryChallengeId) body.secondary_challenge_id = options.secondaryChallengeId;
+    if (options.secondaryMfa) body.secondary_mfa = options.secondaryMfa;
+
+    let response: Response;
+    try {
+      response = await apiFetch('/api/v1/users/me/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      assertPasswordChangeCurrent(isCurrent);
+      failedClosed = true;
+      return failClosedToReauth(isCurrent, nuclearReset);
+    }
+    assertPasswordChangeCurrent(isCurrent);
+
+    if (response.status === 401) {
+      onSessionExpired();
+      return { success: false, error: 'Session expired' };
+    }
+    if (!response.ok) {
+      const raw: unknown = await response.json().catch(() => null);
+      assertPasswordChangeCurrent(isCurrent);
+      return buildRefusalResult(response.status, raw);
+    }
+
+    let continuation: ContinuationPair | null = null;
+    try {
+      const raw: unknown = await response.json();
+      assertPasswordChangeCurrent(isCurrent);
+      continuation = parseContinuationPair(asRecord(raw));
+    } catch {
+      assertPasswordChangeCurrent(isCurrent);
+      failedClosed = true;
+      return failClosedToReauth(isCurrent, nuclearReset);
+    }
+
+    const adoption = await adoptContinuationOrFailClosed(
+      continuation,
+      lifecycle,
+      adoptionGeneration,
+      serverSelection,
+      isCurrent,
+      nuclearReset
+    );
+    if (adoption.failClosed) {
+      failedClosed = true;
+      return adoption.failClosed;
+    }
+
+    const failClosed = await reinitE2EEOrFailClosed(fresh, lifecycleGuard, isCurrent, nuclearReset);
+    if (failClosed) {
+      failedClosed = true;
+      return failClosed;
+    }
+    assertPasswordChangeCurrent(isCurrent);
+
+    await persistAdoptedSessionKeys(adoption.owner);
+    assertPasswordChangeCurrent(isCurrent);
+    await rememberChangedAccount(user, serverSelection);
+    assertPasswordChangeCurrent(isCurrent);
+
+    return { success: true };
+  } finally {
+    if (!failedClosed && isCurrent()) {
+      preferencesSyncService.startWatching('refresh-before-save');
+      savedGifsSyncService.startWatching();
+      friendOrgSyncService.startWatching();
+      void linkPreviewPolicySyncService.resumeAfterRotation();
+    }
+  }
 }
 
 function syncEmailVerified(user: UserProfile): void {
@@ -1300,9 +1560,14 @@ export const useUserStore = wrapStore(
           getWebSocketService().sendProfileUpdate();
         },
 
-        changePassword: async (currentPassword: string, newPassword: string, mfaCode?: string) => {
+        changePassword: async (
+          currentPassword: string,
+          newPassword: string,
+          mfaCode?: string,
+          options?: ChangePasswordHardeningOptions
+        ) => {
           const initiatingUserId = get().user?.id;
-          if (initiatingUserId === undefined || useAuthStore.getState().accessToken === null) {
+          if (!hasAuthenticatedUser(initiatingUserId)) {
             return { success: false, error: 'Session expired' };
           }
           // #2415: the CAS owner for continuation adoption, captured BEFORE the
@@ -1315,10 +1580,7 @@ export const useUserStore = wrapStore(
           await warmMachineId(serverSelection.apiBase);
 
           // The wait above is long enough for another sign-in to finish.
-          if (
-            useAuthStore.getState().authGeneration !== adoptionGeneration ||
-            !runtimeServerSelectionIsCurrent(serverSelection)
-          ) {
+          if (!isPasswordChangeSessionCurrent(adoptionGeneration, serverSelection)) {
             return { success: false, error: PASSWORD_CHANGE_CANCELLED };
           }
 
@@ -1334,6 +1596,23 @@ export const useUserStore = wrapStore(
             isCurrent,
           };
           try {
+            if (options?.forgotPassword) {
+              return await submitForgotPasswordReset({
+                newPassword,
+                mfaCode,
+                options,
+                lifecycle,
+                lifecycleGuard,
+                adoptionGeneration,
+                serverSelection,
+                user: get().user,
+                onSessionExpired: () => {
+                  useAuthStore.getState().clearAccessToken();
+                  set({ user: null, isLoading: false, error: null });
+                },
+              });
+            }
+
             // Steps 1 and 2: Fetch current E2EE keys from the server,
             // and re-wrap the private key under the new password
             const opened = await prepareNewWrap(
@@ -1399,6 +1678,8 @@ export const useUserStore = wrapStore(
               next,
               accountKeyGeneration,
               mfaCode,
+              secondaryChallengeId: options?.secondaryChallengeId,
+              secondaryMfa: options?.secondaryMfa,
               presenceOverrideEncryptedData,
               presenceOverrideExpectedVersion: overrideState.appliedVersion,
               signal: lifecycle.controller.signal,
@@ -1471,33 +1752,12 @@ export const useUserStore = wrapStore(
               .getState()
               .apply(presenceOverrideSnapshot.excludedUserIds, submit.presenceOverrideVersion);
 
-            if (submit.kind === 'committed-skew') {
-              // The server may have ignored sync_domains (skewed response, or
-              // an ambiguous commit whose server version is unknowable), so
-              // restore the pre-#2200 best-effort coverage: the live
-              // e2eeService now holds the NEW key (reinit above); re-push each
-              // decryptable domain's plaintext under it. Against a current
-              // server this is a harmless same-plaintext double-write. Repair
-              // failures SURFACE — the password did change, but the user must
-              // know their synced settings need attention (#2200 review).
-              console.warn(
-                'Password change committed without confirmed sync-domain rotation; re-pushing domains under the new key'
-              );
-              const failedRepairs = await repushDomainsUnderLiveKey(
-                submit.plaintexts,
-                lifecycle.controller.signal,
-                isCurrent
-              );
-              assertPasswordChangeCurrent(isCurrent);
-              if (failedRepairs.length > 0) {
-                return {
-                  success: false,
-                  error:
-                    'Your password WAS changed, but re-encrypting some synced settings failed ' +
-                    `(${failedRepairs.join(', ')}). Log in with your new password; they will repair on the next edit.`,
-                };
-              }
-            }
+            const skewFailure = await repushSkewedSyncDomainsIfNeeded(
+              submit,
+              lifecycle.controller.signal,
+              isCurrent
+            );
+            if (skewFailure) return skewFailure;
 
             return { success: true };
           } catch (error) {
