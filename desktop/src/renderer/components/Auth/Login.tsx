@@ -787,6 +787,8 @@ const Login: React.FC<LoginProps> = ({
     void import('../../services/system/resetService')
       .then((m) => m.enterAccountRecoveryLockdown(apiBase))
       .catch(() => {
+        useAuthStore.getState().clearAccessToken();
+        e2eeService.clearKeys();
         useAccountRecoveryStore.getState().markInRecovery(apiBase);
       });
     return true;

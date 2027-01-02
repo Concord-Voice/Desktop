@@ -1262,7 +1262,10 @@ async function submitForgotPasswordReset(params: {
     }
 
     const failClosed = await reinitE2EEOrFailClosed(fresh, lifecycleGuard, isCurrent, nuclearReset);
-    if (failClosed) return failClosed;
+    if (failClosed) {
+      failedClosed = true;
+      return failClosed;
+    }
     assertPasswordChangeCurrent(isCurrent);
 
     await persistAdoptedSessionKeys(adoption.owner);

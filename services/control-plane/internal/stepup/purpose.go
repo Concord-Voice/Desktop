@@ -52,12 +52,12 @@ const (
 	PurposePasswordChangeSecondary    Purpose = "account.password_change_secondary"
 	PurposePasswordForgotSupplemental Purpose = "account.password_forgot_supplemental"
 	PurposeEmailChangeSecondary       Purpose = "account.email_change_secondary"
-	PurposeCredentialUpgrade Purpose = "account.credential_upgrade"
-	PurposeE2EEKeyReset      Purpose = "account.e2ee_key_reset"
-	PurposePurgeFenceDisable Purpose = "privacy.purge_fence_disable"
-	PurposeAccountErase      Purpose = "privacy.account_erase"
-	PurposeSSOUnlink         Purpose = "account.sso_unlink"
-	PurposeSSOTrustEnable    Purpose = "account.sso_trust_enable"
+	PurposeCredentialUpgrade          Purpose = "account.credential_upgrade"
+	PurposeE2EEKeyReset               Purpose = "account.e2ee_key_reset"
+	PurposePurgeFenceDisable          Purpose = "privacy.purge_fence_disable"
+	PurposeAccountErase               Purpose = "privacy.account_erase"
+	PurposeSSOUnlink                  Purpose = "account.sso_unlink"
+	PurposeSSOTrustEnable             Purpose = "account.sso_trust_enable"
 
 	// internal/sessions.
 	PurposeSessionRevoke     Purpose = "sessions.revoke"
