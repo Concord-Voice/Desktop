@@ -1,10 +1,12 @@
 import React, { useCallback } from 'react';
-import { Eraser, EyeOff, LogOut, Timer } from 'lucide-react';
+import { Eraser, EyeOff, Flag, LogOut, Timer } from 'lucide-react';
 import ContextMenu from '../ui/ContextMenu';
 import MuteContextMenuItem from '../Notifications/MuteContextMenuItem';
 import { useRotateKey } from '../../hooks/voice/useRotateKey';
 import { useDMStore, type DMConversation } from '../../stores/chat/dmStore';
 import { useFriendStore } from '../../stores/chat/friendStore';
+import { useContentReportingSupported } from '../../stores/ui/clientConfigStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import { apiFetch } from '../../services/system/apiClient';
 import { e2eeService } from '../../services/e2ee/e2eeService';
 import { initiateDMCall } from '../../services/voice/voiceService/callStateMachine';
@@ -45,6 +47,7 @@ const DMConversationContextMenu: React.FC<DMConversationContextMenuProps> = ({
   onMessageExpiration,
 }) => {
   const canRotateKey = !conversation.isGroup || conversation.createdBy === currentUserId;
+  const reportingSupported = useContentReportingSupported();
 
   // A DM rotation carries the successor wraps for every keyed participant so
   // the server commits them with the revocation, or refuses (e2eeService.rotateDMKey).
@@ -324,6 +327,26 @@ const DMConversationContextMenu: React.FC<DMConversationContextMenuProps> = ({
             onClose();
           }}
         />
+      )}
+
+      {reportingSupported && !conversation.isPersonal && (
+        <>
+          <ContextMenu.Separator />
+          <ContextMenu.Item
+            icon={<Flag size={16} />}
+            label="Report Conversation"
+            danger
+            onClick={() => {
+              useContentReportStore.getState().openReport({
+                contextType: 'dm',
+                contextId: conversation.id,
+                targetUserId: peer?.userId,
+                label: conversation.name || peer?.displayName || peer?.username || 'Conversation',
+              });
+              onClose();
+            }}
+          />
+        </>
       )}
 
       {/* Purge Messages — always available in a DM: authorization is

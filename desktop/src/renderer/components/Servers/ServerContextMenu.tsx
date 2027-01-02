@@ -1,10 +1,12 @@
 import React from 'react';
-import { Eraser } from 'lucide-react';
+import { Eraser, Flag } from 'lucide-react';
 import { ServerWithRole } from '../../types/server';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
 import { useUserStore } from '../../stores/auth/userStore';
 import { useSettingsOverlayStore } from '../../stores/ui/settingsOverlayStore';
+import { useContentReportingSupported } from '../../stores/ui/clientConfigStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import {
   canManageServerSubscriptionSetup,
   MANAGE_ALL_MESSAGES,
@@ -44,6 +46,7 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
   onPurgeMessages,
 }) => {
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
+  const reportingSupported = useContentReportingSupported();
   const currentUserId = useUserStore((s) => s.user?.id);
   const serverPerms = usePermissionStore((s) => s.serverPermissions[server.id] ?? 0n);
   const canEdit = hasServerPerm(server.id, Permissions.MANAGE_SERVER);
@@ -204,6 +207,22 @@ const ServerContextMenu: React.FC<ServerContextMenuProps> = ({
       />
 
       <ContextMenu.Separator />
+
+      {reportingSupported && !isOwner && (
+        <ContextMenu.Item
+          icon={<Flag size={16} />}
+          label="Report Server"
+          danger
+          onClick={() => {
+            useContentReportStore.getState().openReport({
+              contextType: 'server',
+              contextId: server.id,
+              label: server.name,
+            });
+            onClose();
+          }}
+        />
+      )}
 
       {/* Purge Messages — opens the destructive cluster, above Leave and
           Delete Server so the cluster reads in ascending severity. */}

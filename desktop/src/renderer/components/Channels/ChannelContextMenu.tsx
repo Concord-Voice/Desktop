@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Hash, Volume2, Pin, Eraser } from 'lucide-react';
+import { Hash, Volume2, Pin, Eraser, Flag } from 'lucide-react';
 import { useUnreadStore } from '../../stores/chat/unreadStore';
 import { usePermissionStore } from '../../stores/chat/permissionStore';
+import { useContentReportingSupported } from '../../stores/ui/clientConfigStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import {
   MANAGE_ALL_MESSAGES,
   MANAGE_OWN_MESSAGES,
@@ -44,6 +46,7 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const hasServerPerm = usePermissionStore((s) => s.hasServerPermission);
+  const reportingSupported = useContentReportingSupported();
   // A channel-scope grant counts only on a server that advertises it (#326).
   const { canManageChannel: canEdit, canManagePermissions } = useChannelManagement(
     serverId,
@@ -239,6 +242,25 @@ const ChannelContextMenu: React.FC<ChannelContextMenuProps> = ({
             />
           );
         })()}
+
+      {reportingSupported && (
+        <>
+          <ContextMenu.Separator />
+          <ContextMenu.Item
+            icon={<Flag size={16} />}
+            label="Report Channel"
+            danger
+            onClick={() => {
+              useContentReportStore.getState().openReport({
+                contextType: 'channel',
+                contextId: channel.id,
+                label: `#${channel.name}`,
+              });
+              onClose();
+            }}
+          />
+        </>
+      )}
 
       {/* Purge Messages — above Delete Channel so the destructive cluster
           reads in ascending severity. The separator is only needed when the
