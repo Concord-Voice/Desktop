@@ -591,5 +591,23 @@ describe('connectionVaultSyncService (Desktop#91 + Desktop#92)', () => {
     expect(await connectionVaultSyncService.chooseRestoreExistingConnections([])).toBe(false);
     expect(readDeviceVaultMode(SERVICE_UUID, USER_ID)).toBe('start_fresh');
     expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    // awaiting_choice error preserves awaiting_choice mode, and cancel returns to awaiting_choice.
+    connectionVaultSyncService.reset();
+    localStorage.clear();
+    mockApiFetch.mockResolvedValueOnce(new Response('err', { status: 500 }));
+    expect(await connectionVaultSyncService.chooseRestoreExistingConnections([])).toBe(false);
+    expect(readDeviceVaultMode(SERVICE_UUID, USER_ID)).toBe('awaiting_choice');
+    useConnectionVaultStore
+      .getState()
+      .applyConflict([entry('https://c.example.org')], 1, undefined, 'awaiting_choice');
+    connectionVaultSyncService.cancelPendingModeTransition();
+    expect(useConnectionVaultStore.getState().deviceMode).toBe('awaiting_choice');
+
+    // Paused guards block explicit transition, conflict resolution, and cloud removal.
+    connectionVaultSyncService.pauseForRotation();
+    expect(await connectionVaultSyncService.chooseRestoreExistingConnections([])).toBe(false);
+    expect(await connectionVaultSyncService.resolveConflict('keep-remote', [])).toBe(false);
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
   });
 });

@@ -268,7 +268,7 @@ const RestoreSyncControls: React.FC<RestoreSyncControlsProps> = ({
           >
             Confirm remove
           </button>
-          <button type="button" className="connection-btn" onClick={onCancelRemove}>
+          <button type="button" className="connection-btn" autoFocus onClick={onCancelRemove}>
             Cancel
           </button>
         </div>

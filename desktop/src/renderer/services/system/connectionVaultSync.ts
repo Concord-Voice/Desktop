@@ -277,10 +277,10 @@ class ConnectionVaultSyncService {
       store.enterStartFresh();
       return;
     }
-    store.setDeviceMode('restore_sync');
     if (this.paused || !resolveAuthorizedVaultContext('read')) {
       return;
     }
+    store.setDeviceMode('restore_sync');
 
     const generation = this.generation;
     const readSeq = ++this.readSequence;
@@ -415,6 +415,7 @@ class ConnectionVaultSyncService {
   async chooseRestoreExistingConnections(
     localEntries: readonly ConnectionVaultDescriptor[]
   ): Promise<boolean> {
+    if (this.paused) return false;
     const store = useConnectionVaultStore.getState();
     const ctx = resolveAuthorizedVaultContext('read', { allowExplicitTransitionRead: true });
     if (!ctx) {
@@ -523,6 +524,7 @@ class ConnectionVaultSyncService {
     strategy: 'merge' | 'keep-remote' | 'overwrite-remote',
     localEntries: readonly ConnectionVaultDescriptor[]
   ): Promise<boolean> {
+    if (this.paused) return false;
     const store = useConnectionVaultStore.getState();
     if (store.status !== 'conflict' || store.conflictRemoteVersion === null) return false;
     const ctx = this.resolveConflictContext();
@@ -532,6 +534,7 @@ class ConnectionVaultSyncService {
     const remoteVersion = store.conflictRemoteVersion;
     const remoteEntries = store.conflictRemoteEntries ?? [];
     if (strategy === 'keep-remote') {
+      this.readSequence++;
       writeDeviceVaultMode(ctx.serviceUuid, ctx.userId, 'restore_sync');
       store.applySynced(remoteEntries, remoteVersion, new Date().toISOString());
       return true;
@@ -570,6 +573,7 @@ class ConnectionVaultSyncService {
   }
 
   async removeCloudBackup(): Promise<boolean> {
+    if (this.paused) return false;
     const store = useConnectionVaultStore.getState();
     const ctx = resolveAuthorizedVaultContext('delete');
     if (!ctx) return false;

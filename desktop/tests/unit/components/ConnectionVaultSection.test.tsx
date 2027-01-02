@@ -141,6 +141,7 @@ describe('ConnectionVaultSection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Remove cloud backup/i }));
     const confirmGroup = screen.getByTestId('connection-vault-confirm-remove');
+    expect(confirmGroup.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(confirmGroup, { key: 'Escape' });
     expect(parentKeyDown).not.toHaveBeenCalled();
     expect(screen.queryByTestId('connection-vault-confirm-remove')).toBeNull();
@@ -148,5 +149,34 @@ describe('ConnectionVaultSection', () => {
     fireEvent.click(screen.getByRole('button', { name: /Remove cloud backup/i }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm remove/i }));
     expect(mockRemoveCloudBackup).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('vault-switch-to-start-fresh'));
+    expect(mockChooseStartFresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders info messages and non-SSO account restore hints', () => {
+    useConnectionVaultStore.setState({
+      deviceMode: 'restore_sync',
+      optedIn: true,
+      status: 'synced',
+      remoteVersion: 1,
+      infoMessage: 'No cloud connection backup exists yet.',
+      entries: [
+        {
+          origin: 'https://pw.example.org',
+          displayName: 'Password Server',
+          label: null,
+          accountRef: { username: 'bob', authMethod: 'password' },
+          addedAt: '2027-01-01T12:00:00.000Z',
+          updatedAt: '2027-01-01T12:00:00.000Z',
+        },
+      ],
+      errorMessage: null,
+    });
+
+    render(<ConnectionVaultSection selfHostedEntries={[]} onRestoreConnect={vi.fn()} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent(/No cloud connection backup exists yet/i);
+    expect(screen.getByText(/Account: bob — sign in fresh on this device/i)).toBeTruthy();
   });
 });

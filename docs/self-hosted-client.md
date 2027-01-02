@@ -270,8 +270,8 @@ optional **Encrypted Cloud Backup (Concord Voice)** section
   updates trigger a conflict prompt (*Merge local & cloud*, *Keep cloud copy*,
   or *Overwrite cloud*) instead of silent overwrites; empty local libraries
   cannot overwrite cloud backups.
-- **Separate lifecycle operations:** Each destructive/session action has its own
-  confirmation and scope:
+- **Separate lifecycle operations:** Each action has its own scope (and
+  destructive/session actions have their own confirmation):
   - **Forget connection (local):** Closes the connection, clears local keys and
     saved sign-in, and revokes device approval; does **not** delete the cloud
     backup or the server account.

@@ -88,8 +88,10 @@ third-party servers or stale destructive overwrites.
   remote or empty local libraries perform zero `PUT`s; non-empty local + remote
   libraries enter conflict review (`pendingTransitionFrom`) before writing or
   persisting `restore_sync`, with explicit *Cancel* / *Stay on Start Fresh*.
-- Empty local libraries cannot overwrite cloud backups via `syncNow` or
-  `resolveConflict('overwrite-remote', [])`.
+- Empty local libraries cannot overwrite cloud backups: `syncNow([])`
+  short-circuits when no remote backup exists (`store.entries.length === 0 &&
+  store.remoteVersion === 0`) and otherwise merges `[]` with `store.entries`;
+  `resolveConflict('overwrite-remote', [])` refuses an empty local library.
 - Confirming `removeCloudBackup` transitions the device to `start_fresh`.
 - Distinct accessible confirmations now separate local Forget (`main.ts`),
   local Clear sign-in (`ConnectionCard.tsx`), and cloud backup removal

@@ -375,7 +375,7 @@ export const ConnectionCard: React.FC<ConnectionCardProps> = ({
           >
             Confirm clear sign-in
           </button>
-          <button type="button" className="connection-btn" onClick={cancelClearSignIn}>
+          <button type="button" className="connection-btn" autoFocus onClick={cancelClearSignIn}>
             Cancel
           </button>
         </div>
