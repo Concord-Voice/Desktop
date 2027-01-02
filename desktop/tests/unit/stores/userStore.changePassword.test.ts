@@ -2006,7 +2006,7 @@ describe('userStore - changePassword', () => {
           code: 'secondary_mfa_required',
           secondary_challenge_id: 'sec-fp-1',
           secondary_methods: ['totp'],
-          webauthn_purpose: 'account.password_change',
+          webauthn_purpose: 'account.password_change_secondary',
           backup_emails: [],
         }),
       } as Response);
@@ -2039,6 +2039,7 @@ describe('userStore - changePassword', () => {
       });
       expect(result.success).toBe(false);
       expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+      expect(mockResumeLinkPreviewPolicyRotation).not.toHaveBeenCalled();
     });
 
     it('pauses link-preview sync, submits forgot_password reset with fresh key, and succeeds on 200', async () => {
@@ -2058,6 +2059,32 @@ describe('userStore - changePassword', () => {
       });
       expect(result).toEqual({ success: true });
       expect(mockPauseLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
+      expect(mockResumeLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
+    });
+
+    it('resumes sync watchers and link-preview policy on 403 refusal during forgot_password reset', async () => {
+      mockApiFetch.mockResolvedValueOnce(forgotKeysOk).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          error: 'Secondary MFA required',
+          code: 'secondary_mfa_required',
+          secondary_challenge_id: 'sec-fp-resume',
+          secondary_methods: ['totp'],
+          webauthn_purpose: 'account.password_change_secondary',
+          backup_emails: [],
+        }),
+      } as Response);
+
+      const result = await useUserStore.getState().changePassword('', NEW, undefined, {
+        forgotPassword: true,
+        e2eeReset: true,
+        acknowledgeDataLoss: true,
+        supplementalMfa: { method: 'totp', code: '123456' },
+      });
+      expect(result.success).toBe(false);
+      expect(mockPauseLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
+      expect(mockResumeLinkPreviewPolicyRotation).toHaveBeenCalledTimes(1);
     });
 
     it('fails closed via nuclearReset on transport failure during forgot_password POST', async () => {
@@ -2073,6 +2100,7 @@ describe('userStore - changePassword', () => {
       });
       expect(result.success).toBe(false);
       expect(mockNuclearReset).toHaveBeenCalledTimes(1);
+      expect(mockResumeLinkPreviewPolicyRotation).not.toHaveBeenCalled();
     });
   });
 });

@@ -13,14 +13,14 @@ const SECONDARY_CHALLENGE = {
   code: 'secondary_mfa_required',
   secondary_challenge_id: '00000000-0000-4000-8000-000000000607',
   secondary_methods: ['backup_email'],
-  webauthn_purpose: 'account.email_change',
+  webauthn_purpose: 'account.email_change_secondary',
   backup_emails: [
     { id: '00000000-0000-4000-8000-000000000608', masked_email: 'b***@example.invalid' },
     { id: '00000000-0000-4000-8000-000000000609', masked_email: 'r***@example.invalid' },
   ],
 };
 
-const COOLDOWN_UNTIL = '2027-01-04T17:00:00.000Z';
+const COOLDOWN_UNTIL = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
 
 async function fulfillJson(route: Route, status: number, body: unknown): Promise<void> {
   await route.fulfill({
@@ -177,6 +177,10 @@ test.describe('Account recovery mode and cooldown (#606)', () => {
       await settingsDialog.getByRole('button', { name: 'Change Primary Email' }).click();
 
       await settingsDialog.getByLabel('New primary email').fill('next@example.invalid');
+      await settingsDialog
+        .getByLabel(/password/i)
+        .first()
+        .fill('Synthetic-Password-123!');
       await settingsDialog.getByRole('button', { name: 'Send Verification Code' }).click();
 
       const backupEmailSelect = settingsDialog.getByLabel('Backup email');

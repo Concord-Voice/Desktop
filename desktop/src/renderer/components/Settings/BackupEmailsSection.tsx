@@ -19,7 +19,9 @@ import { parseContinuationPair } from '../../utils/crypto/continuationPair';
 import { useStepUpFactor, type StepUpSubmit } from '../../hooks/auth/useStepUpFactor';
 import StepUpCredentials, { stepUpActivation } from '../Auth/StepUpCredentials';
 import ErrorBanner from './ErrorBanner';
-import PostRecoveryCooldownBanner from './PostRecoveryCooldownBanner';
+import PostRecoveryCooldownBanner, {
+  useActivePostRecoveryCooldown,
+} from './PostRecoveryCooldownBanner';
 import SecondaryMfaStep, { type SecondaryMfaStepProps } from './SecondaryMfaStep';
 import {
   stepUpBanner,
@@ -48,12 +50,6 @@ const SSO_REAUTH_MESSAGE =
 const SECONDARY_MFA_NOT_READY_MESSAGE =
   'A secondary verification method is not ready yet. Newly added verification factors must wait 72 hours before they can be used here, and recently removed factors trigger a 72-hour cooldown.';
 
-function isCooldownActive(cooldownUntil: string | null): boolean {
-  if (!cooldownUntil) return false;
-  const ms = Date.parse(cooldownUntil);
-  return !Number.isFinite(ms) || ms > Date.now();
-}
-
 function getRawBody(result: MfaStepUpResult): unknown {
   return 'rawBody' in result ? result.rawBody : undefined;
 }
@@ -69,7 +65,8 @@ export const BackupEmailsSection: React.FC<BackupEmailsSectionProps> = ({
 }) => {
   const userEmail = useUserStore((s) => s.user?.email ?? '');
   const cooldownUntil = useAccountRecoveryStore((s) => s.cooldownUntil);
-  const cooldownActive = isCooldownActive(cooldownUntil);
+  const activeCooldownUntil = useActivePostRecoveryCooldown(cooldownUntil);
+  const cooldownActive = activeCooldownUntil !== null;
   const [items, setItems] = useState<BackupEmailItem[]>([]);
   const [loading, setLoading] = useState(autoLoad);
   const [error, setError] = useState('');

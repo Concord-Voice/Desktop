@@ -29,7 +29,7 @@ vi.mock('@/renderer/services/system/requestContext', () => ({
 const fullChallenge: SecondaryMfaChallenge = {
   secondary_challenge_id: 'sec-ch-1',
   secondary_methods: ['totp', 'webauthn', 'backup_email', 'phone'],
-  webauthn_purpose: 'account.password_change',
+  webauthn_purpose: 'account.password_change_secondary',
   backup_emails: [
     { id: 'be-1', masked_email: 'b***@example.com' },
     { id: 'be-2', masked_email: 'c***@example.com' },

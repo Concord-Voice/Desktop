@@ -25,6 +25,7 @@ import { errorMessage, errorName } from '../../utils/runtime/redactError';
 import { getDesktopClientVersion } from '../../utils/runtime/clientVersion';
 import { summarizeWsDiagnostic, summarizeWsServerError } from '../../utils/runtime/wsDiagnostics';
 import { parseWsRetryAfterMs } from './wsEventBudget';
+import { readBoundedBody } from '../../utils/runtime/boundedResponseBody';
 import {
   WebSocketEventSchema,
   scrubZodIssues,
@@ -59,13 +60,16 @@ function isValidWsTicket(t: unknown): t is string {
 async function readTicketErrorBody(ticketRes: Response): Promise<unknown> {
   try {
     const clone = typeof ticketRes.clone === 'function' ? ticketRes.clone() : ticketRes;
-    if (typeof clone.text === 'function') {
-      const raw = await clone.text();
-      return raw.length <= 64 * 1024 ? (JSON.parse(raw) as unknown) : null;
+    if (clone.body && typeof clone.body.getReader === 'function') {
+      const bytes = await readBoundedBody(clone, 64 * 1024);
+      return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
     }
-    return await clone.json();
+    if (typeof clone.json === 'function') {
+      return await clone.json();
+    }
+    return null;
   } catch {
-    // Non-JSON ticket failures remain ordinary reconnectable failures.
+    // Non-JSON or oversized ticket failures remain ordinary reconnectable failures.
     return null;
   }
 }

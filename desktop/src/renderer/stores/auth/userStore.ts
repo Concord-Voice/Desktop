@@ -1196,7 +1196,7 @@ async function submitForgotPasswordReset(params: {
   savedGifsSyncService.stopWatching();
   friendOrgSyncService.stopWatching();
   linkPreviewPolicySyncService.pauseForRotation();
-  let committed = false;
+  let failedClosed = false;
 
   try {
     const body: Record<string, unknown> = {
@@ -1222,7 +1222,7 @@ async function submitForgotPasswordReset(params: {
       });
     } catch {
       assertPasswordChangeCurrent(isCurrent);
-      committed = true;
+      failedClosed = true;
       return failClosedToReauth(isCurrent, nuclearReset);
     }
     assertPasswordChangeCurrent(isCurrent);
@@ -1237,7 +1237,6 @@ async function submitForgotPasswordReset(params: {
       return buildRefusalResult(response.status, raw);
     }
 
-    committed = true;
     let continuation: ContinuationPair | null = null;
     try {
       const raw: unknown = await response.json();
@@ -1245,6 +1244,7 @@ async function submitForgotPasswordReset(params: {
       continuation = parseContinuationPair(asRecord(raw));
     } catch {
       assertPasswordChangeCurrent(isCurrent);
+      failedClosed = true;
       return failClosedToReauth(isCurrent, nuclearReset);
     }
 
@@ -1256,7 +1256,10 @@ async function submitForgotPasswordReset(params: {
       isCurrent,
       nuclearReset
     );
-    if (adoption.failClosed) return adoption.failClosed;
+    if (adoption.failClosed) {
+      failedClosed = true;
+      return adoption.failClosed;
+    }
 
     const failClosed = await reinitE2EEOrFailClosed(fresh, lifecycleGuard, isCurrent, nuclearReset);
     if (failClosed) return failClosed;
@@ -1269,7 +1272,7 @@ async function submitForgotPasswordReset(params: {
 
     return { success: true };
   } finally {
-    if (!committed && isCurrent()) {
+    if (!failedClosed && isCurrent()) {
       preferencesSyncService.startWatching('refresh-before-save');
       savedGifsSyncService.startWatching();
       friendOrgSyncService.startWatching();

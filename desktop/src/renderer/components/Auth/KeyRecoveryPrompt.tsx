@@ -97,8 +97,9 @@ export default function KeyRecoveryPrompt({
             </p>
             <p>
               If you recently changed your password through the browser Account Recovery Portal,
-              enter your previous password to re-encrypt your E2EE keys, or reset your E2EE keys
-              here.
+              your previous encrypted message history can no longer be unlocked with your new
+              password. Reset your encryption keys below to continue using Concord Voice on this
+              device.
             </p>
             <label className="key-recovery-prompt__ack">
               <input

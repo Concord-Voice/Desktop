@@ -428,7 +428,7 @@ describe('Account Recovery Integration (#606)', () => {
           code: 'secondary_mfa_required' as const,
           secondary_challenge_id: 'sec-pw-1',
           secondary_methods: ['totp' as const],
-          webauthn_purpose: 'account.password_change',
+          webauthn_purpose: 'account.password_change_secondary',
           backup_emails: [],
         },
       });
@@ -522,7 +522,7 @@ describe('Account Recovery Integration (#606)', () => {
           code: 'secondary_mfa_required' as const,
           secondary_challenge_id: 'sec-pw-cancel',
           secondary_methods: ['totp' as const],
-          webauthn_purpose: 'account.password_change',
+          webauthn_purpose: 'account.password_change_secondary',
           backup_emails: [],
         },
       });
@@ -562,7 +562,7 @@ describe('Account Recovery Integration (#606)', () => {
             code: 'secondary_mfa_required' as const,
             secondary_challenge_id: 'sec-pw-ok',
             secondary_methods: ['totp' as const],
-            webauthn_purpose: 'account.password_change',
+            webauthn_purpose: 'account.password_change_secondary',
             backup_emails: [],
           },
         })
@@ -609,7 +609,7 @@ describe('Account Recovery Integration (#606)', () => {
             code: 'secondary_mfa_required' as const,
             secondary_challenge_id: 'sec-pw-cd',
             secondary_methods: ['totp' as const],
-            webauthn_purpose: 'account.password_change',
+            webauthn_purpose: 'account.password_change_secondary',
             backup_emails: [],
           },
         })
@@ -721,7 +721,7 @@ describe('Account Recovery Integration (#606)', () => {
             code: 'secondary_mfa_required',
             secondary_challenge_id: 'sec-email-1',
             secondary_methods: ['totp'],
-            webauthn_purpose: 'account.email_change',
+            webauthn_purpose: 'account.email_change_secondary',
             backup_emails: [],
           },
         })
@@ -770,7 +770,7 @@ describe('Account Recovery Integration (#606)', () => {
             code: 'secondary_mfa_required',
             secondary_challenge_id: 'sec-email-err',
             secondary_methods: ['totp'],
-            webauthn_purpose: 'account.email_change',
+            webauthn_purpose: 'account.email_change_secondary',
             backup_emails: [],
           },
         })

@@ -14,12 +14,27 @@ import {
   performWebAuthnAssertion,
   WebAuthnInlineError,
 } from '../../services/system/webauthnInlineStepUp';
-import { captureApiRequestContext, isAbortError } from '../../services/system/requestContext';
+import {
+  apiRequestContextIsCurrent,
+  captureApiRequestContext,
+  isAbortError,
+  type ApiRequestContext,
+} from '../../services/system/requestContext';
 import { useAccountRecoveryStore } from '../../stores/auth/accountRecoveryStore';
 import { useUserStore, type PasswordChangeResult } from '../../stores/auth/userStore';
+import {
+  adaptDangerousActionRefusal,
+  withPasswordChangeMfaFlag,
+} from '../../services/system/stepUpRouteAdapters';
+import type { StepUpFactorRefusal } from '../../hooks/auth/useStepUpFactor';
+import DangerousActionStepUpDialog, {
+  type DangerousActionSendResult,
+} from '../Auth/DangerousActionStepUpDialog';
 import PasswordStrength from '../Auth/PasswordStrength';
 import LoadingSpinner from '../Auth/LoadingSpinner';
-import PostRecoveryCooldownBanner from './PostRecoveryCooldownBanner';
+import PostRecoveryCooldownBanner, {
+  useActivePostRecoveryCooldown,
+} from './PostRecoveryCooldownBanner';
 import SecondaryMfaStep from './SecondaryMfaStep';
 
 type SupplementalMethod = 'email_code' | 'totp' | 'webauthn';
@@ -74,6 +89,13 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
     null
   );
   const [pendingNewPassword, setPendingNewPassword] = useState('');
+  const [pendingPrimaryMfaCode, setPendingPrimaryMfaCode] = useState<string | undefined>(undefined);
+  const [primaryMfaRequest, setPrimaryMfaRequest] = useState<{
+    refusal: StepUpFactorRefusal;
+    context: ApiRequestContext;
+    supplemental: SupplementalMFACredential;
+    nextPassword: string;
+  } | null>(null);
 
   const mountedRef = useRef(true);
   const webauthnAbortRef = useRef<AbortController | null>(null);
@@ -81,7 +103,9 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
   const newPasswordInputRef = useRef<HTMLInputElement | null>(null);
   const confirmPasswordInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeCooldownUntil = localCooldownUntil ?? storeCooldownUntil;
+  const activeCooldownUntil = useActivePostRecoveryCooldown(
+    localCooldownUntil ?? storeCooldownUntil
+  );
 
   const clearSensitiveFields = useCallback(() => {
     setCode('');
@@ -89,6 +113,8 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
     setConfirmPassword('');
     setPendingSupplemental(null);
     setPendingNewPassword('');
+    setPendingPrimaryMfaCode(undefined);
+    setPrimaryMfaRequest(null);
     setChallengeId(null);
     setAcknowledgeDataLoss(false);
     if (codeInputRef.current) codeInputRef.current.value = '';
@@ -187,22 +213,57 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
   const submitReset = async (supplemental: SupplementalMFACredential, nextPassword: string) => {
     setPendingSupplemental(supplemental);
     setPendingNewPassword(nextPassword);
+    const context = captureApiRequestContext();
     setSubmitting(true);
     setError('');
     try {
-      const result = await changePassword('', nextPassword, undefined, {
+      const result = await changePassword('', nextPassword, pendingPrimaryMfaCode, {
         forgotPassword: true,
         e2eeReset: true,
         acknowledgeDataLoss: true,
         supplementalMfa: supplemental,
       });
       if (!mountedRef.current) return;
+      const refusal =
+        result.refused &&
+        adaptDangerousActionRefusal(
+          result.refused.status,
+          withPasswordChangeMfaFlag(result.refused.body)
+        );
+      if (refusal?.kind === 'mfaRequired' && apiRequestContextIsCurrent(context)) {
+        setPrimaryMfaRequest({ refusal, context, supplemental, nextPassword });
+        return;
+      }
       applyPasswordResetResult(result);
     } catch {
       if (mountedRef.current) setError('Failed to reset password. Please try again.');
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }
+  };
+
+  const sendWithPrimaryMfa = async (
+    mfaCode: string | undefined,
+    context: ApiRequestContext
+  ): Promise<DangerousActionSendResult> => {
+    if (!primaryMfaRequest || !apiRequestContextIsCurrent(context)) return { kind: 'aborted' };
+    setPendingPrimaryMfaCode(mfaCode);
+    const result = await changePassword('', primaryMfaRequest.nextPassword, mfaCode, {
+      forgotPassword: true,
+      e2eeReset: true,
+      acknowledgeDataLoss: true,
+      supplementalMfa: primaryMfaRequest.supplemental,
+    });
+    if (!mountedRef.current) return { kind: 'aborted' };
+    if (result.refused) {
+      return {
+        kind: 'refused',
+        status: result.refused.status,
+        body: withPasswordChangeMfaFlag(result.refused.body),
+      };
+    }
+    setPrimaryMfaRequest(null);
+    return { kind: applyPasswordResetResult(result) ? 'ok' : 'aborted' };
   };
 
   const validateNewPasswordFields = (): string | null => {
@@ -234,7 +295,7 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
     try {
       const context = captureApiRequestContext();
       const options = await beginWebAuthnInlineVerification(
-        'account.password_change',
+        'account.password_forgot_supplemental',
         context,
         controller.signal
       );
@@ -297,7 +358,7 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
     if (!pendingSupplemental || !pendingNewPassword) {
       return { ok: false, error: 'Password reset session expired. Please try again.' };
     }
-    const result = await changePassword('', pendingNewPassword, undefined, {
+    const result = await changePassword('', pendingNewPassword, pendingPrimaryMfaCode, {
       forgotPassword: true,
       e2eeReset: true,
       acknowledgeDataLoss: true,
@@ -546,6 +607,20 @@ export const ForgotPasswordInSessionFlow: React.FC<ForgotPasswordInSessionFlowPr
           Cancel
         </button>
       </div>
+      <DangerousActionStepUpDialog
+        isOpen={primaryMfaRequest !== null}
+        seed={primaryMfaRequest?.refusal}
+        capture={primaryMfaRequest?.context}
+        purpose="account.password_change"
+        intro="Verify it's you to reset your password."
+        primaryLabel="Reset Password"
+        busyLabel="Resetting..."
+        send={sendWithPrimaryMfa}
+        describeFailure={() => 'Verification failed. Please try again.'}
+        onSuccess={() => setPrimaryMfaRequest(null)}
+        onClose={() => setPrimaryMfaRequest(null)}
+        focusFallback={() => codeInputRef.current}
+      />
     </form>
   );
 };

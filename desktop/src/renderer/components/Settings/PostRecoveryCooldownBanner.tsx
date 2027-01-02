@@ -1,5 +1,34 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Returns `cooldownUntil` only while it has not elapsed (or cannot be parsed as a date),
+ * and schedules a re-render shortly after the deadline so locked forms unlock automatically.
+ */
+export function useActivePostRecoveryCooldown(
+  cooldownUntil: string | null | undefined
+): string | null {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!cooldownUntil) return;
+    const parsed = Date.parse(cooldownUntil);
+    if (!Number.isFinite(parsed)) return;
+    const remainingMs = parsed - Date.now();
+    if (remainingMs <= 0) return;
+    const timer = globalThis.setTimeout(
+      () => setNowMs(Date.now()),
+      Math.min(remainingMs + 50, MAX_TIMEOUT_MS)
+    );
+    return () => globalThis.clearTimeout(timer);
+  }, [cooldownUntil]);
+
+  if (!cooldownUntil) return null;
+  const parsed = Date.parse(cooldownUntil);
+  return !Number.isFinite(parsed) || parsed > nowMs ? cooldownUntil : null;
+}
 
 export interface PostRecoveryCooldownBannerProps {
   cooldownUntil: string;

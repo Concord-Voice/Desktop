@@ -96,7 +96,7 @@ describe('ForgotPasswordInSessionFlow', () => {
         code: 'secondary_mfa_required' as const,
         secondary_challenge_id: 'sec-2',
         secondary_methods: ['totp' as const],
-        webauthn_purpose: 'account.password_change',
+        webauthn_purpose: 'account.password_change_secondary',
         backup_emails: [],
       },
     });
@@ -301,7 +301,7 @@ describe('ForgotPasswordInSessionFlow', () => {
           code: 'secondary_mfa_required' as const,
           secondary_challenge_id: 'sec-fp-ok',
           secondary_methods: ['totp' as const],
-          webauthn_purpose: 'account.password_change',
+          webauthn_purpose: 'account.password_change_secondary',
           backup_emails: [],
         },
       })
@@ -431,7 +431,7 @@ describe('ForgotPasswordInSessionFlow', () => {
           code: 'secondary_mfa_required' as const,
           secondary_challenge_id: 'sec-fp-cancel',
           secondary_methods: ['totp' as const],
-          webauthn_purpose: 'account.password_change',
+          webauthn_purpose: 'account.password_change_secondary',
           backup_emails: [],
         },
       })
@@ -511,6 +511,11 @@ describe('ForgotPasswordInSessionFlow', () => {
     await waitFor(() => {
       expect(onSuccess).toHaveBeenCalledWith({ success: true });
     });
+    expect(mockBeginWebAuthn).toHaveBeenCalledWith(
+      'account.password_forgot_supplemental',
+      expect.anything(),
+      expect.anything()
+    );
     expect(changePassword).toHaveBeenCalledWith(
       '',
       STRONG_PASSWORD,

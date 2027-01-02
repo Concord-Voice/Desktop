@@ -27,7 +27,9 @@ import DangerousActionStepUpDialog, {
 } from '../Auth/DangerousActionStepUpDialog';
 import PasswordStrength from '../Auth/PasswordStrength';
 import LoadingSpinner from '../Auth/LoadingSpinner';
-import PostRecoveryCooldownBanner from '../Settings/PostRecoveryCooldownBanner';
+import PostRecoveryCooldownBanner, {
+  useActivePostRecoveryCooldown,
+} from '../Settings/PostRecoveryCooldownBanner';
 import SecondaryMfaStep from '../Settings/SecondaryMfaStep';
 import ForgotPasswordInSessionFlow from '../Settings/ForgotPasswordInSessionFlow';
 import type { PasswordFormErrors } from './profileConstants';
@@ -71,14 +73,9 @@ const PasswordChangeForm: React.FC = () => {
       ? state.passwordChangeOutcome?.result
       : undefined
   );
-  const [nowMs] = useState(() => Date.now());
-  const rawCooldownUntil =
-    localCooldownUntil ?? outcome?.postRecoveryCooldownUntil ?? storeCooldownUntil;
-  const parsedCooldownMs = rawCooldownUntil ? Date.parse(rawCooldownUntil) : Number.NaN;
-  let activeCooldownUntil: string | null = null;
-  if (rawCooldownUntil && (!Number.isFinite(parsedCooldownMs) || parsedCooldownMs > nowMs)) {
-    activeCooldownUntil = rawCooldownUntil;
-  }
+  const activeCooldownUntil = useActivePostRecoveryCooldown(
+    localCooldownUntil ?? outcome?.postRecoveryCooldownUntil ?? storeCooldownUntil
+  );
   const failure = outcome?.success === false ? outcome.error || FAILED_TEXT : undefined;
 
   // The status region is in the page before its text, or a screen reader stays silent.
