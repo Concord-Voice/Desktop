@@ -17,6 +17,7 @@ const ContentReportModalHost: React.FC = () => {
   const skippedCount = useContentReportStore((s) => s.skippedCount);
   const preselectedIds = useContentReportStore((s) => s.preselectedIds);
   const snapshotError = useContentReportStore((s) => s.snapshotError);
+  const clearSnapshot = useContentReportStore((s) => s.clearSnapshot);
   const closeReport = useContentReportStore((s) => s.closeReport);
 
   if (!isOpen) return null;
@@ -36,6 +37,7 @@ const ContentReportModalHost: React.FC = () => {
         skippedCount={skippedCount}
         preselectedIds={preselectedIds}
         snapshotError={snapshotError}
+        onClearSnapshot={clearSnapshot}
         onClose={closeReport}
       />
     </Suspense>

@@ -29,6 +29,7 @@ export interface ContentReportModalProps {
   skippedCount: number;
   preselectedIds: ReadonlyArray<string>;
   snapshotError: string | null;
+  onClearSnapshot?: () => void;
   onClose: () => void;
 }
 
@@ -123,6 +124,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
   skippedCount,
   preselectedIds,
   snapshotError,
+  onClearSnapshot,
   onClose,
 }) => {
   const [category, setCategory] = useState<ReportCategory | ''>('');
@@ -167,6 +169,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
 
   const handleClose = useCallback(() => {
     clearScreenshots();
+    setCategory('');
     setDescription('');
     setSelectionOverride(new Set());
     setConsentChecked(false);
@@ -226,6 +229,7 @@ const ContentReportModal: React.FC<ContentReportModalProps> = ({
 
     if (result.ok) {
       clearScreenshots();
+      onClearSnapshot?.();
       setDescription('');
       setSelectionOverride(new Set());
       setSubmittedId(result.reportId || 'submitted');

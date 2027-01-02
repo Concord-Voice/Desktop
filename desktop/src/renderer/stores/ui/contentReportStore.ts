@@ -34,6 +34,7 @@ interface ContentReportState {
   snapshotError: string | null;
   generation: number;
   openReport: (target: ReportTarget) => void;
+  clearSnapshot: () => void;
   closeReport: () => void;
   reset: () => void;
 }
@@ -115,6 +116,18 @@ export const useContentReportStore = createStore<ContentReportState>()((set, get
         snapshotError: null,
       });
     });
+  },
+
+  clearSnapshot: () => {
+    cancelActiveSnapshot();
+    set((state) => ({
+      snapshotStatus: 'idle',
+      snapshots: [],
+      skippedCount: 0,
+      preselectedIds: [],
+      snapshotError: null,
+      generation: state.generation + 1,
+    }));
   },
 
   closeReport: () => {

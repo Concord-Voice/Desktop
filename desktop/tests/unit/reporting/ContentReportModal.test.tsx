@@ -42,6 +42,7 @@ describe('ContentReportModal & context menu capability gating', () => {
     const submitSpy = vi
       .spyOn(service, 'submitContentReport')
       .mockResolvedValue({ ok: true, reportId: 'rep-1', status: 'submitted' });
+    const onClearSnapshot = vi.fn();
     const onClose = vi.fn();
 
     render(
@@ -70,6 +71,7 @@ describe('ContentReportModal & context menu capability gating', () => {
           skippedCount={1}
           preselectedIds={[MSG_ID]}
           snapshotError={null}
+          onClearSnapshot={onClearSnapshot}
           onClose={onClose}
         />
       </ModalProvider>
@@ -94,6 +96,7 @@ describe('ContentReportModal & context menu capability gating', () => {
     await waitFor(() => {
       expect(submitSpy).toHaveBeenCalledTimes(1);
     });
+    expect(onClearSnapshot).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/Report submitted\./i)).toBeInTheDocument();
   });
 
@@ -404,6 +407,13 @@ describe('ContentReportModal & context menu capability gating', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /I understand the selected evidence/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Submit Report' }));
     expect(await screen.findByText(/too many reports/i)).toBeInTheDocument();
+
+    act(() => {
+      useContentReportStore.getState().clearSnapshot();
+    });
+    expect(useContentReportStore.getState().isOpen).toBe(true);
+    expect(useContentReportStore.getState().snapshots).toEqual([]);
+    expect(useContentReportStore.getState().preselectedIds).toEqual([]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(useContentReportStore.getState().isOpen).toBe(false);
