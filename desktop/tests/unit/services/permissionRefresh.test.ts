@@ -689,7 +689,7 @@ describe('rbacChanged', () => {
     expect(fetchServers).toHaveBeenCalledTimes(1);
     expect(fetchMembers).toHaveBeenCalledExactlyOnceWith(SERVER_A);
     expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_A1, CH_A2, CH_A3]);
-    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1, SERVER_A);
   });
 
   it('evicts caches without refetching active views for an inactive server', () => {
@@ -752,6 +752,56 @@ describe('rbacChanged', () => {
 
     vi.advanceTimersByTime(2500 - RBAC_REFRESH_DEBOUNCE_MS);
     expect(fetchServerPermissions).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+  });
+
+  it('refetches members when the active server initial member load is still in flight', () => {
+    useMemberStore.setState({
+      membersServerId: null,
+      membersLoadingServerId: SERVER_A,
+      isLoading: true,
+    });
+    refresh.rbacChanged(SERVER_A, { refreshMembers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchMembers).toHaveBeenCalledExactlyOnceWith(SERVER_A);
+
+    fetchMembers.mockClear();
+    useMemberStore.setState({
+      membersServerId: null,
+      membersLoadingServerId: SERVER_B,
+      isLoading: true,
+    });
+    refresh.rbacChanged(SERVER_A, { refreshMembers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    expect(fetchMembers).not.toHaveBeenCalled();
+  });
+
+  it('waits for an in-flight fetchServers before re-fetching on rbacChanged', async () => {
+    const inFlight = deferred<void>();
+    useServerStore.setState({ isLoading: true });
+    fetchServers.mockImplementation(() => inFlight.promise);
+
+    refresh.rbacChanged(SERVER_A, { refreshServers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+    await Promise.resolve();
+    expect(fetchServers).not.toHaveBeenCalled();
+
+    useServerStore.setState({ isLoading: false });
+    inFlight.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts waiting rbacChanged fetchServers if auth lifecycle changes', async () => {
+    useServerStore.setState({ isLoading: true });
+    refresh.rbacChanged(SERVER_A, { refreshServers: true });
+    vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
+
+    useAuthStore.getState().beginAuthLifecycle('token-b', 'session-b');
+    useServerStore.setState({ isLoading: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchServers).not.toHaveBeenCalled();
   });
 
   it('cancels pending rbacChanged and channelPermissionsUpdated timers on dispose', () => {
@@ -820,7 +870,7 @@ describe('channelPermissionsUpdated', () => {
     expect(invalidateChannelMembers).toHaveBeenCalledWith([CH_A1, CH_A2]);
     expect(fetchChannels).toHaveBeenCalledExactlyOnceWith(SERVER_A);
     expect(fetchChannelPermissions).toHaveBeenCalledExactlyOnceWith(CH_A1);
-    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A1, SERVER_A);
   });
 
   it('refreshes a linked voice chat when its parent voice channel updates', () => {
@@ -830,7 +880,7 @@ describe('channelPermissionsUpdated', () => {
     vi.advanceTimersByTime(RBAC_REFRESH_DEBOUNCE_MS);
 
     expect(fetchChannelPermissions).toHaveBeenCalledExactlyOnceWith(CH_A2);
-    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A2);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_A2, SERVER_A);
   });
 
   it('evicts caches and skips active refetches for an inactive server', () => {

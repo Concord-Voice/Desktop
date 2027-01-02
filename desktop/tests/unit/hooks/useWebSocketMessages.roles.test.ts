@@ -425,9 +425,19 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
     expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/members`);
   });
 
-  it('channel_permissions_updated refreshes channel list and cached overrides', async () => {
+  it('channel_permissions_updated refreshes channel list, overrides, and effective overrides live', async () => {
     const ws = createMockWsService();
-    usePermissionStore.setState({ channelOverrides: { [CH_1]: [] } });
+    const effectiveKey = `${CH_1}|role:${ROLE_A}`;
+    const existingEffective = {
+      status: 'ready' as const,
+      without: 1n,
+      with: 3n,
+      overridesIgnored: false,
+    };
+    usePermissionStore.setState({
+      channelOverrides: { [CH_1]: [] },
+      effectivePermissions: { [effectiveKey]: existingEffective },
+    });
     renderHook(() => useWebSocketMessages(ws as never));
 
     await dispatchEvent(ws, 'channel_permissions_updated', {
@@ -441,6 +451,60 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
     const urls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
     expect(urls).toContain(`/api/v1/servers/${ACTIVE_SERVER}/channels`);
     expect(urls).toContain(`/api/v1/channels/${CH_1}/overrides`);
+    expect(urls).toContain(
+      `/api/v1/channels/${CH_1}/overrides/effective?target_type=role&target_id=${ROLE_A}`
+    );
+    // Existing entry is kept visible during the live re-fetch (never deleted).
+    expect(usePermissionStore.getState().effectivePermissions[effectiveKey]).toEqual(
+      existingEffective
+    );
+  });
+
+  it('invalidates cached channel rosters for inactive servers on member events', async () => {
+    const CH_ACTIVE = 'eeeeeee1-eeee-4eee-8eee-eeeeeeeeeeee';
+    const CH_OTHER = 'fffffff1-ffff-4fff-8fff-ffffffffffff';
+    const seed = () => {
+      useMemberStore.setState({
+        membersServerId: ACTIVE_SERVER,
+        channelMembersByChannel: {
+          [CH_ACTIVE]: [],
+          [CH_OTHER]: [],
+        },
+        channelMembersServerByChannel: {
+          [CH_ACTIVE]: ACTIVE_SERVER,
+          [CH_OTHER]: OTHER_SERVER,
+        },
+      });
+    };
+
+    const ws = createMockWsService();
+    renderHook(() => useWebSocketMessages(ws as never));
+
+    seed();
+    await dispatchEvent(ws, 'member_joined', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+      username: 'alice',
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
+
+    seed();
+    await dispatchEvent(ws, 'member_removed', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
+
+    seed();
+    await dispatchEvent(ws, 'member_timeout', {
+      server_id: OTHER_SERVER,
+      user_id: ROLE_A,
+      timed_out_until: null,
+    });
+    expect(useMemberStore.getState().channelMembersByChannel[CH_OTHER]).toBeUndefined();
+    expect(useMemberStore.getState().channelMembersByChannel[CH_ACTIVE]).toBeDefined();
   });
 
   it('unregisters the new RBAC/SBAC handlers on unmount', () => {

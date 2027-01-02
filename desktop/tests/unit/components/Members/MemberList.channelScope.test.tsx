@@ -97,7 +97,7 @@ describe('MemberList channel scope', () => {
       </ModalProvider>
     );
 
-    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_2);
+    expect(fetchChannelMembers).toHaveBeenCalledExactlyOnceWith(CH_2, SERVER_ID);
   });
 
   it('supports scope toggle in compact mode', () => {
@@ -139,6 +139,6 @@ describe('MemberList channel scope', () => {
     expect(screen.getByText('Channel not found or access denied')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(fetchChannelMembers).toHaveBeenCalledWith(CH_1);
+    expect(fetchChannelMembers).toHaveBeenCalledWith(CH_1, SERVER_ID);
   });
 });

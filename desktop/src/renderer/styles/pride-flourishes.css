@@ -139,6 +139,7 @@
 [data-scheme='pride'] .create-group-create-btn,
 [data-scheme='pride'] .group-member-role-badge,
 [data-scheme='pride'] .member-compact-trigger-count,
+[data-scheme='pride'] .member-scope-btn.active,
 [data-scheme='pride'] .session-card-badge,
 [data-scheme='pride'] .settings-rotate-id-btn:hover:not(:disabled) {
   text-shadow:

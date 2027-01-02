@@ -129,6 +129,13 @@ function activeChannelMatches(serverId: string, affectedIds: ReadonlySet<string>
   return null;
 }
 
+async function refetchServersAfterInFlight(): Promise<void> {
+  const lifecycle = captureAuthLifecycle();
+  if (useServerStore.getState().isLoading) await serverFetchSettled();
+  if (!isSameAuthLifecycle(lifecycle)) return;
+  await useServerStore.getState().fetchServers();
+}
+
 function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void {
   const permissions = usePermissionStore.getState();
   const members = useMemberStore.getState();
@@ -138,7 +145,7 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
   const serverChannelIds = channelStore.channelIdsByServer[serverId] ?? [];
 
   if (options.refreshRoles) void permissions.fetchRoles(serverId);
-  if (options.refreshServers) void serverStore.fetchServers();
+  if (options.refreshServers) void refetchServersAfterInFlight();
 
   if (!isActive) {
     if (options.refreshServerPerms) permissions.evictServerPermissions([serverId]);
@@ -157,7 +164,10 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
     if (activeChannelId !== null) void permissions.fetchChannelPermissions(activeChannelId);
   }
   if (options.refreshChannels) void channelStore.fetchChannels(serverId);
-  if (options.refreshMembers && members.membersServerId === serverId) {
+  if (
+    options.refreshMembers &&
+    (members.membersServerId === serverId || members.membersLoadingServerId === serverId)
+  ) {
     void members.fetchMembers(serverId);
   }
   if (options.refreshChannelMembers) {
@@ -167,7 +177,7 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
       permissions.channelMembersCapability[serverId] === true &&
       members.memberListScope === 'channel'
     ) {
-      void members.fetchChannelMembers(activeChannelId);
+      void members.fetchChannelMembers(activeChannelId, serverId);
     }
   }
 }
@@ -197,7 +207,7 @@ function executeChannelPermissionsRefresh(
       permissions.channelMembersCapability[serverId] === true &&
       members.memberListScope === 'channel'
     ) {
-      void members.fetchChannelMembers(activeChannelId);
+      void members.fetchChannelMembers(activeChannelId, serverId);
     }
   }
 }

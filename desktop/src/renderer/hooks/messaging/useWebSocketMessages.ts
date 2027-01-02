@@ -2163,15 +2163,25 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
           joined_at: new Date().toISOString(),
           roles: [],
         });
-        memberStore.invalidateChannelMembers();
+        memberStore.invalidateChannelMembersForServer(
+          data.server_id,
+          useChannelStore.getState().channelIdsByServer[data.server_id]
+        );
         const activeChannelId = useChannelStore.getState().activeChannelId;
         if (
           activeChannelId &&
           memberStore.memberListScope === 'channel' &&
           usePermissionStore.getState().channelMembersCapability[data.server_id] === true
         ) {
-          void memberStore.fetchChannelMembers(activeChannelId);
+          void memberStore.fetchChannelMembers(activeChannelId, data.server_id);
         }
+      } else {
+        useMemberStore
+          .getState()
+          .invalidateChannelMembersForServer(
+            data.server_id,
+            useChannelStore.getState().channelIdsByServer[data.server_id]
+          );
       }
     });
 
@@ -2525,7 +2535,14 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
         // Another member was removed — update the member list
         const activeServerId = useServerStore.getState().activeServerId;
         if (serverId === activeServerId) {
-          useMemberStore.getState().removeMember(removedUserId);
+          useMemberStore.getState().removeMember(removedUserId, serverId);
+        } else {
+          useMemberStore
+            .getState()
+            .invalidateChannelMembersForServer(
+              serverId,
+              useChannelStore.getState().channelIdsByServer[serverId]
+            );
         }
       }
     });
@@ -2535,7 +2552,14 @@ export function useWebSocketMessages(wsService: ReturnType<typeof getWebSocketSe
       const { server_id: serverId, user_id: userId, timed_out_until: timedOutUntil } = msg.data;
       const activeServerId = useServerStore.getState().activeServerId;
       if (serverId === activeServerId) {
-        useMemberStore.getState().setMemberTimeout(userId, timedOutUntil ?? null);
+        useMemberStore.getState().setMemberTimeout(userId, timedOutUntil ?? null, serverId);
+      } else {
+        useMemberStore
+          .getState()
+          .invalidateChannelMembersForServer(
+            serverId,
+            useChannelStore.getState().channelIdsByServer[serverId]
+          );
       }
     });
 

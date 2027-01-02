@@ -234,9 +234,9 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
 
   useEffect(() => {
     if (isChannelScoped && activeChannelId && activeChannelMembers === undefined) {
-      void fetchChannelMembers(activeChannelId);
+      void fetchChannelMembers(activeChannelId, activeServerId ?? undefined);
     }
-  }, [isChannelScoped, activeChannelId, activeChannelMembers, fetchChannelMembers]);
+  }, [isChannelScoped, activeChannelId, activeChannelMembers, activeServerId, fetchChannelMembers]);
 
   useEffect(() => {
     if (!compact) {
@@ -590,7 +590,7 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
           <button
             onClick={() => {
               if (isChannelScoped && activeChannelId) {
-                void fetchChannelMembers(activeChannelId);
+                void fetchChannelMembers(activeChannelId, activeServerId ?? undefined);
               } else if (activeServerId) {
                 void fetchMembers(activeServerId);
               }

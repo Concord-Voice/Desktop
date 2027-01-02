@@ -29,10 +29,14 @@ interface MemberState {
   members: ServerMember[];
   /** The server `members` was loaded for; null until a load lands. */
   membersServerId: string | null;
+  /** The server whose `fetchMembers` request is currently in flight; null when idle. */
+  membersLoadingServerId: string | null;
   /** Whether MemberList shows only viewers of the active channel or the whole server. */
   memberListScope: MemberListScope;
   /** Cached channel viewer lists keyed by channel ID. */
   channelMembersByChannel: Record<string, ServerMember[]>;
+  /** Owning server ID for each cached channel viewer list. */
+  channelMembersServerByChannel: Record<string, string>;
   channelMembersLoading: boolean;
   channelMembersError: string | null;
   onlineUserIds: Set<string>;
@@ -43,11 +47,15 @@ interface MemberState {
   error: string | null;
 
   fetchMembers: (serverId: string) => Promise<void>;
-  fetchChannelMembers: (channelId: string) => Promise<void>;
+  fetchChannelMembers: (channelId: string, serverId?: string) => Promise<void>;
   setMemberListScope: (scope: MemberListScope) => void;
   invalidateChannelMembers: (channelIds?: readonly string[]) => void;
+  invalidateChannelMembersForServer: (
+    serverId: string,
+    extraChannelIds?: readonly string[]
+  ) => void;
   addMember: (member: ServerMember) => void;
-  removeMember: (userId: string) => void;
+  removeMember: (userId: string, serverId?: string) => void;
   updateMemberProfile: (
     userId: string,
     updates: Partial<
@@ -62,7 +70,7 @@ interface MemberState {
       >
     >
   ) => void;
-  setMemberTimeout: (userId: string, timedOutUntil: string | null) => void;
+  setMemberTimeout: (userId: string, timedOutUntil: string | null, serverId?: string) => void;
   setOnlineUsers: (userIds: string[]) => void;
   setUserOnline: (userId: string) => void;
   setUserOffline: (userId: string) => void;
@@ -78,14 +86,20 @@ interface MemberState {
 let membersRequestSeq = 0;
 let channelMembersRequestSeq = 0;
 const channelMembersSeqByChannel: Record<string, number> = {};
+const inFlightChannelMembers = new Set<string>();
 
 function updateMemberInChannelCaches(
   cache: Record<string, ServerMember[]>,
-  updater: (list: ServerMember[]) => ServerMember[] | null
+  updater: (list: ServerMember[]) => ServerMember[] | null,
+  filter?: (channelId: string) => boolean
 ): Record<string, ServerMember[]> {
   let changed = false;
   const next: Record<string, ServerMember[]> = {};
   for (const [channelId, list] of Object.entries(cache)) {
+    if (filter && !filter(channelId)) {
+      next[channelId] = list;
+      continue;
+    }
     const updated = updater(list);
     if (updated !== null) {
       changed = true;
@@ -103,8 +117,10 @@ export const useMemberStore = wrapStore(
       (set, get) => ({
         members: [],
         membersServerId: null,
+        membersLoadingServerId: null,
         memberListScope: 'channel' as MemberListScope,
         channelMembersByChannel: {},
+        channelMembersServerByChannel: {},
         channelMembersLoading: false,
         channelMembersError: null,
         onlineUserIds: new Set<string>(),
@@ -115,8 +131,12 @@ export const useMemberStore = wrapStore(
         error: null,
 
         fetchMembers: async (serverId: string) => {
+          const prevServerId = get().membersServerId ?? get().membersLoadingServerId;
+          if (prevServerId !== null && prevServerId !== serverId) {
+            get().invalidateChannelMembersForServer(prevServerId);
+          }
           const seq = ++membersRequestSeq;
-          set({ isLoading: true, error: null });
+          set({ isLoading: true, membersLoadingServerId: serverId, error: null });
 
           try {
             const response = await apiFetch(`/api/v1/servers/${serverId}/members`);
@@ -141,6 +161,7 @@ export const useMemberStore = wrapStore(
             set({
               members,
               membersServerId: serverId,
+              membersLoadingServerId: null,
               isLoading: false,
               lastSeenByUser: lastSeenMap,
             });
@@ -149,13 +170,17 @@ export const useMemberStore = wrapStore(
             set({
               error: error instanceof Error ? error.message : 'Failed to load members',
               isLoading: false,
+              membersLoadingServerId: null,
             });
           }
         },
 
-        fetchChannelMembers: async (channelId: string) => {
+        fetchChannelMembers: async (channelId: string, serverId?: string) => {
           const seq = ++channelMembersRequestSeq;
           channelMembersSeqByChannel[channelId] = seq;
+          inFlightChannelMembers.add(channelId);
+          const resolvedServerId =
+            serverId ?? get().membersServerId ?? get().membersLoadingServerId;
           set({ channelMembersLoading: true, channelMembersError: null });
 
           try {
@@ -167,6 +192,7 @@ export const useMemberStore = wrapStore(
 
             const data = await response.json();
             if (channelMembersSeqByChannel[channelId] !== seq) return;
+            inFlightChannelMembers.delete(channelId);
             const channelMembers = (data.members || []) as ServerMember[];
 
             set((state) => {
@@ -179,16 +205,25 @@ export const useMemberStore = wrapStore(
                   ...state.channelMembersByChannel,
                   [channelId]: channelMembers,
                 },
-                channelMembersLoading: false,
+                ...(resolvedServerId !== null
+                  ? {
+                      channelMembersServerByChannel: {
+                        ...state.channelMembersServerByChannel,
+                        [channelId]: resolvedServerId,
+                      },
+                    }
+                  : {}),
+                channelMembersLoading: inFlightChannelMembers.size > 0,
                 lastSeenByUser: nextLastSeen,
               };
             });
           } catch (error) {
             if (channelMembersSeqByChannel[channelId] !== seq) return;
+            inFlightChannelMembers.delete(channelId);
             set({
               channelMembersError:
                 error instanceof Error ? error.message : 'Failed to load channel members',
-              channelMembersLoading: false,
+              channelMembersLoading: inFlightChannelMembers.size > 0,
             });
           }
         },
@@ -203,8 +238,10 @@ export const useMemberStore = wrapStore(
             for (const id of Object.keys(channelMembersSeqByChannel)) {
               delete channelMembersSeqByChannel[id];
             }
+            inFlightChannelMembers.clear();
             set({
               channelMembersByChannel: {},
+              channelMembersServerByChannel: {},
               channelMembersLoading: false,
               channelMembersError: null,
             });
@@ -213,21 +250,46 @@ export const useMemberStore = wrapStore(
           if (channelIds.length === 0) return;
           let droppedInFlight = false;
           for (const id of channelIds) {
-            if (id in channelMembersSeqByChannel) {
-              delete channelMembersSeqByChannel[id];
+            // Bump sequence even if the channel is not yet cached so any in-flight
+            // request started before this invalidation cannot commit stale data.
+            channelMembersSeqByChannel[id] = ++channelMembersRequestSeq;
+            if (inFlightChannelMembers.delete(id)) {
               droppedInFlight = true;
             }
           }
           set((state) => {
-            const present = channelIds.filter((id) => id in state.channelMembersByChannel);
+            const present = channelIds.filter(
+              (id) =>
+                id in state.channelMembersByChannel || id in state.channelMembersServerByChannel
+            );
             if (present.length === 0 && !droppedInFlight) return state;
             const next = { ...state.channelMembersByChannel };
-            for (const id of present) delete next[id];
+            const nextServers = { ...state.channelMembersServerByChannel };
+            for (const id of present) {
+              delete next[id];
+              delete nextServers[id];
+            }
             return {
               channelMembersByChannel: next,
-              ...(droppedInFlight ? { channelMembersLoading: false } : {}),
+              channelMembersServerByChannel: nextServers,
+              ...(droppedInFlight ? { channelMembersLoading: inFlightChannelMembers.size > 0 } : {}),
             };
           });
+        },
+
+        invalidateChannelMembersForServer: (
+          serverId: string,
+          extraChannelIds?: readonly string[]
+        ) => {
+          const ids = new Set<string>(extraChannelIds ?? []);
+          for (const [channelId, ownerServerId] of Object.entries(
+            get().channelMembersServerByChannel
+          )) {
+            if (ownerServerId === serverId) ids.add(channelId);
+          }
+          if (ids.size > 0) {
+            get().invalidateChannelMembers(Array.from(ids));
+          }
         },
 
         addMember: (member: ServerMember) => {
@@ -240,17 +302,24 @@ export const useMemberStore = wrapStore(
           });
         },
 
-        removeMember: (userId: string) => {
-          set((state) => ({
-            members: state.members.filter((m) => m.user_id !== userId),
-            channelMembersByChannel: updateMemberInChannelCaches(
-              state.channelMembersByChannel,
-              (list) => {
-                const filtered = list.filter((m) => m.user_id !== userId);
-                return filtered.length === list.length ? null : filtered;
-              }
-            ),
-          }));
+        removeMember: (userId: string, serverId?: string) => {
+          set((state) => {
+            const targetServerId = serverId ?? state.membersServerId;
+            return {
+              members: state.members.filter((m) => m.user_id !== userId),
+              channelMembersByChannel: updateMemberInChannelCaches(
+                state.channelMembersByChannel,
+                (list) => {
+                  const filtered = list.filter((m) => m.user_id !== userId);
+                  return filtered.length === list.length ? null : filtered;
+                },
+                (channelId) => {
+                  const cachedServer = state.channelMembersServerByChannel[channelId];
+                  return !targetServerId || !cachedServer || cachedServer === targetServerId;
+                }
+              ),
+            };
+          });
         },
 
         updateMemberProfile: (userId: string, updates) => {
@@ -272,20 +341,28 @@ export const useMemberStore = wrapStore(
           });
         },
 
-        setMemberTimeout: (userId: string, timedOutUntil: string | null) => {
+        setMemberTimeout: (userId: string, timedOutUntil: string | null, serverId?: string) => {
           set((state) => {
+            const targetServerId = serverId ?? state.membersServerId;
             const idx = state.members.findIndex((m) => m.user_id === userId);
             const updatedMembers = idx >= 0 ? [...state.members] : state.members;
             if (idx >= 0) {
               updatedMembers[idx] = { ...updatedMembers[idx], timed_out_until: timedOutUntil };
             }
-            const nextCache = updateMemberInChannelCaches(state.channelMembersByChannel, (list) => {
-              const memberIdx = list.findIndex((m) => m.user_id === userId);
-              if (memberIdx < 0) return null;
-              const copy = [...list];
-              copy[memberIdx] = { ...copy[memberIdx], timed_out_until: timedOutUntil };
-              return copy;
-            });
+            const nextCache = updateMemberInChannelCaches(
+              state.channelMembersByChannel,
+              (list) => {
+                const memberIdx = list.findIndex((m) => m.user_id === userId);
+                if (memberIdx < 0) return null;
+                const copy = [...list];
+                copy[memberIdx] = { ...copy[memberIdx], timed_out_until: timedOutUntil };
+                return copy;
+              },
+              (channelId) => {
+                const cachedServer = state.channelMembersServerByChannel[channelId];
+                return !targetServerId || !cachedServer || cachedServer === targetServerId;
+              }
+            );
             if (idx < 0 && nextCache === state.channelMembersByChannel) return state;
             return { members: updatedMembers, channelMembersByChannel: nextCache };
           });
@@ -369,10 +446,13 @@ export const useMemberStore = wrapStore(
           for (const id of Object.keys(channelMembersSeqByChannel)) {
             delete channelMembersSeqByChannel[id];
           }
+          inFlightChannelMembers.clear();
           set({
             members: [],
             membersServerId: null,
+            membersLoadingServerId: null,
             channelMembersByChannel: {},
+            channelMembersServerByChannel: {},
             channelMembersLoading: false,
             channelMembersError: null,
             isLoading: false,

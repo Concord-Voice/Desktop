@@ -393,6 +393,25 @@ export function effectivePermissionsKey(scope: OverrideScope, target: OverrideTa
   return `${overrideScopeKey(scope)}|${target.type}:${target.id}`;
 }
 
+function parseEffectivePermissionsKey(
+  key: string
+): { scope: OverrideScope; target: OverrideTarget } | null {
+  const pipeIdx = key.indexOf('|');
+  if (pipeIdx <= 0 || pipeIdx === key.length - 1) return null;
+  const rawScope = key.slice(0, pipeIdx);
+  const rawTarget = key.slice(pipeIdx + 1);
+  const scope: OverrideScope = rawScope.startsWith('category:')
+    ? { kind: 'category', id: rawScope.slice('category:'.length) }
+    : { kind: 'channel', id: rawScope };
+  if (scope.id.length === 0) return null;
+  const colonIdx = rawTarget.indexOf(':');
+  if (colonIdx <= 0 || colonIdx === rawTarget.length - 1) return null;
+  const targetType = rawTarget.slice(0, colonIdx);
+  const targetId = rawTarget.slice(colonIdx + 1);
+  if ((targetType !== 'role' && targetType !== 'user') || targetId.length === 0) return null;
+  return { scope, target: { type: targetType, id: targetId } };
+}
+
 /**
  * The read-sequence key of an effective override read. Under the permissions
  * prefix, so `reset()` drops it with the other account-scoped sequences, and
@@ -998,10 +1017,23 @@ export const usePermissionStore = createStore<PermissionState>()((set, get) => (
     const staleEffectiveKeys = Object.keys(state.effectivePermissions).filter((key) =>
       prefixes.some((prefix) => key.startsWith(prefix))
     );
-    if (staleEffectiveKeys.length > 0) {
+    const unparseableKeys: string[] = [];
+    for (const key of staleEffectiveKeys) {
+      markWriteConfirmed(effectiveReadScope(key));
+      const parsed = parseEffectivePermissionsKey(key);
+      if (!parsed) {
+        unparseableKeys.push(key);
+        continue;
+      }
+      if ((state.permissionWritesInFlight[overrideScopeKey(parsed.scope)]?.length ?? 0) > 0) {
+        continue;
+      }
+      void get().fetchEffectivePermissions(parsed.scope, parsed.target);
+    }
+    if (unparseableKeys.length > 0) {
       set((current) => {
         const next = { ...current.effectivePermissions };
-        for (const key of staleEffectiveKeys) delete next[key];
+        for (const key of unparseableKeys) delete next[key];
         return { effectivePermissions: next };
       });
     }
