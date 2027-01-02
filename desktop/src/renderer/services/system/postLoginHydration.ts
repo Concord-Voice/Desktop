@@ -14,7 +14,6 @@ import { savedGifsSyncService } from './savedGifsSync';
 import { friendOrgSyncService } from './friendOrgSync';
 import { presenceOverrideSyncService } from './presenceOverrideSync';
 import { linkPreviewPolicySyncService } from './linkPreviewPolicySync';
-import { connectionVaultSyncService } from './connectionVaultSync';
 import { clientConfigService } from './clientConfigService';
 import { tryHydrateNotificationPrefs } from './notificationPrefsService';
 import { useSubscriptionStore } from '../../stores/auth/subscriptionStore';
@@ -83,6 +82,8 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
     legacyCandidate: preferences.legacyLinkPreviewCandidate,
     expectedPreferencesVersion: preferences.expectedPreferencesVersion,
   });
+  if (!isCurrent()) return;
+  const { connectionVaultSyncService } = await import('./connectionVaultSync');
   if (!isCurrent()) return;
   await connectionVaultSyncService.hydrateIfOptedIn(guard);
   if (!isCurrent()) return;

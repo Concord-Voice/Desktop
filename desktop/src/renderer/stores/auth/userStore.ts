@@ -20,10 +20,6 @@ import {
   LINK_PREVIEW_POLICY_RESPONSE_KEY,
   linkPreviewPolicySyncService,
 } from '../../services/system/linkPreviewPolicySync';
-import {
-  connectionVaultSyncService,
-  resolveVaultContext,
-} from '../../services/system/connectionVaultSync';
 import { preferencesSyncService } from '../../services/system/preferencesSync';
 import { savedGifsSyncService } from '../../services/system/savedGifsSync';
 import { friendOrgSyncService } from '../../services/system/friendOrgSync';
@@ -610,15 +606,20 @@ async function fetchOptionalDomainRotations(
     };
     assertPasswordChangeCurrent(isCurrent);
   }
-  if (capabilities.features.connectionVaultSync === true && resolveVaultContext() !== null) {
-    const vaultRotation = await connectionVaultSyncService.prepareForPasswordRotation(
-      newPreferencesKey,
-      signal,
-      isCurrent
-    );
+  if (capabilities.features.connectionVaultSync === true) {
+    const { connectionVaultSyncService, resolveVaultContext } =
+      await import('../../services/system/connectionVaultSync');
     assertPasswordChangeCurrent(isCurrent);
-    if (vaultRotation === null) return false;
-    payload.connection_vault = vaultRotation;
+    if (resolveVaultContext() !== null) {
+      const vaultRotation = await connectionVaultSyncService.prepareForPasswordRotation(
+        newPreferencesKey,
+        signal,
+        isCurrent
+      );
+      assertPasswordChangeCurrent(isCurrent);
+      if (vaultRotation === null) return false;
+      payload.connection_vault = vaultRotation;
+    }
   }
   return true;
 }
@@ -1203,7 +1204,9 @@ export const useUserStore = wrapStore(
           friendOrgSyncService.stopWatching();
           presenceOverrideSyncService.reset();
           linkPreviewPolicySyncService.reset();
-          connectionVaultSyncService.reset();
+          void import('../../services/system/connectionVaultSync').then(
+            ({ connectionVaultSyncService }) => connectionVaultSyncService.reset()
+          );
           // Stop the mute-prefs expiry sweep timer and clear any in-memory
           // prefs so the next user's session doesn't inherit the previous
           // user's mute list.
@@ -1384,7 +1387,9 @@ export const useUserStore = wrapStore(
             friendOrgSyncService.stopWatching();
 
             linkPreviewPolicySyncService.pauseForRotation();
-            connectionVaultSyncService.pauseForRotation();
+            void import('../../services/system/connectionVaultSync').then(
+              ({ connectionVaultSyncService }) => connectionVaultSyncService.pauseForRotation()
+            );
             policyPaused = true;
 
             // Step 3: atomic submission with retry-once + ambiguity
@@ -1511,11 +1516,15 @@ export const useUserStore = wrapStore(
                     'Could not refresh encrypted link preview settings after password change'
                   );
                 });
-                void connectionVaultSyncService.resumeAfterRotation().catch(() => {
-                  console.warn(
-                    'Could not refresh encrypted connection backup after password change'
-                  );
-                });
+                void import('../../services/system/connectionVaultSync')
+                  .then(({ connectionVaultSyncService }) =>
+                    connectionVaultSyncService.resumeAfterRotation()
+                  )
+                  .catch(() => {
+                    console.warn(
+                      'Could not refresh encrypted connection backup after password change'
+                    );
+                  });
               }
             }
             finishPasswordChange(lifecycle);
