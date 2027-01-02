@@ -2,14 +2,21 @@
 
 **Effective Date:** November 30, 2026
 
-**Last Updated:** December 30, 2026
+**Last Updated:** January 2, 2027
 
-**Version:** 1.3
+**Version:** 1.4
 
-> **Notice of change:** We now keep pseudonymous security alerts for about
-> 180 days instead of 30, so that we can investigate security incidents that
-> are found late. See "Security records" in Section 1. These records still
-> contain no message or call content, passwords, or raw IP addresses.
+> **Notice of change:** Version 1.4 documents voluntary, user-initiated
+> content safety reporting under our
+> [Community Policy](https://concordvoice.com/community-policy): decrypted
+> messages and optional EXIF-stripped screenshots submitted by a reporter
+> are stored encrypted at rest with access-audit logging, kept for up to
+> 45 days after final disposition unless subject to a legal preservation
+> hold or mandatory referral (for example, NCMEC under 18 U.S.C. § 2258A),
+> and never sent to external AI assistants or posted publicly. In-app
+> content reporting applies only to the Concord Voice Network (Hosted
+> Service) and not to standalone self-hosted deployments. Version 1.3
+> previously extended pseudonymous security alert retention to about 180 days.
 
 ---
 
@@ -249,6 +256,19 @@ If you use our application(s), we may also process the following:
   assistants to help sort reports (see
   [Section 7](#7-do-we-offer-artificial-intelligence-based-products)). Do
   not include personal information or message content in a report.
+- **Content safety reports (Concord Voice Network only).** If you are a
+  signed-in user on the Hosted Service and voluntarily submit an in-app
+  content report under our
+  [Community Policy](https://concordvoice.com/community-policy), your
+  device decrypts only the messages you choose to include and sends them
+  to Trust & Safety along with your report category, description, signed
+  cryptographic digests, and any optional screenshots you attach (camera,
+  device, and location metadata is stripped when screenshots are
+  processed). Content safety reports are **private**: they are never
+  posted to our public issue tracker and never sent to third-party AI
+  assistants. They are encrypted at rest, access-audited, and kept only
+  as described in [Section 10](#10-how-long-do-we-keep-your-information).
+  Concord Voice cannot remotely trigger decryption.
 - **Security records.** To protect the Services we keep limited,
   pseudonymous security event records (event type, severity, outcome, and
   an opaque reference). These records do not contain message or call
@@ -519,8 +539,11 @@ our servers. **It does not prevent**:
 - A recipient from copying, screenshotting, or otherwise sharing
   decrypted content on their own device.
 - A user with access to the message (you or another recipient) from
-  voluntarily sharing the decrypted content with us (for example, in
-  response to a content moderation report).
+  voluntarily sharing the decrypted content with us (for example, by
+  initiating an in-app content report under our
+  [Community Policy](https://concordvoice.com/community-policy); messages
+  are fetched and decrypted on the reporter's device at report initiation,
+  and Concord Voice cannot remotely trigger decryption).
 - A user from voluntarily exporting their conversation history outside
   the Service.
 - A bot or integration that someone adds to a conversation from
@@ -590,6 +613,10 @@ on how you interact with our Services, including:
   monitoring and prevention, rate-limiting, abuse detection (based on
   metadata, not encrypted content), and app integrity checks.
 - **To respond to feedback and bug reports** that you choose to send us.
+- **To review voluntary content safety reports and enforce our Community Policy**
+  on the Concord Voice Network (Hosted Service), including preventing report
+  abuse and fulfilling mandatory legal reporting obligations (such as NCMEC
+  reports under 18 U.S.C. § 2258A).
 - **To save or protect an individual's vital interest.** We may process
   your information when necessary to save or protect an individual's
   vital interest, such as to prevent imminent harm.
@@ -797,6 +824,10 @@ What those assistants can **not** reach:
   identify you and give the assistant only that edited text.
 - **Your messages, attachments, and calls.** This content is end-to-end
   encrypted and we cannot read it.
+- **Content safety reports.** Reports submitted to Trust & Safety under our
+  [Community Policy](https://concordvoice.com/community-policy) (including
+  any decrypted messages or screenshots you choose to include) are never
+  sent to external AI assistants.
 
 In the accounts we use with these providers, we have turned off the
 settings that would let the provider use our conversations to train its
@@ -917,6 +948,7 @@ not apply to every backup copy.
 | Backups containing messages | Messages deleted manually or through expiration may remain in backup archives. We keep backup archives only for as long as reasonably necessary to restore the service after a failure or security incident, or for as long as the law requires. We do not state a fixed number of days, and we use backups only to restore the service. |
 | Phone number (verification codes) | Kept while a text message, WhatsApp or voice call method is on. Deleted from your account in the active database within 30 days after you turn off the last of these methods or delete your account. |
 | Consent and opt-out records for verification codes | Kept while a method is on, and for four years after you opt out or delete your account. The record includes the phone number, because we must be able to show consent for that number. |
+| Content safety reports and submitted evidence | Stored encrypted at rest with access-audit logging. Deleted from active storage within 45 days after final disposition, unless a valid legal preservation hold or mandatory law-enforcement/NCMEC referral requires longer retention. Minimal non-content enforcement records (such as account status, warning, timeout, or ban state) are kept as needed to enforce bans and report-abuse escalation ladders. |
 
 When a database backup is restored, the service removes message records
 whose stored expiration time has already passed before accepting live
@@ -1337,9 +1369,12 @@ our retention policies (see [Section 10](#10-how-long-do-we-keep-your-informatio
 
 Concord Voice will publish a **transparency report annually** disclosing
 the number and type of legal-process requests received, complied with,
-and challenged. The report will not include information that would
-identify individual users or compromise ongoing legal proceedings.
-Reports will be published at
+and challenged, as well as the seven (7) aggregate, zero-PII content
+safety reporting metrics described in our
+[Community Policy](https://concordvoice.com/community-policy#81-safety-reporting-transparency-metrics).
+The report will not include information that would identify individual
+users or compromise ongoing legal proceedings, and it excludes standalone
+self-hosted servers (which we cannot see). Reports will be published at
 [concordvoice.com/transparency](https://concordvoice.com/transparency).
 The first report will cover the period ending December 31, 2026, and
 we will publish it by March 31, 2027. No report has been published
@@ -1381,7 +1416,14 @@ Concord Voice does not voluntarily provide user data to law enforcement
 or government agencies absent valid legal process, **except in cases
 involving an imminent threat to life or the physical safety of an
 individual**, in which case Concord Voice may disclose information
-necessary to prevent harm at its discretion.
+necessary to prevent harm at its discretion, or where mandatory reporting
+applies (for example, reporting apparent CSAM to NCMEC under
+18 U.S.C. § 2258A based on evidence voluntarily submitted in a content
+report under our
+[Community Policy](https://concordvoice.com/community-policy)). Voluntarily
+submitted report evidence may be preserved under a legal preservation
+hold. We do not disclose a reporter's identity to the reported user unless
+required by valid legal process.
 
 This section is consistent with **Section 18 of our [Terms of Service](https://concordvoice.com/terms)**.
 
@@ -1410,6 +1452,11 @@ organization or individual), then:
 - This Privacy Notice does **not** apply to data processed on
   self-hosted instances; you should consult the privacy policy of the
   organization operating that instance.
+- Concord Voice's [Community Policy](https://concordvoice.com/community-policy)
+  and in-app content-reporting pipeline apply **only** to the Hosted
+  Service (Concord Voice Network). They are unavailable on standalone
+  self-hosted deployments, and Concord Voice LLC has no visibility into
+  or enforcement jurisdiction over those servers.
 - A self-hosted operator that offers Activity History must configure its own
   operator name and absolute HTTPS privacy-policy URL. That operator is
   responsible for its disclosure, lawful basis, retention operations, backups,
@@ -1497,8 +1544,8 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 
 **Document control**
 
-- **Version:** 1.3
+- **Version:** 1.4
 - **Effective Date:** November 30, 2026
-- **Last Updated:** December 30, 2026
-- **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC
-- **Approval date:** December 30, 2026
+- **Last Updated:** January 2, 2027
+- **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC (Version 1.4 update pending founder approval)
+- **Approval date:** January 2, 2027
