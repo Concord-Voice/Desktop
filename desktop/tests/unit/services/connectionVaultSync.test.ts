@@ -396,9 +396,7 @@ describe('connectionVaultSyncService (Desktop#91 + Desktop#92)', () => {
     );
     expect(useConnectionVaultStore.getState().status).toBe('conflict');
     expect(
-      await connectionVaultSyncService.resolveConflict('merge', [
-        entry('https://gone.example.org'),
-      ])
+      await connectionVaultSyncService.resolveConflict('merge', [entry('https://gone.example.org')])
     ).toBe(true);
     expect(useConnectionVaultStore.getState().entries[0].deletedAt).toBe(
       '2027-01-01T13:00:00.000Z'

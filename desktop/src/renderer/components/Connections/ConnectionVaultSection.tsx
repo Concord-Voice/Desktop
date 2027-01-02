@@ -469,9 +469,7 @@ export const ConnectionVaultSection: React.FC<ConnectionVaultSectionProps> = ({
         confirmRemove,
         removeTriggerRef,
         onRestore: () =>
-          void connectionVaultSyncService.chooseRestoreExistingConnections(
-            buildLocalDescriptors()
-          ),
+          void connectionVaultSyncService.chooseRestoreExistingConnections(buildLocalDescriptors()),
         onStartFresh: () => {
           setConfirmRemove(false);
           connectionVaultSyncService.chooseStartFresh();
