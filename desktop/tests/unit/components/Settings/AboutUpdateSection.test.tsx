@@ -327,7 +327,7 @@ describe('AboutUpdateSection', () => {
     expect(details.open).toBe(true);
     await vi.waitFor(() =>
       expect(details.querySelector('.about-legal-content')?.textContent).toContain(
-        'Effective Date: November 30, 2026'
+        'Effective Date: February 2, 2027'
       )
     );
   });
