@@ -153,7 +153,9 @@ const MemberList: React.FC<MemberListProps> = ({ compact = false }) => {
 
   const canFilterByChannel = Boolean(activeServerId && activeChannelId && supportsChannelMembers);
   const isChannelScoped = canFilterByChannel && memberListScope === 'channel';
-  const activeChannelMembers = activeChannelId ? channelMembersByChannel[activeChannelId] : undefined;
+  const activeChannelMembers = activeChannelId
+    ? channelMembersByChannel[activeChannelId]
+    : undefined;
   const displayedMembers = useMemo(
     () => (isChannelScoped ? (activeChannelMembers ?? []) : members),
     [isChannelScoped, activeChannelMembers, members]

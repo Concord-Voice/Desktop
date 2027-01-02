@@ -188,10 +188,7 @@ function executeRbacRefresh(serverId: string, options: RbacRefreshOptions): void
   }
 }
 
-function executeChannelPermissionsRefresh(
-  serverId: string,
-  channelIds: readonly string[]
-): void {
+function executeChannelPermissionsRefresh(serverId: string, channelIds: readonly string[]): void {
   if (channelIds.length === 0) return;
   const affected = new Set(channelIds);
   const permissions = usePermissionStore.getState();

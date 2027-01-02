@@ -277,7 +277,9 @@ export const useMemberStore = wrapStore(
             return {
               channelMembersByChannel: next,
               channelMembersServerByChannel: nextServers,
-              ...(droppedInFlight ? { channelMembersLoading: inFlightChannelMembers.size > 0 } : {}),
+              ...(droppedInFlight
+                ? { channelMembersLoading: inFlightChannelMembers.size > 0 }
+                : {}),
             };
           });
         },

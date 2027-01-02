@@ -477,8 +477,14 @@ describe('useWebSocketMessages — live RBAC/SBAC events', () => {
   });
 
   it.each([
-    ['role_updated', { server_id: ACTIVE_SERVER, role_id: ROLE_A, role: rolePayload(ROLE_A, ACTIVE_SERVER) }],
-    ['ownership_transferred', { server_id: ACTIVE_SERVER, old_owner_id: ROLE_A, new_owner_id: ROLE_B }],
+    [
+      'role_updated',
+      { server_id: ACTIVE_SERVER, role_id: ROLE_A, role: rolePayload(ROLE_A, ACTIVE_SERVER) },
+    ],
+    [
+      'ownership_transferred',
+      { server_id: ACTIVE_SERVER, old_owner_id: ROLE_A, new_owner_id: ROLE_B },
+    ],
     ['ownership_transfer_reversed', { server_id: ACTIVE_SERVER, owner_id: ROLE_A }],
   ])('%s triggers a debounced live RBAC refresh', async (type, data) => {
     const ws = createMockWsService();
