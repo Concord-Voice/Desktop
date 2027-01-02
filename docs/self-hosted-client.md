@@ -219,6 +219,43 @@ contract **v50**):
   *Sign-in required*, *Incompatible*), and *Reachable* explicitly states that an
   unauthenticated check does not verify sign-in or voice/media health.
 
+## Opt-In Encrypted Connection Vault Backup (CVNet)
+
+When signed in to Concord Voice (CVNet) on a server that advertises
+`features.connectionVaultSync: true`, **Settings › Connections** offers an
+optional **Encrypted Cloud Backup (Concord Voice)** section
+([Desktop#91](https://github.com/Concord-Voice/Desktop/issues/91), [ADR 0054](adr/0054-cvnet-connection-descriptor-vault.md)):
+
+- **Off by default and CVNet-only:** No vault read, write, or delete occurs
+  unless you explicitly opt in while connected to CVNet. Standalone self-hosted
+  servers never display this control and cannot enable vault sync.
+- **What is backed up:** Only non-secret self-hosted connection descriptors
+  (server address/port, display name, custom label, and optional non-secret
+  account reference). Passwords, rotating refresh tokens, cookies, live
+  sessions, endpoint approvals, and machine identities stay strictly on this
+  device.
+- **Encryption and padding:** Descriptors are validated (max 64 entries, strict
+  origin/schema checks), zero-padded to fixed buckets (`4 / 16 / 64 / 128 KiB`),
+  and encrypted with `AES-256-GCM` in the ADR-0051 `b1:` envelope bound to your
+  CVNet service UUID and user ID.
+- **What CVNet can observe:** Account ownership, backup update timing, and
+  padded bucket size. Storage encryption does **not** conceal OIDC sign-in
+  participation between CVNet and a self-hosted server.
+- **Restoring and conflicts:** Restored servers appear under **Restored from
+  Cloud Backup** and require clicking **Connect & Approve…** to go through the
+  normal endpoint approval flow. Concurrent updates trigger a conflict prompt
+  (*Merge & retry*, *Keep cloud copy*, or *Overwrite cloud*) instead of silent
+  overwrites.
+- **Separate lifecycle operations:** Forgetting a connection locally, turning
+  off backup on this device, removing the cloud backup, clearing sign-in /
+  revoking a device session, and deleting a server account are independent
+  actions.
+- **Password change and recovery:** Ordinary password changes and non-destructive
+  forgot-password rewraps rotate `connection_vault` atomically alongside the
+  other sync domains (or abort rather than orphaning the vault). Destructive key
+  resets and key-preserving `RecoveryResetPassword` forced security clears
+  delete the server-side vault record in the same transaction.
+
 ## Voice and capture across connections
 
 Only one connection can be in a voice call at a time, because the microphone can

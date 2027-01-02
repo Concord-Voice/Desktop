@@ -17,11 +17,11 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Verified text-free --accent-fill surfaces: slider thumbs, toggle tracks, progress
- * fills, the drag-insertion ghost, active pills/ticks, the custom radio dot. They
- * carry NO foreground text, so the rainbow needs no legibility halo. The coverage
- * test below requires EVERY --accent-fill rule to be either haloed (text-bearing) or
- * listed here (text-free) — so a new surface can't drift past the scanner. When you
- * add a text-free fill, list it here; when you add a TEXT-bearing fill, add it to a
+ * fills, the drag-insertion ghost, and active pills/ticks. They carry NO foreground
+ * text, so the rainbow needs no legibility halo. The coverage test below requires
+ * EVERY --accent-fill rule to be either haloed (text-bearing) or listed here
+ * (text-free) — so a new surface can't drift past the scanner. When you add a
+ * text-free fill, list it here; when you add a TEXT-bearing fill, add it to a
  * pride-flourishes.css halo group instead.
  */
 const KNOWN_TEXT_FREE_FILLS = new Set([
@@ -42,7 +42,6 @@ const KNOWN_TEXT_FREE_FILLS = new Set([
   '.media-controls-range::-webkit-slider-thumb',
   '.participant-volume-row-slider::-webkit-slider-thumb',
   '.permission-toggle.active',
-  '.radio-inner',
   '.server-active-pill',
   '.settings-tier-tick.active',
   '.settings-toggle input:checked + .settings-toggle-track',

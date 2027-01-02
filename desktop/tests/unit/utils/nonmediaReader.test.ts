@@ -10,6 +10,7 @@ import {
 import {
   channelKeyCapsuleLabel,
   openNonmediaTextEnvelope,
+  sealNonmediaTextEnvelope,
   type NonmediaTextFormat,
 } from '../../../src/renderer/utils/crypto/nonmediaEnvelope';
 
@@ -182,5 +183,42 @@ describe('dormant ADR-0051 reader', () => {
       fields: sample.input.context_fields,
     } as unknown as Extract<NonmediaContext, { tag: 'channel-key-capsule-v1' }>;
     expect(channelKeyCapsuleLabel(context)).toEqual(base64(sample.expect.outputs?.label_b64 ?? ''));
+  });
+
+  it('seals and opens b1: connection_vault envelopes bound to serviceUuid and userId', async () => {
+    const key = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const serviceUuid = '11111111-1111-4111-8111-111111111111';
+    const userId = '22222222-2222-4222-8222-222222222222';
+    const plaintext = new Uint8Array(4096).fill(42);
+    const context: Extract<NonmediaContext, { tag: 'blob-v1' }> = {
+      tag: 'blob-v1',
+      fields: [serviceUuid, userId, 'connection_vault', 1],
+    };
+
+    const envelope = await sealNonmediaTextEnvelope('b1', plaintext, key, context);
+    expect(envelope.startsWith('b1:')).toBe(true);
+    expect(await openNonmediaTextEnvelope('b1', envelope, key, context)).toEqual(plaintext);
+
+    await expect(
+      openNonmediaTextEnvelope('b1', envelope, key, {
+        tag: 'blob-v1',
+        fields: ['33333333-3333-4333-8333-333333333333', userId, 'connection_vault', 1],
+      })
+    ).rejects.toThrow();
+    await expect(
+      openNonmediaTextEnvelope('b1', envelope, key, {
+        tag: 'blob-v1',
+        fields: [serviceUuid, '44444444-4444-4444-8444-444444444444', 'connection_vault', 1],
+      })
+    ).rejects.toThrow();
+    await expect(
+      openNonmediaTextEnvelope('b1', envelope, key, {
+        tag: 'blob-v1',
+        fields: [serviceUuid, userId, 'preferences', 1],
+      })
+    ).rejects.toThrow();
   });
 });

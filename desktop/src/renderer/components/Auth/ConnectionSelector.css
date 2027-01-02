@@ -126,7 +126,7 @@
 .radio-outer {
   width: 20px;
   height: 20px;
-  border: 2px solid var(--text-muted);
+  border: 2px solid var(--text-secondary);
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -134,16 +134,24 @@
   transition: border-color 0.2s ease;
 }
 
+.connection-option:hover .radio-outer,
 .connection-option.selected .radio-outer {
-  border-color: var(--accent-primary);
+  border-color: var(--text-primary);
 }
 
 .radio-inner {
   width: 10px;
   height: 10px;
-  background: var(--accent-fill);
+  background: var(--text-primary);
   border-radius: 50%;
   animation: radioAppear 0.2s ease;
+}
+
+@media (forced-colors: active) {
+  .radio-inner {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
 }
 
 @keyframes radioAppear {

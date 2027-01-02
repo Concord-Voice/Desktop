@@ -6,6 +6,7 @@ import {
 } from '../../hooks/useConnectionsCatalog';
 import ServerInput from '../Auth/ServerInput';
 import { ConnectionCard } from './ConnectionCard';
+import { ConnectionVaultSection } from './ConnectionVaultSection';
 import './ConnectionsManager.css';
 
 interface ConnectionsManagerProps {
@@ -59,6 +60,7 @@ interface AddConnectionSectionProps {
   readonly showAddForm: boolean;
   readonly mode: 'settings' | 'pre-login';
   readonly hasSavedSelfHosted: boolean;
+  readonly initialUrl?: string;
   readonly onShowAddForm: () => void;
   readonly onHideAddForm: () => void;
   readonly onConnected: (url: string) => void;
@@ -69,6 +71,7 @@ const AddConnectionSection: React.FC<AddConnectionSectionProps> = ({
   showAddForm,
   mode,
   hasSavedSelfHosted,
+  initialUrl,
   onShowAddForm,
   onHideAddForm,
   onConnected,
@@ -107,6 +110,8 @@ const AddConnectionSection: React.FC<AddConnectionSectionProps> = ({
       {showAddForm && (
         <div className="connections-add-panel">
           <ServerInput
+            key={initialUrl ?? 'new'}
+            initialUrl={initialUrl}
             onConnect={onConnected}
             onBack={() => {
               if (mode === 'pre-login' && !hasSavedSelfHosted && onBack) {
@@ -134,6 +139,7 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
 }) => {
   const catalog = useConnectionsCatalog();
   const [showAddForm, setShowAddForm] = useState(mode === 'pre-login');
+  const [prefillUrl, setPrefillUrl] = useState<string | undefined>(undefined);
 
   const saasEntry = catalog.entries.find((entry) => entry.kind === 'saas') ?? null;
   const selfHostedEntries = catalog.entries.filter((entry) => entry.kind === 'selfhost');
@@ -142,9 +148,15 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
   const handleServerConnected = (url: string) => {
     void catalog.refresh();
     setShowAddForm(false);
+    setPrefillUrl(undefined);
     if (onConnect) {
       onConnect(url);
     }
+  };
+
+  const handleRestoreConnect = (origin: string) => {
+    setPrefillUrl(origin);
+    setShowAddForm(true);
   };
 
   const handleJoinConcordVoice = () => {
@@ -164,7 +176,7 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
         <h2 className="connections-manager-title">Connections</h2>
         <p className="connections-manager-subtitle">
           Manage your Concord Voice account and locally approved self-hosted services. Server labels
-          and saved profiles stay on this device only.
+          and saved profiles stay on this device by default.
         </p>
       </div>
 
@@ -206,12 +218,26 @@ export const ConnectionsManager: React.FC<ConnectionsManagerProps> = ({
         <SelfHostedConnectionsSection catalog={catalog} entries={selfHostedEntries} mode={mode} />
       )}
 
+      {mode === 'settings' && (
+        <ConnectionVaultSection
+          selfHostedEntries={selfHostedEntries}
+          onRestoreConnect={handleRestoreConnect}
+        />
+      )}
+
       <AddConnectionSection
         showAddForm={showAddForm}
         mode={mode}
         hasSavedSelfHosted={hasSavedSelfHosted}
-        onShowAddForm={() => setShowAddForm(true)}
-        onHideAddForm={() => setShowAddForm(false)}
+        initialUrl={prefillUrl}
+        onShowAddForm={() => {
+          setPrefillUrl(undefined);
+          setShowAddForm(true);
+        }}
+        onHideAddForm={() => {
+          setPrefillUrl(undefined);
+          setShowAddForm(false);
+        }}
         onConnected={handleServerConnected}
         onBack={onBack}
       />

@@ -1,4 +1,4 @@
-import { decryptNonmediaAesGcm } from './crypto';
+import { decryptNonmediaAesGcm, encryptNonmediaAesGcm } from './crypto';
 import { encodeNonmediaContext, type NonmediaContext } from './nonmediaContext';
 
 // Stored format is chosen by trusted provenance at a future call site. This
@@ -35,6 +35,45 @@ function decodePayload(text: string): Uint8Array {
   } catch {
     throw new Error(INVALID_ENVELOPE);
   }
+}
+
+function encodePayload(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCodePoint(...chunk);
+  }
+  return btoa(binary);
+}
+
+function isValidAesGcmKey(key: CryptoKey, usage: KeyUsage): boolean {
+  return (
+    key.algorithm.name === 'AES-GCM' &&
+    (key.algorithm as AesKeyAlgorithm).length === 256 &&
+    key.usages.includes(usage)
+  );
+}
+
+export async function sealNonmediaTextEnvelope<F extends NonmediaTextFormat>(
+  storedFormat: F,
+  plaintext: Uint8Array,
+  key: CryptoKey,
+  expected: Expected<F>
+): Promise<string> {
+  const tag = tagByFormat[storedFormat];
+  if (
+    !tag ||
+    expected?.tag !== tag ||
+    !(plaintext instanceof Uint8Array) ||
+    !isValidAesGcmKey(key, 'encrypt')
+  )
+    throw new Error(INVALID_ENVELOPE);
+  // Validate and snapshot the caller's context before the first await.
+  const aad = encodeNonmediaContext(expected);
+  const prefix = storedFormat.startsWith('rw1-') ? 'rw1:' : `${storedFormat}:`;
+  const payload = await encryptNonmediaAesGcm(key, plaintext, aad);
+  return `${prefix}${encodePayload(payload)}`;
 }
 
 export async function openNonmediaTextEnvelope<F extends NonmediaTextFormat>(

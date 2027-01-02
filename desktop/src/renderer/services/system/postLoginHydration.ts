@@ -83,6 +83,10 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
     expectedPreferencesVersion: preferences.expectedPreferencesVersion,
   });
   if (!isCurrent()) return;
+  const { connectionVaultSyncService } = await import('./connectionVaultSync');
+  if (!isCurrent()) return;
+  await connectionVaultSyncService.hydrateIfOptedIn(guard);
+  if (!isCurrent()) return;
 
   savedGifsSyncService.startWatching();
   if (!isCurrent()) return;

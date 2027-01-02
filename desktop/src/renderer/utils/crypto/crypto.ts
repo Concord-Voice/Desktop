@@ -7,6 +7,30 @@ import { argon2id } from 'hash-wasm';
 
 // The non-media envelope reader validates stored provenance and context before
 // calling this primitive. Keep WebCrypto operations in the designated module.
+export async function encryptNonmediaAesGcm(
+  key: CryptoKey,
+  plaintext: Uint8Array,
+  aad: Uint8Array
+): Promise<Uint8Array> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new Uint8Array(aad),
+        tagLength: 128,
+      },
+      key,
+      new Uint8Array(plaintext)
+    )
+  );
+  const out = new Uint8Array(iv.length + ciphertext.length);
+  out.set(iv, 0);
+  out.set(ciphertext, iv.length);
+  return out;
+}
+
 export function decryptNonmediaAesGcm(
   key: CryptoKey,
   payload: Uint8Array,
