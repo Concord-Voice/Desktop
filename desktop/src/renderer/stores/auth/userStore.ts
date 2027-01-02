@@ -587,6 +587,42 @@ function asRecord(value: unknown): Record<string, unknown> {
  * null; local stores are never consulted. An undecryptable present row becomes
  * a verify+preserve marker (version only), never an overwrite.
  */
+async function fetchOptionalDomainRotations(
+  capabilities: NonNullable<ReturnType<typeof useClientConfigStore.getState>['serverCapabilities']>,
+  payload: SyncDomainsPayload,
+  newPreferencesKey: CryptoKey,
+  signal: AbortSignal,
+  isCurrent: () => boolean
+): Promise<boolean> {
+  if (capabilities.features.linkPreviewPolicySync === true) {
+    const row = await fetchBlobRowForRotation(
+      LINK_PREVIEW_POLICY_ENDPOINT,
+      LINK_PREVIEW_POLICY_RESPONSE_KEY,
+      signal
+    );
+    assertPasswordChangeCurrent(isCurrent);
+    if (row.kind === 'error') return false;
+    payload.link_preview_policy = {
+      expected_version: row.kind === 'absent' ? 0 : row.version,
+      ...(row.kind === 'present'
+        ? { encrypted_data: await encryptBlob(row.plaintext, newPreferencesKey) }
+        : {}),
+    };
+    assertPasswordChangeCurrent(isCurrent);
+  }
+  if (capabilities.features.connectionVaultSync === true && resolveVaultContext() !== null) {
+    const vaultRotation = await connectionVaultSyncService.prepareForPasswordRotation(
+      newPreferencesKey,
+      signal,
+      isCurrent
+    );
+    assertPasswordChangeCurrent(isCurrent);
+    if (vaultRotation === null) return false;
+    payload.connection_vault = vaultRotation;
+  }
+  return true;
+}
+
 async function assembleSyncDomainRotations(
   newPreferencesKey: CryptoKey,
   signal: AbortSignal,
@@ -617,33 +653,18 @@ async function assembleSyncDomainRotations(
       plaintexts[domain.name] = row.plaintext;
     }
   }
-  // A policy write requires a verified version. Never include it in the
-  // unconditional legacy repair loop, even if the password response is lost.
-  if (capabilities.features.linkPreviewPolicySync === true) {
-    const row = await fetchBlobRowForRotation(
-      LINK_PREVIEW_POLICY_ENDPOINT,
-      LINK_PREVIEW_POLICY_RESPONSE_KEY,
-      signal
-    );
-    assertPasswordChangeCurrent(isCurrent);
-    if (row.kind === 'error') return null;
-    payload.link_preview_policy = {
-      expected_version: row.kind === 'absent' ? 0 : row.version,
-      ...(row.kind === 'present'
-        ? { encrypted_data: await encryptBlob(row.plaintext, newPreferencesKey) }
-        : {}),
-    };
-    assertPasswordChangeCurrent(isCurrent);
-  }
-  if (capabilities.features.connectionVaultSync === true && resolveVaultContext() !== null) {
-    const vaultRotation = await connectionVaultSyncService.prepareForPasswordRotation(
+  // Optional domain writes require verified versions and never run in the
+  // unconditional legacy repair loop.
+  if (
+    !(await fetchOptionalDomainRotations(
+      capabilities,
+      payload,
       newPreferencesKey,
       signal,
       isCurrent
-    );
-    assertPasswordChangeCurrent(isCurrent);
-    if (vaultRotation === null) return null;
-    payload.connection_vault = vaultRotation;
+    ))
+  ) {
+    return null;
   }
   return { payload, plaintexts };
 }
@@ -1025,6 +1046,19 @@ async function repushDomainsUnderLiveKey(
  * Invalid or missing confirmation after commit requires reauthentication
  * with the new password and must never trigger a policy repair write.
  */
+function assertOptionalRotationConfirmed(
+  record: Record<string, unknown>,
+  field: 'link_preview_policy' | 'connection_vault',
+  rotation: SyncDomainRotation | undefined,
+  errorMessage: string
+): void {
+  if (!rotation) return;
+  const expected = rotation.expected_version + (rotation.encrypted_data ? 1 : 0);
+  if (record[field] !== expected) {
+    throw new Error(errorMessage);
+  }
+}
+
 function validateSyncDomainVersions(
   value: unknown,
   policyRotation?: SyncDomainRotation,
@@ -1034,20 +1068,21 @@ function validateSyncDomainVersions(
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Server returned invalid sync domain versions');
   }
-  if (policyRotation) {
-    const expected = policyRotation.expected_version + (policyRotation.encrypted_data ? 1 : 0);
-    if (asRecord(value).link_preview_policy !== expected) {
-      throw new Error('Server did not confirm link preview policy rotation');
-    }
-  }
-  if (vaultRotation) {
-    const expected = vaultRotation.expected_version + (vaultRotation.encrypted_data ? 1 : 0);
-    if (asRecord(value).connection_vault !== expected) {
-      throw new Error('Server did not confirm connection vault rotation');
-    }
-  }
+  const record = asRecord(value);
+  assertOptionalRotationConfirmed(
+    record,
+    'link_preview_policy',
+    policyRotation,
+    'Server did not confirm link preview policy rotation'
+  );
+  assertOptionalRotationConfirmed(
+    record,
+    'connection_vault',
+    vaultRotation,
+    'Server did not confirm connection vault rotation'
+  );
   for (const domain of ['preferences', 'saved_gifs', 'friend_organization']) {
-    const version = (value as Record<string, unknown>)[domain];
+    const version = record[domain];
     if (!Number.isInteger(version) || (version as number) < 0) {
       throw new Error('Server returned invalid sync domain versions');
     }

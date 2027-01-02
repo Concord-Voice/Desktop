@@ -90,7 +90,7 @@ export function resolveVaultContext(): VaultOwnerContext | null {
   const configState = useClientConfigStore.getState();
   if (configState.serverCapabilities?.features.connectionVaultSync !== true) return null;
   const descriptor = configState.serviceDescriptor;
-  if (!descriptor || descriptor.service.instanceType !== 'saas') return null;
+  if (descriptor?.service.instanceType !== 'saas') return null;
   const serviceUuid = descriptor.service.id;
   const userId = useUserStore.getState().user?.id;
   if (!isValidUuid(serviceUuid) || !isValidUuid(userId)) return null;

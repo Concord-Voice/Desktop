@@ -89,7 +89,7 @@ describe('connectionVault codec', () => {
 
   it('pads into the smallest fixed bucket and round-trips cleanly', () => {
     const small = padVaultPlaintext(sampleDoc());
-    expect(small.length).toBe(CONNECTION_VAULT_BUCKETS[0]);
+    expect(small).toHaveLength(CONNECTION_VAULT_BUCKETS[0]);
     expect(unpadAndParseVaultPlaintext(small, OWNER)).toEqual(sampleDoc());
 
     const mediumEntries = Array.from({ length: 30 }, (_, i) =>
@@ -99,7 +99,7 @@ describe('connectionVault codec', () => {
       })
     );
     const medium = padVaultPlaintext(sampleDoc({ entries: mediumEntries }));
-    expect(medium.length).toBe(CONNECTION_VAULT_BUCKETS[1]);
+    expect(medium).toHaveLength(CONNECTION_VAULT_BUCKETS[1]);
     expect(unpadAndParseVaultPlaintext(medium, OWNER).entries).toHaveLength(30);
   });
 

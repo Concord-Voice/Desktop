@@ -318,4 +318,162 @@ describe('connectionVaultSyncService', () => {
     );
     expect(rotated).toBeNull();
   });
+
+  it('hydrates absent, present, error, unavailable, and tampered remote states', async () => {
+    writeVaultOptInPreference(USER_ID, true);
+
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+    );
+    await connectionVaultSyncService.hydrateIfOptedIn();
+    expect(useConnectionVaultStore.getState().status).toBe('synced');
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(0);
+
+    const validEnvelope = await makeEnvelope([entry('https://hydrated.example.org')], 3);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: validEnvelope, version: 3, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    await connectionVaultSyncService.hydrateIfOptedIn();
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(3);
+    expect(useConnectionVaultStore.getState().entries.map((e) => e.origin)).toEqual([
+      'https://hydrated.example.org',
+    ]);
+
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: 'b1:invalid', version: 4, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    await connectionVaultSyncService.hydrateIfOptedIn();
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    mockApiFetch.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    await connectionVaultSyncService.hydrateIfOptedIn();
+    expect(useConnectionVaultStore.getState().status).toBe('unavailable');
+
+    mockApiFetch.mockRejectedValueOnce(new Error('network down'));
+    await connectionVaultSyncService.hydrateIfOptedIn();
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+  });
+
+  it('covers keep-remote, overwrite-remote, enable merge, disable, remove errors, and WS updates', async () => {
+    const existingEnvelope = await makeEnvelope([entry('https://existing.example.org')], 2);
+    mockApiFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            connection_vault: { encrypted_data: existingEnvelope, version: 2, updated_at: NOW },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: 3 }), { status: 200 }));
+    expect(await connectionVaultSyncService.enableBackup([entry('https://new.example.org')])).toBe(
+      true
+    );
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(3);
+
+    // WS update with stale version is a no-op; newer version refetches
+    await connectionVaultSyncService.handleRemoteUpdate(2);
+    expect(mockApiFetch).toHaveBeenCalledTimes(2);
+    const newerEnvelope = await makeEnvelope([entry('https://newer.example.org')], 4);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: newerEnvelope, version: 4, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    await connectionVaultSyncService.handleRemoteUpdate(4);
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(4);
+
+    // Conflict resolution: keep-remote & overwrite-remote
+    useConnectionVaultStore.getState().applyConflict([entry('https://cloud.example.org')], 5);
+    expect(await connectionVaultSyncService.resolveConflict('keep-remote', [])).toBe(true);
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(5);
+
+    useConnectionVaultStore.getState().applyConflict([entry('https://cloud.example.org')], 5);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ version: 6 }), { status: 200 })
+    );
+    expect(
+      await connectionVaultSyncService.resolveConflict('overwrite-remote', [
+        entry('https://local-win.example.org'),
+      ])
+    ).toBe(true);
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(6);
+
+    // Remove cloud backup error and 409 paths
+    mockApiFetch.mockResolvedValueOnce(new Response('err', { status: 500 }));
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    mockApiFetch
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+      );
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('conflict');
+
+    // pause/resume and disableLocalSyncOnly
+    connectionVaultSyncService.pauseForRotation();
+    expect(await connectionVaultSyncService.syncNow([entry('https://x.example.org')])).toBe(false);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+    );
+    await connectionVaultSyncService.resumeAfterRotation();
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(0);
+
+    connectionVaultSyncService.disableLocalSyncOnly();
+    expect(useConnectionVaultStore.getState().optedIn).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('disabled');
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(true);
+  });
+
+  it('handles enable unavailable/unverifiable and PUT 403/500/invalid-version responses', async () => {
+    mockApiFetch.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    expect(await connectionVaultSyncService.enableBackup([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('unavailable');
+
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: 'b1:corrupt', version: 1, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    expect(await connectionVaultSyncService.enableBackup([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    writeVaultOptInPreference(USER_ID, true);
+    useConnectionVaultStore.getState().setOptedIn(true);
+    mockApiFetch.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
+    expect(await connectionVaultSyncService.syncNow([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('unavailable');
+
+    mockApiFetch.mockResolvedValueOnce(new Response('fail', { status: 500 }));
+    expect(await connectionVaultSyncService.syncNow([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ version: 'bad' }), { status: 200 })
+    );
+    expect(await connectionVaultSyncService.syncNow([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+
+    mockApiFetch.mockRejectedValueOnce(new Error('offline'));
+    expect(await connectionVaultSyncService.syncNow([])).toBe(false);
+    expect(useConnectionVaultStore.getState().status).toBe('error');
+  });
 });
