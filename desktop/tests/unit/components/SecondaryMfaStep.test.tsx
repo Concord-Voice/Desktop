@@ -195,4 +195,109 @@ describe('SecondaryMfaStep', () => {
     unmount();
     expect(codeInput.value).toBe('');
   });
+
+  it('sends backup_email code and surfaces sendCode errors', async () => {
+    const sendCode = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sent: true as const,
+        method: 'backup_email' as const,
+        expires_at: '2027-01-01T18:00:00Z',
+        retry_after: '2027-01-01T17:50:30Z',
+      })
+      .mockRejectedValueOnce(new Error('Email delivery failed'));
+
+    render(
+      <SecondaryMfaStep
+        challenge={{ ...fullChallenge, secondary_methods: ['backup_email'] }}
+        onSubmit={vi.fn().mockResolvedValue({ ok: true })}
+        onCancel={vi.fn()}
+        sendCode={sendCode}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send code' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Verification code sent to your backup email/i)).toBeInTheDocument();
+    });
+    expect(sendCode).toHaveBeenCalledWith({
+      challenge_id: 'sec-ch-1',
+      method: 'backup_email',
+      backup_email_id: 'be-1',
+    });
+
+    const { unmount } = render(
+      <SecondaryMfaStep
+        challenge={{ ...fullChallenge, secondary_methods: ['backup_email'] }}
+        onSubmit={vi.fn().mockResolvedValue({ ok: true })}
+        onCancel={vi.fn()}
+        sendCode={sendCode}
+      />
+    );
+    const sendButtons = screen.getAllByRole('button', { name: 'Send code' });
+    fireEvent.click(sendButtons[sendButtons.length - 1]);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Email delivery failed');
+    });
+    unmount();
+  });
+
+  it('handles WebAuthn inline/generic errors, unsupported purpose, and rejected onSubmit', async () => {
+    const { WebAuthnInlineError } = await import('@/renderer/services/system/webauthnInlineStepUp');
+    mockBeginWebAuthn
+      .mockRejectedValueOnce(new WebAuthnInlineError('Key removed'))
+      .mockRejectedValueOnce(new Error('User aborted'));
+
+    const { unmount } = render(
+      <SecondaryMfaStep
+        challenge={{ ...fullChallenge, secondary_methods: ['webauthn'] }}
+        onSubmit={vi.fn().mockResolvedValue({ ok: true })}
+        onCancel={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use passkey or security key' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Key removed');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use passkey or security key' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/failed or was cancelled/i);
+    });
+    unmount();
+
+    const { unmount: unmountBadPurpose } = render(
+      <SecondaryMfaStep
+        challenge={{
+          ...fullChallenge,
+          secondary_methods: ['webauthn'],
+          webauthn_purpose: 'unsupported.purpose',
+        }}
+        onSubmit={vi.fn().mockResolvedValue({ ok: true })}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Use passkey or security key' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/unavailable for this action/i);
+    });
+    unmountBadPurpose();
+
+    const onSubmit = vi.fn().mockRejectedValueOnce(new Error('Server unavailable'));
+    render(
+      <SecondaryMfaStep
+        challenge={{ ...fullChallenge, secondary_methods: ['totp'] }}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('6-digit verification code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Server unavailable');
+    });
+  });
 });

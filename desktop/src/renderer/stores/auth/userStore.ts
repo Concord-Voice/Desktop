@@ -989,6 +989,28 @@ function hasAuthenticatedUser(userId: string | undefined): userId is string {
   return userId !== undefined && useAuthStore.getState().accessToken !== null;
 }
 
+async function repushSkewedSyncDomainsIfNeeded(
+  submit: Extract<PasswordSubmitOutcome, { kind: 'committed' | 'committed-skew' }>,
+  signal: AbortSignal,
+  isCurrent: () => boolean
+): Promise<PasswordChangeResult | null> {
+  if (submit.kind !== 'committed-skew') return null;
+  console.warn(
+    'Password change committed without confirmed sync-domain rotation; re-pushing domains under the new key'
+  );
+  const failedRepairs = await repushDomainsUnderLiveKey(submit.plaintexts, signal, isCurrent);
+  assertPasswordChangeCurrent(isCurrent);
+  if (failedRepairs.length > 0) {
+    return {
+      success: false,
+      error:
+        'Your password WAS changed, but re-encrypting some synced settings failed ' +
+        `(${failedRepairs.join(', ')}). Log in with your new password; they will repair on the next edit.`,
+    };
+  }
+  return null;
+}
+
 async function submitAtomicPasswordChange(
   ctx: PasswordSubmitContext
 ): Promise<PasswordSubmitOutcome> {
@@ -1633,33 +1655,12 @@ export const useUserStore = wrapStore(
               .getState()
               .apply(presenceOverrideSnapshot.excludedUserIds, submit.presenceOverrideVersion);
 
-            if (submit.kind === 'committed-skew') {
-              // The server may have ignored sync_domains (skewed response, or
-              // an ambiguous commit whose server version is unknowable), so
-              // restore the pre-#2200 best-effort coverage: the live
-              // e2eeService now holds the NEW key (reinit above); re-push each
-              // decryptable domain's plaintext under it. Against a current
-              // server this is a harmless same-plaintext double-write. Repair
-              // failures SURFACE — the password did change, but the user must
-              // know their synced settings need attention (#2200 review).
-              console.warn(
-                'Password change committed without confirmed sync-domain rotation; re-pushing domains under the new key'
-              );
-              const failedRepairs = await repushDomainsUnderLiveKey(
-                submit.plaintexts,
-                lifecycle.controller.signal,
-                isCurrent
-              );
-              assertPasswordChangeCurrent(isCurrent);
-              if (failedRepairs.length > 0) {
-                return {
-                  success: false,
-                  error:
-                    'Your password WAS changed, but re-encrypting some synced settings failed ' +
-                    `(${failedRepairs.join(', ')}). Log in with your new password; they will repair on the next edit.`,
-                };
-              }
-            }
+            const skewFailure = await repushSkewedSyncDomainsIfNeeded(
+              submit,
+              lifecycle.controller.signal,
+              isCurrent
+            );
+            if (skewFailure) return skewFailure;
 
             return { success: true };
           } catch (error) {

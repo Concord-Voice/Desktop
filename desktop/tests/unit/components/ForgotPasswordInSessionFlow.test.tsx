@@ -8,6 +8,21 @@ import type * as AccountRecoveryApiModule from '@/renderer/services/auth/account
 
 const mockSendForgotCode = vi.hoisted(() => vi.fn());
 const mockSendSecondaryCode = vi.hoisted(() => vi.fn());
+const mockBeginWebAuthn = vi.hoisted(() => vi.fn());
+const mockPerformWebAuthn = vi.hoisted(() => vi.fn());
+const mockFinishWebAuthn = vi.hoisted(() => vi.fn());
+
+vi.mock('@/renderer/services/system/webauthnInlineStepUp', () => ({
+  beginWebAuthnInlineVerification: mockBeginWebAuthn,
+  performWebAuthnAssertion: mockPerformWebAuthn,
+  finishWebAuthnVerification: mockFinishWebAuthn,
+  WebAuthnInlineError: class WebAuthnInlineError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'WebAuthnInlineError';
+    }
+  },
+}));
 
 vi.mock('@/renderer/services/auth/accountRecoveryApi', async (importOriginal) => {
   const actual = await importOriginal<typeof AccountRecoveryApiModule>();
@@ -469,5 +484,71 @@ describe('ForgotPasswordInSessionFlow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to Password Change' }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('submits webauthn forgot-password reset and calls onSuccess', async () => {
+    const onSuccess = vi.fn();
+    mockBeginWebAuthn.mockResolvedValueOnce({ publicKey: {} });
+    mockPerformWebAuthn.mockResolvedValueOnce({ id: 'cred-fp-1' });
+    mockFinishWebAuthn.mockResolvedValueOnce('wa-tok-fp-1');
+    const changePassword = vi.fn().mockResolvedValueOnce({ success: true });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={onSuccess} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'webauthn' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & Reset Password' }));
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith({ success: true });
+    });
+    expect(changePassword).toHaveBeenCalledWith(
+      '',
+      STRONG_PASSWORD,
+      undefined,
+      expect.objectContaining({
+        forgotPassword: true,
+        supplementalMfa: { method: 'webauthn', code: 'wa-tok-fp-1' },
+      })
+    );
+  });
+
+  it('surfaces WebAuthnInlineError and generic errors on webauthn forgot-password reset', async () => {
+    const { WebAuthnInlineError } = await import('@/renderer/services/system/webauthnInlineStepUp');
+    mockBeginWebAuthn
+      .mockRejectedValueOnce(new WebAuthnInlineError('Security key timed out'))
+      .mockRejectedValueOnce(new Error('Cancelled'));
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'webauthn' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & Reset Password' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Security key timed out');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & Reset Password' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/failed or was cancelled/i);
+    });
   });
 });
