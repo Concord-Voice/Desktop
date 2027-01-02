@@ -1,5 +1,6 @@
 import React from 'react';
 import { MessageWithStatus } from '../../types/chat';
+import { Flag } from 'lucide-react';
 import { copyText } from '../../utils/ui/clipboard';
 import ContextMenu from '../ui/ContextMenu';
 
@@ -18,6 +19,7 @@ interface MessageContextMenuProps {
   onPin?: () => void;
   isPinned?: boolean;
   canPin?: boolean;
+  onReport?: () => void;
 }
 
 const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
@@ -34,6 +36,7 @@ const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   onPin,
   isPinned,
   canPin,
+  onReport,
 }) => {
   const handleCopyText = async () => {
     await copyText(message.content);
@@ -168,6 +171,21 @@ const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
             onClose();
           }}
         />
+      )}
+
+      {onReport && (
+        <>
+          <ContextMenu.Separator />
+          <ContextMenu.Item
+            icon={<Flag size={16} />}
+            label="Report Message"
+            danger
+            onClick={() => {
+              onReport();
+              onClose();
+            }}
+          />
+        </>
       )}
 
       {canModify && (

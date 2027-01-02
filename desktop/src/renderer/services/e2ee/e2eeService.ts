@@ -711,6 +711,36 @@ class E2EEService {
   }
 
   /**
+   * Sign canonical `report/v1` envelope bytes with the device RSA-PSS key
+   * (SHA-256, saltLength 32); returns base64 (#605). Kept inside this
+   * designated crypto module so reporting services never touch `crypto.subtle`
+   * or a `CryptoKey`.
+   */
+  async signReportEnvelope(canonicalBytes: Uint8Array): Promise<string> {
+    const signKey = await this.deriveSigningKey();
+    const signature = await crypto.subtle.sign(
+      { name: 'RSA-PSS', saltLength: 32 },
+      signKey,
+      canonicalBytes as BufferSource
+    );
+    return arrayBufferToBase64(signature);
+  }
+
+  /**
+   * Compute lowercase 64-hex SHA-256 of arbitrary UTF-8/binary bytes (#605).
+   * Kept inside this designated crypto module per `concord-crypto-outside-module`.
+   */
+  async sha256Hex(data: Uint8Array): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', data as BufferSource);
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (const byte of bytes) {
+      hex += byte.toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+
+  /**
    * Cache-poison defense: assert the wrapped key is exactly 512 bytes after
    * base64 decode — the only length RSA-OAEP-4096 can produce.
    *

@@ -322,6 +322,18 @@ Ranked. Each names the weakest-ground item it answers.
   (`desktop/src/renderer/services/messaging/websocketService.ts`,
   `desktop/src/renderer/hooks/messaging/useFileUpload.ts`). Event rows that the server
   writes carry no message text and are shown without decryption after a shape check.
+- **Voluntary user-initiated content reporting exception (Hosted only).** When connected to
+  a server that explicitly advertises `features.contentReportingSupported === true` (never
+  standalone self-hosted instances, where all reporting entry points remain hidden and fail
+  closed), a user may voluntarily submit a signed `report/v1` policy-violation report. At
+  report initiation, the client fetches a bounded window of recent messages, decrypts them
+  locally in memory without ever exporting channel or DM keys, computes canonical
+  `msg-digest/v1` SHA-256 digests, and freezes the snapshot so subsequent edits or deletions
+  cannot race with evidence selection. Plaintext is transmitted only after explicit user
+  selection and confirmation under a plain-language E2EE disclosure notice, signed with the
+  device RSA-PSS 4096-bit key (`SHA-256`, `saltLength: 32`) inside `e2eeService`. All
+  decrypted snapshots and screenshot preview object URLs are cleared on submit, cancel,
+  close, unmount, and logout (`resetService`).
 - **Privacy roles (provided fact).** For a self-hosted server the operator is the data
   controller; for the hosted service Concord Voice LLC is. Users must be at least 16. See
   `docs/privacy-policy.md` sections 15 (age and minors, COPPA) and 18.1.

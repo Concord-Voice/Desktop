@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureInitiationSnapshot } from '../../../src/renderer/services/system/reporting/reportSnapshot';
+import { useClientConfigStore } from '../../../src/renderer/stores/ui/clientConfigStore';
+import { useChatStore } from '../../../src/renderer/stores/chat/chatStore';
+import * as apiClient from '../../../src/renderer/services/system/apiClient';
+import { e2eeService } from '../../../src/renderer/services/e2ee/e2eeService';
+
+const CHANNEL_ID = '22222222-2222-4222-8222-222222222222';
+const MSG_ID = '33333333-3333-4333-8333-333333333333';
+const AUTHOR_ID = '44444444-4444-4444-8444-444444444444';
+
+function setReportingSupported(supported: boolean): void {
+  useClientConfigStore.getState().setServerCapabilities({
+    auth: { oauthProviders: [] },
+    features: { contentReportingSupported: supported },
+  });
+}
+
+describe('captureInitiationSnapshot', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setReportingSupported(true);
+    useChatStore.getState().reset();
+  });
+
+  it('fails closed with zero network calls when contentReportingSupported is false', async () => {
+    setReportingSupported(false);
+    const fetchSpy = vi.spyOn(apiClient, 'apiFetch');
+    const result = await captureInitiationSnapshot({
+      contextType: 'channel',
+      contextId: CHANNEL_ID,
+    });
+    expect(result).toEqual({
+      ok: false,
+      code: 'reporting_unsupported',
+      message: 'Content reporting is not enabled on this server.',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses decryptForChannelWithVersion for epoch 1, freezes snapshot, and ignores post-open edits/deletes', async () => {
+    const fetchSpy = vi.spyOn(apiClient, 'apiFetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: MSG_ID,
+              user_id: AUTHOR_ID,
+              display_name: 'Alice',
+              content: 'cipher-v1',
+              created_at: '2026-12-29T12:00:00.500Z',
+              key_version: 1,
+            },
+            {
+              id: '55555555-5555-4555-8555-555555555555',
+              user_id: AUTHOR_ID,
+              content: 'sys',
+              created_at: '2026-12-29T12:01:00Z',
+              message_type: 'system',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const decryptVersionSpy = vi
+      .spyOn(e2eeService, 'decryptForChannelWithVersion')
+      .mockResolvedValue('original abusive text');
+    vi.spyOn(e2eeService, 'sha256Hex').mockImplementation(async (bytes) => {
+      const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    });
+
+    const result = await captureInitiationSnapshot({
+      contextType: 'channel',
+      contextId: CHANNEL_ID,
+      initialMessageId: MSG_ID.toUpperCase(),
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(decryptVersionSpy).toHaveBeenCalledWith(CHANNEL_ID, 'cipher-v1', 1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.skippedCount).toBe(1);
+    expect(result.preselectedIds).toEqual([MSG_ID]);
+    const snap = result.items[0];
+    const originalHash = snap.sha256;
+    expect(Object.isFrozen(snap)).toBe(true);
+    expect(snap.plaintext).toBe('original abusive text');
+
+    // Simulate concurrent edit/delete arriving in chatStore after report open.
+    useChatStore.getState().setMessages(CHANNEL_ID, [
+      {
+        id: MSG_ID,
+        channel_id: CHANNEL_ID,
+        user_id: AUTHOR_ID,
+        content: 'edited benign text',
+        created_at: '2026-12-29T12:00:00Z',
+        key_version: 1,
+        status: 'delivered',
+      },
+    ]);
+    useChatStore.getState().clearMessages(CHANNEL_ID);
+
+    expect(snap.plaintext).toBe('original abusive text');
+    expect(snap.sha256).toBe(originalHash);
+  });
+
+  it('uses DM endpoint for dm context and returns error on HTTP failure', async () => {
+    const fetchSpy = vi
+      .spyOn(apiClient, 'apiFetch')
+      .mockResolvedValue(new Response('{}', { status: 500 }));
+    const result = await captureInitiationSnapshot({
+      contextType: 'dm',
+      contextId: CHANNEL_ID,
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/v1/dm/conversations/${CHANNEL_ID}/messages?limit=25`,
+      expect.any(Object)
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('unavailable');
+    }
+  });
+});

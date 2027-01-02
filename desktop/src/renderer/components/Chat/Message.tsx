@@ -20,7 +20,10 @@ import ReactionBar from './ReactionBar';
 import ReplyPreviewBar from './ReplyPreviewBar';
 import LazyEmojiPicker from '../EmojiPicker/LazyEmojiPicker';
 import { toggleMessageReaction } from '../../services/messaging/messageReactions';
-import { useCollectionPagesV1Enabled } from '../../stores/ui/clientConfigStore';
+import {
+  useCollectionPagesV1Enabled,
+  useContentReportingSupported,
+} from '../../stores/ui/clientConfigStore';
 import {
   getEmojiOnlyCount,
   getEmojiSizeClass,
@@ -48,6 +51,7 @@ import {
 import MessageProfileCardHost from './MessageProfileCardHost';
 import { useSettingsStore } from '../../stores/ui/settingsStore';
 import { usePrivacyStore } from '../../stores/ui/privacyStore';
+import { useContentReportStore } from '../../stores/ui/contentReportStore';
 import './Message.css';
 
 // Stable empty references to avoid infinite re-renders when DM context skips server data
@@ -268,6 +272,7 @@ function trySubmitEdit(
 /** Renders the message actions bar, context menu, delete modal, and reaction picker. */
 function MessageOverlays({
   message,
+  chatContext,
   canModify,
   canEdit,
   isEditing,
@@ -289,6 +294,7 @@ function MessageOverlays({
   canPin,
 }: Readonly<{
   message: MessageWithStatus;
+  chatContext: ChatContextType;
   canModify: boolean;
   canEdit: boolean;
   isEditing: boolean;
@@ -318,6 +324,18 @@ function MessageOverlays({
   const pinHandler = onPinToggle?.bind(null, message);
   const hasReactions = Boolean(message.reactions?.length || message.reactions_next_cursor);
   const collectionPagesV1Enabled = useCollectionPagesV1Enabled();
+  const reportingSupported = useContentReportingSupported();
+  const reportHandler =
+    reportingSupported && !isOwnMessage && isServerMessage(message)
+      ? () =>
+          useContentReportStore.getState().openReport({
+            contextType: chatContext === 'dm' ? 'dm' : 'channel',
+            contextId: message.channel_id,
+            targetUserId: message.user_id,
+            initialMessageId: message.id,
+            label: message.display_name || message.username || 'Message',
+          })
+      : undefined;
   const [reactionError, setReactionError] = useState<string | null>(null);
 
   return (
@@ -378,6 +396,7 @@ function MessageOverlays({
             onPin={pinHandler}
             isPinned={!!message.pinned_at}
             canPin={canPin}
+            onReport={reportHandler}
           />
         </React.Suspense>
       )}
@@ -878,6 +897,7 @@ const Message: React.FC<MessageProps> = ({
 
         <MessageOverlays
           message={message}
+          chatContext={chatContext}
           canModify={canModify}
           canEdit={canEdit}
           isEditing={isEditing}
