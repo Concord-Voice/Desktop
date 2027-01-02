@@ -62,7 +62,14 @@ export function buildPreferencesSyncDeps(): PreferencesSyncDeps {
  * SSO invokes it from App only after SSOEagerUnlock initializes E2EE.
  * Extracted verbatim from the prior completeLoginFromResponse cluster (#1297).
  */
-async function hydrateClientGlobalPrefs(isCurrent: () => boolean): Promise<void> {
+async function hydrateConnectionAndGlobalPrefs(
+  guard: HydrationLifecycleGuard,
+  isCurrent: () => boolean
+): Promise<void> {
+  const { connectionVaultSyncService } = await import('./connectionVaultSync');
+  if (!isCurrent()) return;
+  await connectionVaultSyncService.hydrateIfOptedIn(guard);
+  if (!isCurrent()) return;
   const { hydrateClientGlobalPreferences, startClientGlobalPreferencesListener } =
     await import('./clientGlobalPreferencesSync');
   if (!isCurrent()) return;
@@ -91,11 +98,7 @@ export async function hydratePostLogin(existingGuard?: HydrationLifecycleGuard):
     expectedPreferencesVersion: preferences.expectedPreferencesVersion,
   });
   if (!isCurrent()) return;
-  const { connectionVaultSyncService } = await import('./connectionVaultSync');
-  if (!isCurrent()) return;
-  await connectionVaultSyncService.hydrateIfOptedIn(guard);
-  if (!isCurrent()) return;
-  await hydrateClientGlobalPrefs(isCurrent);
+  await hydrateConnectionAndGlobalPrefs(guard, isCurrent);
   if (!isCurrent()) return;
 
   savedGifsSyncService.startWatching();

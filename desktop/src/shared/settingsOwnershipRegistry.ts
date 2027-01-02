@@ -89,16 +89,18 @@ function entry(spec: Omit<SettingOwnershipEntry, 'id' | 'schemaVersion'>): Setti
 
 function scopedFields(
   meta: EntryMeta,
-  fields: readonly (readonly [string, string])[]
+  fields: Readonly<Record<string, string>>
 ): SettingOwnershipEntry[] {
-  return fields.map(([field, description]) => entry({ ...meta, field, description }));
+  return Object.entries(fields).map(([field, description]) =>
+    entry({ ...meta, field, description })
+  );
 }
 
 function clientGlobalFields(
   section: SettingsSectionId,
   subsection: string,
   store: string,
-  fields: readonly (readonly [string, string])[],
+  fields: Readonly<Record<string, string>>,
   privilegedEffect = false
 ): SettingOwnershipEntry[] {
   return scopedFields(
@@ -117,36 +119,36 @@ function clientGlobalFields(
 
 export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Object.freeze([
   // ── Appearance (mixed) ─────────────────────────────────────────────────────
-  ...clientGlobalFields('appearance', 'theme', 'settingsStore.appearance', [
-    ['theme', 'Global light/dark/system theme mode'],
-    ['colorScheme', 'Global application color scheme preset'],
-    ['customColors', 'Global custom theme palette'],
-    ['fontSize', 'Discrete application font size step'],
-    ['compactMode', 'Compact message density toggle'],
-    ['reduceAnimations', 'Reduce motion/animations preference'],
-    ['uiScale', 'Continuous UI zoom/scale factor'],
-    ['highContrast', 'High-contrast accessibility theme layer'],
-    ['appFont', 'Primary application typeface'],
-    ['dyslexicSupport', 'Dyslexia-support font overlay'],
-    ['gifPlayback', 'GIF playback animation policy'],
-    ['fontMode', 'Single vs per-area font assignment mode'],
-    ['fontHeadings', 'Heading typeface in area font mode'],
-    ['fontNavigation', 'Navigation typeface in area font mode'],
-    ['fontMessages', 'Message typeface in area font mode'],
-    ['trayIconStyle', 'OS tray/menu-bar icon style'],
-    ['backgroundAtmosphere', 'Decorative grain and accent glow layer'],
-  ]),
-  ...clientGlobalFields('appearance', 'client-behavior', 'settingsStore.clientBehavior', [
-    ['toTray', 'Close/minimize to system tray behavior'],
-    ['toToolbar', 'Window toolbar minimize/close action'],
-  ]),
-  ...clientGlobalFields('appearance', 'layout', 'layoutStore', [
-    ['interfaceLocked', 'Lock panel resizing and toggling on this device'],
-    ['sidebarProfiles', 'DM and server sidebar pin/width profiles'],
-    ['sidebarLayoutsDecoupled', 'Decouple DM and server sidebar layouts'],
-    ['serverBarHeight', 'Server bar vertical height'],
-    ['folderBarHeight', 'Folder bar vertical height'],
-  ]),
+  ...clientGlobalFields('appearance', 'theme', 'settingsStore.appearance', {
+    theme: 'Global light/dark/system theme mode',
+    colorScheme: 'Global application color scheme preset',
+    customColors: 'Global custom theme palette',
+    fontSize: 'Discrete application font size step',
+    compactMode: 'Compact message density toggle',
+    reduceAnimations: 'Reduce motion/animations preference',
+    uiScale: 'Continuous UI zoom/scale factor',
+    highContrast: 'High-contrast accessibility theme layer',
+    appFont: 'Primary application typeface',
+    dyslexicSupport: 'Dyslexia-support font overlay',
+    gifPlayback: 'GIF playback animation policy',
+    fontMode: 'Single vs per-area font assignment mode',
+    fontHeadings: 'Heading typeface in area font mode',
+    fontNavigation: 'Navigation typeface in area font mode',
+    fontMessages: 'Message typeface in area font mode',
+    trayIconStyle: 'OS tray/menu-bar icon style',
+    backgroundAtmosphere: 'Decorative grain and accent glow layer',
+  }),
+  ...clientGlobalFields('appearance', 'client-behavior', 'settingsStore.clientBehavior', {
+    toTray: 'Close/minimize to system tray behavior',
+    toToolbar: 'Window toolbar minimize/close action',
+  }),
+  ...clientGlobalFields('appearance', 'layout', 'layoutStore', {
+    interfaceLocked: 'Lock panel resizing and toggling on this device',
+    sidebarProfiles: 'DM and server sidebar pin/width profiles',
+    sidebarLayoutsDecoupled: 'Decouple DM and server sidebar layouts',
+    serverBarHeight: 'Server bar vertical height',
+    folderBarHeight: 'Folder bar vertical height',
+  }),
   entry({
     section: 'appearance',
     subsection: 'color-scheme',
@@ -168,10 +170,10 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-encrypted-sync',
       privilegedEffect: false,
     },
-    [
-      ['serverFolders', 'Service-scoped server folder groupings referencing service entity IDs'],
-      ['serverOrder', 'Service-scoped server ordering referencing service entity IDs'],
-    ]
+    {
+      serverFolders: 'Service-scoped server folder groupings referencing service entity IDs',
+      serverOrder: 'Service-scoped server ordering referencing service entity IDs',
+    }
   ),
 
   // ── Privacy (mixed) ────────────────────────────────────────────────────────
@@ -196,22 +198,22 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-api',
       privilegedEffect: false,
     },
-    [
-      ['messagesFriendsOnly', 'Allow DMs from friends'],
-      ['messagesServerMembers', 'Allow DMs from mutual server members'],
-      ['dmPrivacyLevel', 'Coarse DM privacy level (0–3)'],
-      ['dmFriendsOfFriends', 'Allow DMs from friends of friends'],
-      ['autoAcceptFriendCodes', 'Automatically accept valid friend codes'],
-      ['searchableByUsername', 'Allow username search discovery'],
-      ['searchableByEmail', 'Allow email search discovery (requires email policy)'],
-      ['searchableByPhone', 'Allow phone search discovery'],
-      ['allowEmbeddedContent', 'Allow coarse embedded content previews'],
-      ['loadGifsAutomatically', 'Automatically load GIF media'],
-      ['sharePersonalizationWithGifProvider', 'Share personalization hints with GIF provider'],
-      ['requireAuthBeforePurge', 'Require step-up auth before DM/group purge'],
-      ['allowFriendRequestsFrom', 'Who may send friend requests'],
-      ['nsfwAccessEnabled', 'Opt-in for NSFW channels/listings (requires age eligibility)'],
-    ]
+    {
+      messagesFriendsOnly: 'Allow DMs from friends',
+      messagesServerMembers: 'Allow DMs from mutual server members',
+      dmPrivacyLevel: 'Coarse DM privacy level (0–3)',
+      dmFriendsOfFriends: 'Allow DMs from friends of friends',
+      autoAcceptFriendCodes: 'Automatically accept valid friend codes',
+      searchableByUsername: 'Allow username search discovery',
+      searchableByEmail: 'Allow email search discovery (requires email policy)',
+      searchableByPhone: 'Allow phone search discovery',
+      allowEmbeddedContent: 'Allow coarse embedded content previews',
+      loadGifsAutomatically: 'Automatically load GIF media',
+      sharePersonalizationWithGifProvider: 'Share personalization hints with GIF provider',
+      requireAuthBeforePurge: 'Require step-up auth before DM/group purge',
+      allowFriendRequestsFrom: 'Who may send friend requests',
+      nsfwAccessEnabled: 'Opt-in for NSFW channels/listings (requires age eligibility)',
+    }
   ),
   ...scopedFields(
     {
@@ -223,14 +225,14 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-api',
       privilegedEffect: false,
     },
-    [
-      ['masterEnabled', 'Master rich presence broadcast toggle'],
-      ['serverVoiceTier', 'Voice channel presence visibility tier'],
-      ['serverVoiceShowDetails', 'Include server/channel details in voice presence'],
-      ['privateCallTier', 'Private call presence visibility tier'],
-      ['privateCallShowDetails', 'Include details in private call presence'],
-      ['customTextTier', 'Custom status text visibility tier'],
-    ]
+    {
+      masterEnabled: 'Master rich presence broadcast toggle',
+      serverVoiceTier: 'Voice channel presence visibility tier',
+      serverVoiceShowDetails: 'Include server/channel details in voice presence',
+      privateCallTier: 'Private call presence visibility tier',
+      privateCallShowDetails: 'Include details in private call presence',
+      customTextTier: 'Custom status text visibility tier',
+    }
   ),
   ...scopedFields(
     {
@@ -242,10 +244,10 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-api',
       privilegedEffect: false,
     },
-    [
-      ['customText', 'Account-authored custom status text (not copied across profiles)'],
-      ['customTextEmoji', 'Account-authored custom status emoji (not copied across profiles)'],
-    ]
+    {
+      customText: 'Account-authored custom status text (not copied across profiles)',
+      customTextEmoji: 'Account-authored custom status emoji (not copied across profiles)',
+    }
   ),
   entry({
     section: 'privacy',
@@ -268,12 +270,12 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-encrypted-sync',
       privilegedEffect: false,
     },
-    [
-      ['mode', 'Link preview fetching mode'],
-      ['stripTrackingParams', 'Strip tracking query parameters from link previews'],
-      ['allowDomains', 'Explicit link preview allowlist domains'],
-      ['denyDomains', 'Explicit link preview denylist domains'],
-    ]
+    {
+      mode: 'Link preview fetching mode',
+      stripTrackingParams: 'Strip tracking query parameters from link previews',
+      allowDomains: 'Explicit link preview allowlist domains',
+      denyDomains: 'Explicit link preview denylist domains',
+    }
   ),
   entry({
     section: 'privacy',
@@ -349,42 +351,42 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'device-local',
       privilegedEffect: true,
     },
-    [
-      ['connectionVaultDeviceMode', 'Per-(CVNet, account) Restore / Start Fresh mode'],
-      ['credentialsAndTokens', 'OS keychain refresh tokens and session secrets'],
-      ['e2eeKeys', 'Identity keys, wrapped private keys, and backup keys'],
-      ['machineId', 'Per-service device machine identifier'],
-      ['endpointApprovals', 'Device-local endpoint and private-address approvals'],
-      ['tlsExceptions', 'Device-local TLS trust state'],
-      ['connectionDirectory', 'Approved self-hosted connection catalog'],
-    ]
+    {
+      connectionVaultDeviceMode: 'Per-(CVNet, account) Restore / Start Fresh mode',
+      credentialsAndTokens: 'OS keychain refresh tokens and session secrets',
+      e2eeKeys: 'Identity keys, wrapped private keys, and backup keys',
+      machineId: 'Per-service device machine identifier',
+      endpointApprovals: 'Device-local endpoint and private-address approvals',
+      tlsExceptions: 'Device-local TLS trust state',
+      connectionDirectory: 'Approved self-hosted connection catalog',
+    }
   ),
 
   // ── Notifications (mixed) ──────────────────────────────────────────────────
-  ...clientGlobalFields('notifications', 'desktop-notifications', 'notificationStore', [
-    ['enabled', 'Master notification sound toggle'],
-    ['volume', 'Master notification sound volume'],
-    ['messageSound', 'Channel message notification sound toggle'],
-    ['messageVolume', 'Channel message notification volume'],
-    ['mentionSound', '@mention notification sound toggle'],
-    ['mentionVolume', '@mention notification volume'],
-    ['dmSound', 'DM notification sound toggle'],
-    ['dmVolume', 'DM notification volume'],
-    ['friendRequestSound', 'Friend request notification sound toggle'],
-    ['friendRequestVolume', 'Friend request notification volume'],
-    ['voiceEventSounds', 'Voice event sound toggle'],
-    ['voiceEventVolume', 'Voice event sound volume'],
-    ['suppressWhenFocused', 'Suppress sounds when focused on active channel'],
-    ['desktopNotificationsEnabled', 'Master OS desktop notifications toggle'],
-    ['desktopNotifyDMs', 'OS notification toggle for DMs'],
-    ['desktopNotifyMentions', 'OS notification toggle for @mentions'],
-    ['desktopNotifyAllMessages', 'OS notification toggle for all channel messages'],
-    ['notificationContent', 'OS notification detail/privacy level'],
-    ['doNotDisturb', 'Pause notifications locally on this device'],
-    ['quietHoursEnabled', 'Enable scheduled quiet hours on this device'],
-    ['quietHoursStart', 'Quiet hours start time (HH:MM)'],
-    ['quietHoursEnd', 'Quiet hours end time (HH:MM)'],
-  ]),
+  ...clientGlobalFields('notifications', 'desktop-notifications', 'notificationStore', {
+    enabled: 'Master notification sound toggle',
+    volume: 'Master notification sound volume',
+    messageSound: 'Channel message notification sound toggle',
+    messageVolume: 'Channel message notification volume',
+    mentionSound: '@mention notification sound toggle',
+    mentionVolume: '@mention notification volume',
+    dmSound: 'DM notification sound toggle',
+    dmVolume: 'DM notification volume',
+    friendRequestSound: 'Friend request notification sound toggle',
+    friendRequestVolume: 'Friend request notification volume',
+    voiceEventSounds: 'Voice event sound toggle',
+    voiceEventVolume: 'Voice event sound volume',
+    suppressWhenFocused: 'Suppress sounds when focused on active channel',
+    desktopNotificationsEnabled: 'Master OS desktop notifications toggle',
+    desktopNotifyDMs: 'OS notification toggle for DMs',
+    desktopNotifyMentions: 'OS notification toggle for @mentions',
+    desktopNotifyAllMessages: 'OS notification toggle for all channel messages',
+    notificationContent: 'OS notification detail/privacy level',
+    doNotDisturb: 'Pause notifications locally on this device',
+    quietHoursEnabled: 'Enable scheduled quiet hours on this device',
+    quietHoursStart: 'Quiet hours start time (HH:MM)',
+    quietHoursEnd: 'Quiet hours end time (HH:MM)',
+  }),
   ...scopedFields(
     {
       section: 'notifications',
@@ -395,37 +397,37 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'service-api',
       privilegedEffect: false,
     },
-    [
-      ['mutedServers', 'Per-service server mute map keyed by service entity ID'],
-      ['mutedChannels', 'Per-service channel mute map keyed by service entity ID'],
-      ['mutedDMs', 'Per-service DM mute map keyed by service entity ID'],
-    ]
+    {
+      mutedServers: 'Per-service server mute map keyed by service entity ID',
+      mutedChannels: 'Per-service channel mute map keyed by service entity ID',
+      mutedDMs: 'Per-service DM mute map keyed by service entity ID',
+    }
   ),
 
   // ── Voice & Video (client/device-wide + composite-owner volumes) ───────────
-  ...clientGlobalFields('voice', 'audio-config', 'audioSettingsStore', [
-    ['advancedMode', 'Audio advanced mode toggle'],
-    ['noiseCancellation', 'Microphone noise suppression'],
-    ['echoCancellation', 'Microphone echo cancellation'],
-    ['autoGainControl', 'Microphone automatic gain control'],
-    ['noiseGateMode', 'Noise gate mode'],
-    ['noiseGateLevel', 'Manual/calibrated noise gate threshold'],
-    ['musicMode', 'High-fidelity music mode'],
-    ['frameSize', 'Opus frame size (ptime)'],
-    ['silenceDetection', 'Opus DTX silence detection override'],
-    ['stereoOverride', 'Opus stereo encoding override'],
-    ['inlineFec', 'Opus in-band FEC toggle'],
-    ['fecHeadroom', 'Opus FEC bitrate headroom toggle'],
-    ['opusNack', 'Opus NACK packet retransmission'],
-    ['adaptivePtime', 'Adaptive frame size based on network'],
-    ['audioPriority', 'Audio DSCP network priority'],
-    ['inputVolume', 'Master microphone input gain'],
-    ['outputVolume', 'Master playback output gain'],
-    ['quietBoost', 'Receiver-side quiet boost compressor'],
-    ['quietBoostThreshold', 'Quiet boost dBFS threshold'],
-    ['networkType', 'Network type hint for voice pipeline'],
-    ['packetLossWarningThreshold', 'Packet loss warning threshold'],
-  ]),
+  ...clientGlobalFields('voice', 'audio-config', 'audioSettingsStore', {
+    advancedMode: 'Audio advanced mode toggle',
+    noiseCancellation: 'Microphone noise suppression',
+    echoCancellation: 'Microphone echo cancellation',
+    autoGainControl: 'Microphone automatic gain control',
+    noiseGateMode: 'Noise gate mode',
+    noiseGateLevel: 'Manual/calibrated noise gate threshold',
+    musicMode: 'High-fidelity music mode',
+    frameSize: 'Opus frame size (ptime)',
+    silenceDetection: 'Opus DTX silence detection override',
+    stereoOverride: 'Opus stereo encoding override',
+    inlineFec: 'Opus in-band FEC toggle',
+    fecHeadroom: 'Opus FEC bitrate headroom toggle',
+    opusNack: 'Opus NACK packet retransmission',
+    adaptivePtime: 'Adaptive frame size based on network',
+    audioPriority: 'Audio DSCP network priority',
+    inputVolume: 'Master microphone input gain',
+    outputVolume: 'Master playback output gain',
+    quietBoost: 'Receiver-side quiet boost compressor',
+    quietBoostThreshold: 'Quiet boost dBFS threshold',
+    networkType: 'Network type hint for voice pipeline',
+    packetLossWarningThreshold: 'Packet loss warning threshold',
+  }),
   ...scopedFields(
     {
       section: 'voice',
@@ -436,69 +438,62 @@ export const SETTINGS_OWNERSHIP_REGISTRY: readonly SettingOwnershipEntry[] = Obj
       hydrationAuthority: 'device-local',
       privilegedEffect: false,
     },
-    [
-      [
-        'perParticipantVolume',
-        'Composite-owner namespaced per-participant output volume overrides',
-      ],
-      [
-        'previousParticipantVolume',
+    {
+      perParticipantVolume: 'Composite-owner namespaced per-participant output volume overrides',
+      previousParticipantVolume:
         'Composite-owner namespaced pre-mute participant volume restore hints',
-      ],
-      [
-        'perScreenShareVolume',
+      perScreenShareVolume:
         'Composite-owner namespaced per-sharer screen-share audio volume overrides',
-      ],
-    ]
+    }
   ),
-  ...clientGlobalFields('voice', 'video-screen', 'videoSettingsStore', [
-    ['videoAdvancedMode', 'Video advanced mode toggle'],
-    ['cameraPreset', 'Camera quality preset'],
-    ['cameraBitrate', 'Camera bitrate cap'],
-    ['preferredVideoCodec', 'Preferred camera video codec'],
-    ['cameraPriority', 'Camera DSCP network priority'],
-    ['screenResolution', 'Screen share target resolution'],
-    ['screenFrameRate', 'Screen share target frame rate'],
-    ['screenContentType', 'Screen share content optimization hint'],
-    ['screenStreamAudio', 'Default screen share audio capture toggle'],
-    ['screenSharePriority', 'Screen share DSCP network priority'],
-    ['screenShareBitrate', 'Screen share bitrate cap'],
-    ['degradationPreference', 'Congestion degradation preference'],
-    ['scalabilityMode', 'SVC scalability mode'],
-    ['supportSvc', 'Allow AV1/VP9 layered SVC'],
-    ['supportSimulcast', 'Allow H264/VP8 simulcast'],
-    ['autoTuneInScreenShares', 'Auto tune-in to voice screen shares'],
-    ['hardwareAcceleration', 'Hardware video encoding/decoding preference'],
-    ['hdrEncoding', 'Enable HDR video encoding targets'],
-    ['prioritizeHdrCodecs', 'Prioritize HDR software targets over SDR hardware'],
-  ]),
-  ...clientGlobalFields('voice', 'audio-config', 'voiceStore.device', [
-    ['audioInputDeviceId', 'Selected microphone hardware device ID'],
-    ['audioOutputDeviceId', 'Selected speaker/headset hardware device ID'],
-    ['videoDeviceId', 'Selected camera hardware device ID'],
-    ['qualityTier', 'Audio quality tier preset'],
-  ]),
+  ...clientGlobalFields('voice', 'video-screen', 'videoSettingsStore', {
+    videoAdvancedMode: 'Video advanced mode toggle',
+    cameraPreset: 'Camera quality preset',
+    cameraBitrate: 'Camera bitrate cap',
+    preferredVideoCodec: 'Preferred camera video codec',
+    cameraPriority: 'Camera DSCP network priority',
+    screenResolution: 'Screen share target resolution',
+    screenFrameRate: 'Screen share target frame rate',
+    screenContentType: 'Screen share content optimization hint',
+    screenStreamAudio: 'Default screen share audio capture toggle',
+    screenSharePriority: 'Screen share DSCP network priority',
+    screenShareBitrate: 'Screen share bitrate cap',
+    degradationPreference: 'Congestion degradation preference',
+    scalabilityMode: 'SVC scalability mode',
+    supportSvc: 'Allow AV1/VP9 layered SVC',
+    supportSimulcast: 'Allow H264/VP8 simulcast',
+    autoTuneInScreenShares: 'Auto tune-in to voice screen shares',
+    hardwareAcceleration: 'Hardware video encoding/decoding preference',
+    hdrEncoding: 'Enable HDR video encoding targets',
+    prioritizeHdrCodecs: 'Prioritize HDR software targets over SDR hardware',
+  }),
+  ...clientGlobalFields('voice', 'audio-config', 'voiceStore.device', {
+    audioInputDeviceId: 'Selected microphone hardware device ID',
+    audioOutputDeviceId: 'Selected speaker/headset hardware device ID',
+    videoDeviceId: 'Selected camera hardware device ID',
+    qualityTier: 'Audio quality tier preset',
+  }),
 
   // ── Accessibility (client/device-wide) ─────────────────────────────────────
-  ...clientGlobalFields('accessibility', 'tts', 'ttsSettingsStore', [
-    ['ttsEnabled', 'Enable incoming text-to-speech playback'],
-    ['ttsSendEnabled', 'Enable sending TTS messages'],
-    ['ttsVoice', 'Selected TTS voice identifier'],
-    ['ttsRate', 'TTS speech rate'],
-    ['ttsVolume', 'TTS playback volume'],
-  ]),
+  ...clientGlobalFields('accessibility', 'tts', 'ttsSettingsStore', {
+    ttsEnabled: 'Enable incoming text-to-speech playback',
+    ttsSendEnabled: 'Enable sending TTS messages',
+    ttsVoice: 'Selected TTS voice identifier',
+    ttsRate: 'TTS speech rate',
+    ttsVolume: 'TTS playback volume',
+  }),
 
   // ── About / Update / System (client-global, privileged) ────────────────────
   ...clientGlobalFields(
     'about',
     'update-settings',
     'appUpdateAuthority',
-    [
-      ['updateChannel', 'Official client update channel (never service-controlled)'],
-      ['autoUpdate', 'Automatic desktop update download toggle'],
-      ['developerMode', 'Local developer mode flag'],
-      ['systemPermissions', 'OS-granted microphone/camera/screen permissions'],
-    ],
+    {
+      updateChannel: 'Official client update channel (never service-controlled)',
+      autoUpdate: 'Automatic desktop update download toggle',
+      developerMode: 'Local developer mode flag',
+      systemPermissions: 'OS-granted microphone/camera/screen permissions',
+    },
     true
   ),
 ]);
