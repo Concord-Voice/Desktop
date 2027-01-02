@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { useContentReportStore } from '../../stores/ui/contentReportStore';
-import ContentReportModal from './ContentReportModal';
+
+const ContentReportModal = lazy(() => import('./ContentReportModal'));
 
 /**
  * Root modal host mounted inside the authenticated shell alongside
  * `SettingsOverlayHost`, so context menus can unmount cleanly on close while
  * the report modal and its initiation-time snapshot remain active (#605).
+ * Lazy-loaded so the initial web bundle stays under budget.
  */
 const ContentReportModalHost: React.FC = () => {
   const isOpen = useContentReportStore((s) => s.isOpen);
@@ -17,22 +19,26 @@ const ContentReportModalHost: React.FC = () => {
   const snapshotError = useContentReportStore((s) => s.snapshotError);
   const closeReport = useContentReportStore((s) => s.closeReport);
 
+  if (!isOpen) return null;
+
   const sessionKey = target
     ? `${target.contextType}:${target.contextId}:${target.initialMessageId ?? ''}`
     : 'closed';
 
   return (
-    <ContentReportModal
-      key={sessionKey}
-      isOpen={isOpen}
-      target={target}
-      snapshotStatus={snapshotStatus}
-      snapshots={snapshots}
-      skippedCount={skippedCount}
-      preselectedIds={preselectedIds}
-      snapshotError={snapshotError}
-      onClose={closeReport}
-    />
+    <Suspense fallback={null}>
+      <ContentReportModal
+        key={sessionKey}
+        isOpen={isOpen}
+        target={target}
+        snapshotStatus={snapshotStatus}
+        snapshots={snapshots}
+        skippedCount={skippedCount}
+        preselectedIds={preselectedIds}
+        snapshotError={snapshotError}
+        onClose={closeReport}
+      />
+    </Suspense>
   );
 };
 

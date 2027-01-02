@@ -32,7 +32,11 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
-Fixes stale communities, direct messages, and notifications remaining in the shared presentation index after signing out of a connection. Channel notification clicks now open the notified channel, and MFA Hardened Mode stays off when phone verification is disabled.
+Adds in-app policy violation reporting for Concord Voice Network servers with initiation-time local E2EE message snapshotting and explicit disclosure consent. Also fixes stale communities, direct messages, and notifications remaining in the shared presentation index after signing out of a connection. Channel notification clicks now open the notified channel, and MFA Hardened Mode stays off when phone verification is disabled.
+
+### Added
+
+- **Safety:** Added in-app policy violation reporting for Concord Voice Network servers (`features.contentReportingSupported`) with initiation-time local E2EE message snapshotting, explicit disclosure consent, optional screenshot attachments, RSA-PSS `report/v1` signing, and reporter abuse-status banners. Reporting controls stay hidden on standalone self-hosted servers.
 
 ### Fixed
 
