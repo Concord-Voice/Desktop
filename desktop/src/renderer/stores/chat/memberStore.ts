@@ -77,6 +77,7 @@ interface MemberState {
 // that lands later (another server, or before a clear) writes nothing.
 let membersRequestSeq = 0;
 let channelMembersRequestSeq = 0;
+const channelMembersSeqByChannel: Record<string, number> = {};
 
 function updateMemberInChannelCaches(
   cache: Record<string, ServerMember[]>,
@@ -154,6 +155,7 @@ export const useMemberStore = wrapStore(
 
         fetchChannelMembers: async (channelId: string) => {
           const seq = ++channelMembersRequestSeq;
+          channelMembersSeqByChannel[channelId] = seq;
           set({ channelMembersLoading: true, channelMembersError: null });
 
           try {
@@ -164,7 +166,7 @@ export const useMemberStore = wrapStore(
             }
 
             const data = await response.json();
-            if (seq !== channelMembersRequestSeq) return;
+            if (channelMembersSeqByChannel[channelId] !== seq) return;
             const channelMembers = (data.members || []) as ServerMember[];
 
             set((state) => {
@@ -182,7 +184,7 @@ export const useMemberStore = wrapStore(
               };
             });
           } catch (error) {
-            if (seq !== channelMembersRequestSeq) return;
+            if (channelMembersSeqByChannel[channelId] !== seq) return;
             set({
               channelMembersError:
                 error instanceof Error ? error.message : 'Failed to load channel members',
@@ -198,6 +200,9 @@ export const useMemberStore = wrapStore(
         invalidateChannelMembers: (channelIds?: readonly string[]) => {
           if (!channelIds) {
             channelMembersRequestSeq += 1;
+            for (const id of Object.keys(channelMembersSeqByChannel)) {
+              delete channelMembersSeqByChannel[id];
+            }
             set({
               channelMembersByChannel: {},
               channelMembersLoading: false,
@@ -206,12 +211,22 @@ export const useMemberStore = wrapStore(
             return;
           }
           if (channelIds.length === 0) return;
+          let droppedInFlight = false;
+          for (const id of channelIds) {
+            if (id in channelMembersSeqByChannel) {
+              delete channelMembersSeqByChannel[id];
+              droppedInFlight = true;
+            }
+          }
           set((state) => {
             const present = channelIds.filter((id) => id in state.channelMembersByChannel);
-            if (present.length === 0) return state;
+            if (present.length === 0 && !droppedInFlight) return state;
             const next = { ...state.channelMembersByChannel };
             for (const id of present) delete next[id];
-            return { channelMembersByChannel: next };
+            return {
+              channelMembersByChannel: next,
+              ...(droppedInFlight ? { channelMembersLoading: false } : {}),
+            };
           });
         },
 
@@ -351,6 +366,9 @@ export const useMemberStore = wrapStore(
           // Preserve presence state — it's global, not tied to a specific server's member list
           membersRequestSeq += 1;
           channelMembersRequestSeq += 1;
+          for (const id of Object.keys(channelMembersSeqByChannel)) {
+            delete channelMembersSeqByChannel[id];
+          }
           set({
             members: [],
             membersServerId: null,

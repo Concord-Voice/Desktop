@@ -29,6 +29,12 @@ belongs in it, and write it if the section has none. Do not edit the
 
 ## [Prerelease]
 
+Role and channel permission updates now apply live without refreshing or switching servers, and the member list dynamically shows only members who can view the focused channel with a toggle to view all server members.
+
+### Added
+
+- **Permissions:** Added live WebSocket propagation for RBAC, SBAC override, permission-sync, and ownership-transfer updates (`channel_permissions_updated`, `ownership_transferred`, `ownership_transfer_reversed`, plus `role_updated`/`role_deleted`/`role_assigned`/`role_unassigned`), and a dynamic channel-scoped member list with an accessible Channel/All toggle in both standard and compact layouts.
+
 ## [0.5.1] - 2026-12-21
 
 Mach 2 and Mach 3 server boost options now display Founders-50 pricing while founders pricing is active.
