@@ -41,6 +41,7 @@ Fixes stale communities, direct messages, and notifications remaining in the sha
 
 ### Fixed
 
+- **UI:** Normalized radio buttons across the client to remove the gradient fill on unselected and selected options, rendering a hollow ring when unselected and a solid ring and dot when selected.
 - **Self-hosting:** Cleared a connection's communities, direct messages, and active notifications from the shared presentation index on sign-out (including slow logout responses and Remember Me refresh failures), while preserving entries across token refreshes and cancelled navigations.
 - **Notifications:** Clicking a channel desktop notification now opens the notified channel instead of only switching to its server.
 - **MFA:** Hardened Mode now stays off and disabled while phone verification is disabled on the server, without locking email disable or recovery-only controls on a stale pairing flag.
