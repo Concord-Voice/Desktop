@@ -44,12 +44,6 @@
     cursor: not-allowed;
   }
 
-  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
-    [aria-invalid='true']
-  ) {
-    border-color: var(--danger);
-  }
-
   /* The clock and number-step glyphs follow the app theme, not the operating system's. */
   :where([data-theme='dark'] input:is([type='time'], [type='number'])) {
     color-scheme: dark;
@@ -183,8 +177,9 @@
   }
 
   /* The brand pair, not --accent-fill: --on-brand is the only mark colour that holds 4.5:1
-     on its fill in every theme. */
-  :where(input:is([type='checkbox'], [type='radio']):is(:checked, :indeterminate)) {
+     on its fill in every theme. Scoped to checkboxes — radios match :indeterminate whenever
+     no option in their group is checked, and normalized radios never take a gradient fill. */
+  :where(input[type='checkbox']:is(:checked, :indeterminate)) {
     background: var(--brand-fill) border-box;
   }
 
@@ -209,12 +204,28 @@
     rotate: none;
   }
 
+  /* Normalized radio: hollow ring on neutral --bg-tertiary when unchecked (including
+     :indeterminate on an empty group), solid --text-primary ring + inner dot when checked.
+     --text-primary clears WCAG 1.4.11 3:1 on --bg-tertiary in all 34 theme blocks (worst
+     8.76:1), whereas --accent-primary misses 3:1 in 4 blocks (worst 2.19:1, Concord Light). */
+  :where(input[type='radio']:checked) {
+    border-color: var(--text-primary);
+  }
+
   :where(input[type='radio']:checked)::before {
     content: '';
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--on-brand);
+    background: var(--text-primary);
+  }
+
+  /* Placed after the checkbox/radio border, hover, and :checked rules so zero-specificity
+     :where() cascade order does not shadow the invalid border. */
+  :where(select, input:is([type='checkbox'], [type='radio'], [type='time'], [type='number'])):where(
+    [aria-invalid='true']
+  ) {
+    border-color: var(--danger);
   }
 
   /* ── Progress ─────────────────────────────────────────────────────────── */
