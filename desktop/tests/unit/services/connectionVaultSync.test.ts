@@ -166,9 +166,10 @@ describe('connectionVaultSyncService', () => {
 
     const deleted = await connectionVaultSyncService.removeCloudBackup();
     expect(deleted).toBe(true);
-    const deleteCall = mockApiFetch.mock.calls[2] as [string, RequestInit];
-    expect(deleteCall[0]).toBe(`${CONNECTION_VAULT_ENDPOINT}?expected_version=1`);
+    const deleteCall = mockApiFetch.mock.calls[2] as [string, RequestInit, { query?: unknown }];
+    expect(deleteCall[0]).toBe(CONNECTION_VAULT_ENDPOINT);
     expect(deleteCall[1].method).toBe('DELETE');
+    expect(deleteCall[2]).toEqual({ query: { expected_version: 1 } });
     expect(useConnectionVaultStore.getState().optedIn).toBe(false);
   });
 
@@ -483,6 +484,9 @@ describe('connectionVaultSyncService', () => {
     connectionVaultSyncService.disableLocalSyncOnly();
     expect(useConnectionVaultStore.getState().optedIn).toBe(false);
     expect(useConnectionVaultStore.getState().status).toBe('disabled');
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+    );
     expect(await connectionVaultSyncService.removeCloudBackup()).toBe(true);
   });
 
@@ -521,5 +525,64 @@ describe('connectionVaultSyncService', () => {
     mockApiFetch.mockRejectedValueOnce(new Error('offline'));
     expect(await connectionVaultSyncService.syncNow([])).toBe(false);
     expect(useConnectionVaultStore.getState().status).toBe('error');
+  });
+
+  it('uses non-authoritative GET, keeps put 409-absent as conflict, and refreshes conflict on WS', async () => {
+    writeVaultOptInPreference(USER_ID, true);
+    useConnectionVaultStore.getState().setOptedIn(true);
+    useConnectionVaultStore
+      .getState()
+      .applySynced([entry('https://cloud-only.example.org')], 1, NOW);
+
+    // PUT 409 followed by absent must NOT report success or clear opt-in
+    mockApiFetch
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
+      );
+    expect(await connectionVaultSyncService.syncNow([entry('https://local.example.org')])).toBe(
+      false
+    );
+    expect(useConnectionVaultStore.getState().status).toBe('conflict');
+    expect(useConnectionVaultStore.getState().optedIn).toBe(true);
+    const getOpts = (
+      mockApiFetch.mock.calls[1] as [string, RequestInit, { authoritative?: boolean }]
+    )[2];
+    expect(getOpts).toEqual({ authoritative: false });
+
+    // WS update while in conflict refreshes conflict instead of switching to synced
+    const remoteConflictEnv = await makeEnvelope([entry('https://updated-cloud.example.org')], 3);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connection_vault: { encrypted_data: remoteConflictEnv, version: 3, updated_at: NOW },
+        }),
+        { status: 200 }
+      )
+    );
+    await connectionVaultSyncService.handleRemoteUpdate(3);
+    expect(useConnectionVaultStore.getState().status).toBe('conflict');
+    expect(useConnectionVaultStore.getState().conflictRemoteVersion).toBe(3);
+
+    // removeCloudBackup with remoteVersion === 0 verifies remote row and deletes it via CAS
+    connectionVaultSyncService.reset();
+    mockApiFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            connection_vault: { encrypted_data: 'b1:corrupt', version: 2, updated_at: NOW },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deleted: true }), { status: 200 }));
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(true);
+    const deleteCall = mockApiFetch.mock.calls[mockApiFetch.mock.calls.length - 1] as [
+      string,
+      RequestInit,
+      { query?: unknown },
+    ];
+    expect(deleteCall[1].method).toBe('DELETE');
+    expect(deleteCall[2]).toEqual({ query: { expected_version: 2 } });
   });
 });

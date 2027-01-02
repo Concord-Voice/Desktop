@@ -5,6 +5,7 @@ import type { ConnectionCatalogEntry } from './connectionCatalog';
 
 export const CONNECTION_VAULT_SCHEMA_VERSION = 1 as const;
 export const CONNECTION_VAULT_MAX_ENTRIES = 64;
+export const CONNECTION_VAULT_TOMBSTONE_RESERVE = 8;
 export const CONNECTION_VAULT_BUCKETS = [4096, 16384, 65536, 131072] as const;
 export const CONNECTION_VAULT_MAX_LABEL_LEN = 64;
 export const CONNECTION_VAULT_MAX_DISPLAY_NAME_LEN = 128;
@@ -353,9 +354,11 @@ export function mergeVaultSnapshots(
     }
   }
   const all = [...merged.values()].sort((a, b) => entryTimestamp(b) - entryTimestamp(a));
-  const live = all.filter((e) => !e.deletedAt).slice(0, CONNECTION_VAULT_MAX_ENTRIES);
   const tombstones = all
     .filter((e) => Boolean(e.deletedAt))
-    .slice(0, CONNECTION_VAULT_MAX_ENTRIES - live.length);
+    .slice(0, CONNECTION_VAULT_TOMBSTONE_RESERVE);
+  const live = all
+    .filter((e) => !e.deletedAt)
+    .slice(0, CONNECTION_VAULT_MAX_ENTRIES - tombstones.length);
   return [...live, ...tombstones];
 }

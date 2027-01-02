@@ -5,6 +5,7 @@ import { SAAS_SERVICE_ID, type ServiceId } from '../../../src/shared/connectionI
 import {
   CONNECTION_VAULT_BUCKETS,
   CONNECTION_VAULT_MAX_ENTRIES,
+  CONNECTION_VAULT_TOMBSTONE_RESERVE,
   ConnectionVaultOversizeError,
   ConnectionVaultValidationError,
   buildVaultDescriptorsFromCatalog,
@@ -229,22 +230,39 @@ describe('connectionVault codec', () => {
     expect(merged[0]?.deletedAt).toBe('2027-01-01T10:00:00.000Z');
   });
 
-  it('keeps live entries ahead of newer tombstones when enforcing the 64-entry cap', () => {
+  it('reserves tombstone slots so deletions survive stale devices at the 64-entry cap', () => {
     const live = Array.from({ length: CONNECTION_VAULT_MAX_ENTRIES }, (_, i) =>
       sampleEntry({
         origin: `https://live-${i}.example.org`,
         updatedAt: '2027-01-01T09:00:00.000Z',
       })
     );
-    const tombstones = Array.from({ length: 5 }, (_, i) =>
+    const fiveTombstones = Array.from({ length: 5 }, (_, i) =>
       sampleEntry({
         origin: `https://dead-${i}.example.org`,
         updatedAt: '2027-01-01T12:00:00.000Z',
         deletedAt: '2027-01-01T12:00:00.000Z',
       })
     );
-    const merged = mergeVaultSnapshots(live, tombstones);
-    expect(merged).toHaveLength(CONNECTION_VAULT_MAX_ENTRIES);
-    expect(merged.every((e) => !e.deletedAt)).toBe(true);
+    const mergedFive = mergeVaultSnapshots(live, fiveTombstones);
+    expect(mergedFive).toHaveLength(CONNECTION_VAULT_MAX_ENTRIES);
+    expect(mergedFive.filter((e) => Boolean(e.deletedAt))).toHaveLength(5);
+    expect(mergedFive.filter((e) => !e.deletedAt)).toHaveLength(CONNECTION_VAULT_MAX_ENTRIES - 5);
+
+    const twelveTombstones = Array.from({ length: 12 }, (_, i) =>
+      sampleEntry({
+        origin: `https://dead-${i}.example.org`,
+        updatedAt: '2027-01-01T12:00:00.000Z',
+        deletedAt: '2027-01-01T12:00:00.000Z',
+      })
+    );
+    const mergedTwelve = mergeVaultSnapshots(live, twelveTombstones);
+    expect(mergedTwelve).toHaveLength(CONNECTION_VAULT_MAX_ENTRIES);
+    expect(mergedTwelve.filter((e) => Boolean(e.deletedAt))).toHaveLength(
+      CONNECTION_VAULT_TOMBSTONE_RESERVE
+    );
+    expect(mergedTwelve.filter((e) => !e.deletedAt)).toHaveLength(
+      CONNECTION_VAULT_MAX_ENTRIES - CONNECTION_VAULT_TOMBSTONE_RESERVE
+    );
   });
 });

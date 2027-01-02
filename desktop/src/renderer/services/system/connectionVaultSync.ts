@@ -100,16 +100,19 @@ export function resolveVaultContext(): VaultOwnerContext | null {
 
 class ConnectionVaultSyncService {
   private generation = 0;
+  private readSequence = 0;
   private paused = false;
 
   reset(): void {
     this.generation++;
+    this.readSequence++;
     this.paused = false;
     useConnectionVaultStore.getState().reset();
   }
 
   pauseForRotation(): void {
     this.generation++;
+    this.readSequence++;
     this.paused = true;
   }
 
@@ -120,10 +123,14 @@ class ConnectionVaultSyncService {
 
   private async readRemote(signal?: AbortSignal): Promise<RemoteReadResult> {
     try {
-      const res = await apiFetch(CONNECTION_VAULT_ENDPOINT, {
-        method: 'GET',
-        ...(signal ? { signal } : {}),
-      });
+      const res = await apiFetch(
+        CONNECTION_VAULT_ENDPOINT,
+        {
+          method: 'GET',
+          ...(signal ? { signal } : {}),
+        },
+        { authoritative: false }
+      );
       if (res.status === 403) return { kind: 'unavailable' };
       if (!res.ok) return { kind: 'error' };
       const body: unknown = await res.json();
@@ -150,10 +157,12 @@ class ConnectionVaultSyncService {
         ctx.userId,
         row.encrypted_data
       );
-      return unpadAndParseVaultPlaintext(padded, {
+      const doc = unpadAndParseVaultPlaintext(padded, {
         userId: ctx.userId,
         serviceUuid: ctx.serviceUuid,
       });
+      if (doc.revision > row.version) return null;
+      return doc;
     } catch {
       return null;
     }
@@ -196,9 +205,12 @@ class ConnectionVaultSyncService {
     }
 
     const generation = this.generation;
+    const readSeq = ++this.readSequence;
+    const isReadStale = (): boolean =>
+      this.isStale(generation, guard) || readSeq !== this.readSequence;
     store.setStatus('syncing');
     const result = await this.readRemote(guard?.signal);
-    if (this.isStale(generation, guard)) return;
+    if (isReadStale()) return;
 
     if (result.kind === 'unavailable') {
       store.setStatus('unavailable');
@@ -214,7 +226,7 @@ class ConnectionVaultSyncService {
     }
 
     const doc = await this.openAndVerify(result.row, ctx);
-    if (this.isStale(generation, guard)) return;
+    if (isReadStale()) return;
     if (!doc) {
       store.setStatus(
         'error',
@@ -258,18 +270,20 @@ class ConnectionVaultSyncService {
         return false;
       }
       if (res.status === 409) {
-        return this.enterConflictState(ctx, generation, true);
+        return this.enterConflictState(ctx, generation, false);
       }
       if (!res.ok) {
         store.setStatus('error', 'Could not save your encrypted connection backup.');
         return false;
       }
       const body: unknown = await res.json();
+      if (this.isStale(generation)) return false;
       const nextVersion = isRecord(body) ? body.version : null;
       if (!isPositiveInteger(nextVersion)) {
         store.setStatus('error', 'Server returned an invalid connection backup version.');
         return false;
       }
+      this.readSequence++;
       if (persistOptIn) {
         writeVaultOptInPreference(ctx.userId, true);
         store.setOptedIn(true);
@@ -289,6 +303,7 @@ class ConnectionVaultSyncService {
     generation: number,
     clearIfAbsent = false
   ): Promise<boolean> {
+    this.readSequence++;
     const store = useConnectionVaultStore.getState();
     const latest = await this.readRemote();
     if (this.isStale(generation)) return false;
@@ -360,8 +375,9 @@ class ConnectionVaultSyncService {
     const ctx = resolveVaultContext();
     if (!ctx || !store.optedIn || this.paused) return false;
     const generation = this.generation;
+    const merged = mergeVaultSnapshots(localEntries, store.entries);
     store.setStatus('syncing');
-    return this.putSnapshot(localEntries, store.remoteVersion, ctx, generation);
+    return this.putSnapshot(merged, store.remoteVersion, ctx, generation);
   }
 
   async resolveConflict(
@@ -388,11 +404,36 @@ class ConnectionVaultSyncService {
 
   disableLocalSyncOnly(): void {
     this.generation++;
+    this.readSequence++;
     const userId = useUserStore.getState().user?.id;
     if (isValidUuid(userId)) {
       writeVaultOptInPreference(userId, false);
     }
     useConnectionVaultStore.getState().clearRemote('disabled');
+  }
+
+  private async resolveRemoveVersion(
+    ctx: VaultOwnerContext,
+    generation: number
+  ): Promise<number | 'done' | 'failed'> {
+    const store = useConnectionVaultStore.getState();
+    if (store.remoteVersion > 0) return store.remoteVersion;
+    const remote = await this.readRemote();
+    if (this.isStale(generation)) return 'failed';
+    if (remote.kind === 'absent') {
+      writeVaultOptInPreference(ctx.userId, false);
+      store.clearRemote('disabled');
+      return 'done';
+    }
+    if (remote.kind === 'unavailable') {
+      store.setStatus('unavailable');
+      return 'failed';
+    }
+    if (remote.kind !== 'present') {
+      store.setStatus('error', 'Could not verify whether a cloud connection backup exists.');
+      return 'failed';
+    }
+    return remote.row.version;
   }
 
   async removeCloudBackup(): Promise<boolean> {
@@ -403,19 +444,15 @@ class ConnectionVaultSyncService {
       return false;
     }
     const generation = this.generation;
-    const expectedVersion = store.remoteVersion;
-    if (expectedVersion <= 0) {
-      writeVaultOptInPreference(ctx.userId, false);
-      store.clearRemote('disabled');
-      return true;
-    }
+    const expectedVersion = await this.resolveRemoveVersion(ctx, generation);
+    if (expectedVersion === 'done') return true;
+    if (expectedVersion === 'failed') return false;
     store.setStatus('syncing');
     try {
       const res = await apiFetch(
-        `${CONNECTION_VAULT_ENDPOINT}?expected_version=${expectedVersion}`,
-        {
-          method: 'DELETE',
-        }
+        CONNECTION_VAULT_ENDPOINT,
+        { method: 'DELETE' },
+        { query: { expected_version: expectedVersion } }
       );
       if (this.isStale(generation)) return false;
       if (res.status === 409) {
@@ -448,6 +485,10 @@ class ConnectionVaultSyncService {
       return;
     }
     if (version <= store.remoteVersion) return;
+    if (store.status === 'conflict') {
+      await this.enterConflictState(ctx, this.generation, false);
+      return;
+    }
     await this.hydrateIfOptedIn();
   }
 

@@ -28,7 +28,8 @@ third-party servers or stale destructive overwrites.
 
 2. **Bounded descriptor schema v1 (`desktop/src/shared/connectionVault.ts`):**
    - Stores at most `64` self-hosted descriptors (`kind === 'selfhost'`; never
-     the SaaS entry).
+     the SaaS entry). Merges reserve up to `8` slots for the newest `deletedAt`
+     tombstones within the 64-entry cap so deletions survive stale devices.
    - Fields per descriptor: `origin` (validated `https:` or loopback `http:`,
      no userinfo/path/query/fragment), `displayName`, `label`, `accountRef`
      (`username?`, `authMethod?`), `addedAt`, `updatedAt`, optional `deletedAt`.
