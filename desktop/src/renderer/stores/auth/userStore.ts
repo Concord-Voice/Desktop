@@ -985,6 +985,10 @@ function isPasswordChangeSessionCurrent(
   );
 }
 
+function hasAuthenticatedUser(userId: string | undefined): userId is string {
+  return userId !== undefined && useAuthStore.getState().accessToken !== null;
+}
+
 async function submitAtomicPasswordChange(
   ctx: PasswordSubmitContext
 ): Promise<PasswordSubmitOutcome> {
@@ -1447,7 +1451,7 @@ export const useUserStore = wrapStore(
           options?: ChangePasswordHardeningOptions
         ) => {
           const initiatingUserId = get().user?.id;
-          if (initiatingUserId === undefined || useAuthStore.getState().accessToken === null) {
+          if (!hasAuthenticatedUser(initiatingUserId)) {
             return { success: false, error: 'Session expired' };
           }
           // #2415: the CAS owner for continuation adoption, captured BEFORE the

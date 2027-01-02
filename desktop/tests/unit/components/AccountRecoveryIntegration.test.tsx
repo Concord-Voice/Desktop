@@ -550,6 +550,105 @@ describe('Account Recovery Integration (#606)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(screen.getByLabelText('Current Password')).toBeInTheDocument();
     });
+
+    it('submits SecondaryMfaStep on PasswordChangeForm and settles on success', async () => {
+      const changePassword = vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: false,
+          code: 'secondary_mfa_required',
+          secondaryMfaRequired: {
+            error: 'Secondary MFA required',
+            code: 'secondary_mfa_required' as const,
+            secondary_challenge_id: 'sec-pw-ok',
+            secondary_methods: ['totp' as const],
+            webauthn_purpose: 'account.password_change',
+            backup_emails: [],
+          },
+        })
+        .mockResolvedValueOnce({ success: true });
+      useUserStore.setState({ changePassword });
+
+      render(<PasswordChangeForm />);
+
+      fireEvent.change(screen.getByLabelText('Current Password'), {
+        target: { value: 'Old-Password-123!' },
+      });
+      fireEvent.change(screen.getByLabelText('New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Confirm this sensitive change using a second verification method/i)
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByLabelText(/Verification code/i), {
+        target: { value: '123456' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+
+      await waitFor(() => {
+        expect(changePassword).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('handles SecondaryMfaStep returning post_recovery_cooldown on PasswordChangeForm', async () => {
+      const changePassword = vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: false,
+          code: 'secondary_mfa_required',
+          secondaryMfaRequired: {
+            error: 'Secondary MFA required',
+            code: 'secondary_mfa_required' as const,
+            secondary_challenge_id: 'sec-pw-cd',
+            secondary_methods: ['totp' as const],
+            webauthn_purpose: 'account.password_change',
+            backup_emails: [],
+          },
+        })
+        .mockResolvedValueOnce({
+          success: false,
+          code: 'post_recovery_cooldown',
+          postRecoveryCooldownUntil: '2027-01-19T00:00:00Z',
+          error: 'Cooldown active',
+        });
+      useUserStore.setState({ changePassword });
+
+      const { container } = render(<PasswordChangeForm />);
+
+      fireEvent.change(screen.getByLabelText('Current Password'), {
+        target: { value: 'Old-Password-123!' },
+      });
+      fireEvent.change(screen.getByLabelText('New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+        target: { value: 'Correct-Horse-Battery-Staple-99!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Confirm this sensitive change using a second verification method/i)
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByLabelText(/Verification code/i), {
+        target: { value: '654321' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+
+      await waitFor(() => {
+        expect(container.querySelector('.post-recovery-cooldown-banner')).toBeInTheDocument();
+      });
+    });
   });
 
   describe('BackupEmailsSection primary email refusal flows', () => {
@@ -656,6 +755,111 @@ describe('Account Recovery Integration (#606)', () => {
         expect(
           screen.getByText(/remains active until the verification code is confirmed/i)
         ).toBeInTheDocument();
+      });
+    });
+
+    it('handles secondary_mfa_invalid and secondary_mfa_not_ready inside SecondaryMfaStep', async () => {
+      mockSubmitMfaStepUp
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          message: 'Secondary MFA required',
+          rawBody: {
+            error: 'Secondary MFA required',
+            code: 'secondary_mfa_required',
+            secondary_challenge_id: 'sec-email-err',
+            secondary_methods: ['totp'],
+            webauthn_purpose: 'account.email_change',
+            backup_emails: [],
+          },
+        })
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          message: 'Invalid code',
+          rawBody: { error: 'Invalid', code: 'secondary_mfa_invalid' },
+        })
+        .mockResolvedValueOnce({
+          kind: 'refused',
+          status: 403,
+          message: 'Not ready',
+          rawBody: { error: 'Not ready', code: 'secondary_mfa_not_ready' },
+        });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'err@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(screen.getByLabelText(/Verification code/i)).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByLabelText(/Verification code/i), {
+        target: { value: '111111' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/not valid/i);
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Verify & continue' }));
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/72/i);
+      });
+    });
+
+    it('shows 72-hour maturity copy on direct secondary_mfa_not_ready refusal', async () => {
+      mockSubmitMfaStepUp.mockResolvedValueOnce({
+        kind: 'refused',
+        status: 403,
+        message: 'Not ready',
+        rawBody: { error: 'Not ready', code: 'secondary_mfa_not_ready' },
+      });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'notready@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/72/i);
+      });
+    });
+
+    it('shows invalid code message on direct secondary_mfa_invalid refusal', async () => {
+      mockSubmitMfaStepUp.mockResolvedValueOnce({
+        kind: 'refused',
+        status: 403,
+        message: 'Invalid',
+        rawBody: { error: 'Invalid', code: 'secondary_mfa_invalid' },
+      });
+
+      render(<BackupEmailsSection autoLoad={false} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Change Primary Email' }));
+      fireEvent.change(screen.getByLabelText('New primary email'), {
+        target: { value: 'inv@example.com' },
+      });
+      fireEvent.change(screen.getByLabelText('Step-up password'), {
+        target: { value: 'MyPassword123!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/not valid/i);
       });
     });
   });

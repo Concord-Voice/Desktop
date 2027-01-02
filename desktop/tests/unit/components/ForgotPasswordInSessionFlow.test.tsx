@@ -354,4 +354,120 @@ describe('ForgotPasswordInSessionFlow', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Verification code invalid');
     });
   });
+
+  it('submits email_code forgot-password reset with challenge_id and calls onSuccess', async () => {
+    const onSuccess = vi.fn();
+    mockSendForgotCode.mockResolvedValueOnce({
+      challenge_id: 'fp-email-ok',
+      masked_email: 'e***@example.com',
+      expires_at: '2027-01-01T18:30:00Z',
+    });
+    const changePassword = vi.fn().mockResolvedValueOnce({ success: true });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={vi.fn()} onSuccess={onSuccess} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Send verification code to primary email/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByText('e***@example.com')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith({ success: true });
+    });
+    expect(changePassword).toHaveBeenCalledWith(
+      '',
+      STRONG_PASSWORD,
+      undefined,
+      expect.objectContaining({
+        forgotPassword: true,
+        supplementalMfa: {
+          method: 'email_code',
+          challenge_id: 'fp-email-ok',
+          code: '123456',
+        },
+      })
+    );
+  });
+
+  it('cancels SecondaryMfaStep and handles Back to Password Change on cooldown banner', async () => {
+    const onCancel = vi.fn();
+    const changePassword = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: false,
+        code: 'secondary_mfa_required',
+        secondaryMfaRequired: {
+          error: 'Secondary MFA required',
+          code: 'secondary_mfa_required' as const,
+          secondary_challenge_id: 'sec-fp-cancel',
+          secondary_methods: ['totp' as const],
+          webauthn_purpose: 'account.password_change',
+          backup_emails: [],
+        },
+      })
+      .mockResolvedValueOnce({
+        success: false,
+        code: 'post_recovery_cooldown',
+        postRecoveryCooldownUntil: '2027-01-20T00:00:00Z',
+      });
+    useUserStore.setState({ changePassword });
+
+    render(<ForgotPasswordInSessionFlow onCancel={onCancel} onSuccess={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Verification Method'), {
+      target: { value: 'totp' },
+    });
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Verification code/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Verification Method')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('6-digit Verification Code'), {
+      target: { value: '123456' },
+    });
+    fireEvent.change(screen.getByLabelText('New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm New Password'), {
+      target: { value: STRONG_PASSWORD },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Back to Password Change' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Password Change' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
 });
