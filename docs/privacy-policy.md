@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date:** November 30, 2026
+**Effective Date:** November 30, 2026 (Version 1.4 content-reporting updates effective February 2, 2027)
 
 **Last Updated:** January 2, 2027
 
@@ -1545,7 +1545,7 @@ us at [privacy@concordvoice.com](mailto:privacy@concordvoice.com).
 **Document control**
 
 - **Version:** 1.4
-- **Effective Date:** November 30, 2026
+- **Effective Date:** November 30, 2026 (Version 1.4 content-reporting updates effective February 2, 2027)
 - **Last Updated:** January 2, 2027
 - **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC (Version 1.4 update pending founder approval)
 - **Approval date:** January 2, 2027

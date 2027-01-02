@@ -1,6 +1,6 @@
 # Terms of Service
 
-**Effective Date:** November 30, 2026
+**Effective Date:** February 2, 2027 (Version 1.1; prior Version 1.0.1 effective November 30, 2026)
 
 **Last Updated:** January 2, 2027
 
@@ -8,15 +8,17 @@
 
 **Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on November 30, 2026 (Version 1.1 update pending founder approval)
 
-> **Notice of change:** Version 1.1 incorporates our
+> **Notice of change:** Version 1.1 takes effect on **February 2, 2027**
+> (prior Version 1.0.1 remains in effect until that date), providing at
+> least thirty (30) days' advance notice of these material changes. It
+> incorporates our
 > [Community Policy](https://concordvoice.com/community-policy) by reference as
 > a condition of accessing and remaining permitted on the Concord Voice Network
 > (Hosted Service), documents the sole voluntary user-initiated E2EE reporting
 > exception (Section 3.6), reaffirms that standalone self-hosted deployments
 > are excluded (Section 9.3), and aligns law-enforcement referral and
-> termination terms (Sections 18, 22.4, and 24). Material changes to these
-> Legal Terms are subject to at least thirty (30) days' advance notice as
-> described below.
+> termination terms (Sections 18, 22.4, and 24). Confirm the notice and
+> effective date before publication.
 
 ---
 

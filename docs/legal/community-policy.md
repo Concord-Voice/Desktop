@@ -1,12 +1,12 @@
 # Community Policy
 
-**Effective Date:** January 2, 2027
+**Effective Date:** February 2, 2027 (aligned with Terms of Service Version 1.1)
 
 **Last Updated:** January 2, 2027
 
 **Version:** 1.0
 
-**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC, on January 2, 2027
+**Approved by:** Mark Rogers, Co-Founder, Concord Voice LLC (pending founder approval)
 
 ---
 
