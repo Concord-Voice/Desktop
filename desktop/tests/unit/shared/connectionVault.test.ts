@@ -210,4 +210,41 @@ describe('connectionVault codec', () => {
       '2027-01-01T11:00:00.000Z'
     );
   });
+
+  it('uses entry.addedAt as updatedAt so fresh builds do not resurrect remote tombstones', () => {
+    const addedAt = '2027-01-01T08:00:00.000Z';
+    const fallbackNow = '2027-01-01T15:00:00.000Z';
+    const local = buildVaultDescriptorsFromCatalog(
+      [catalogEntry({ origin: 'https://tomb.example.org', addedAt })],
+      fallbackNow
+    );
+    expect(local[0]?.updatedAt).toBe(addedAt);
+
+    const remoteTombstone = sampleEntry({
+      origin: 'https://tomb.example.org',
+      updatedAt: '2027-01-01T10:00:00.000Z',
+      deletedAt: '2027-01-01T10:00:00.000Z',
+    });
+    const merged = mergeVaultSnapshots(local, [remoteTombstone]);
+    expect(merged[0]?.deletedAt).toBe('2027-01-01T10:00:00.000Z');
+  });
+
+  it('keeps live entries ahead of newer tombstones when enforcing the 64-entry cap', () => {
+    const live = Array.from({ length: CONNECTION_VAULT_MAX_ENTRIES }, (_, i) =>
+      sampleEntry({
+        origin: `https://live-${i}.example.org`,
+        updatedAt: '2027-01-01T09:00:00.000Z',
+      })
+    );
+    const tombstones = Array.from({ length: 5 }, (_, i) =>
+      sampleEntry({
+        origin: `https://dead-${i}.example.org`,
+        updatedAt: '2027-01-01T12:00:00.000Z',
+        deletedAt: '2027-01-01T12:00:00.000Z',
+      })
+    );
+    const merged = mergeVaultSnapshots(live, tombstones);
+    expect(merged).toHaveLength(CONNECTION_VAULT_MAX_ENTRIES);
+    expect(merged.every((e) => !e.deletedAt)).toBe(true);
+  });
 });

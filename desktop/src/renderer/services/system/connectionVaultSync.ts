@@ -258,8 +258,7 @@ class ConnectionVaultSyncService {
         return false;
       }
       if (res.status === 409) {
-        await this.enterConflictState(ctx, generation);
-        return false;
+        return this.enterConflictState(ctx, generation, true);
       }
       if (!res.ok) {
         store.setStatus('error', 'Could not save your encrypted connection backup.');
@@ -285,28 +284,38 @@ class ConnectionVaultSyncService {
     }
   }
 
-  private async enterConflictState(ctx: VaultOwnerContext, generation: number): Promise<void> {
+  private async enterConflictState(
+    ctx: VaultOwnerContext,
+    generation: number,
+    clearIfAbsent = false
+  ): Promise<boolean> {
     const store = useConnectionVaultStore.getState();
     const latest = await this.readRemote();
-    if (this.isStale(generation)) return;
+    if (this.isStale(generation)) return false;
     if (latest.kind === 'absent') {
+      if (clearIfAbsent) {
+        writeVaultOptInPreference(ctx.userId, false);
+        store.clearRemote('disabled');
+        return true;
+      }
       store.applyConflict([], 0, 'Your cloud connection backup was removed on another device.');
-      return;
+      return false;
     }
     if (latest.kind !== 'present') {
       store.setStatus('error', 'Version conflict detected, but could not load the latest backup.');
-      return;
+      return false;
     }
     const doc = await this.openAndVerify(latest.row, ctx);
-    if (this.isStale(generation)) return;
+    if (this.isStale(generation)) return false;
     if (!doc) {
       store.setStatus(
         'error',
         'Version conflict detected, and the latest cloud backup could not be verified.'
       );
-      return;
+      return false;
     }
     store.applyConflict(doc.entries, latest.row.version);
+    return false;
   }
 
   async enableBackup(localEntries: readonly ConnectionVaultDescriptor[]): Promise<boolean> {
@@ -365,6 +374,8 @@ class ConnectionVaultSyncService {
     const remoteVersion = store.conflictRemoteVersion;
     const remoteEntries = store.conflictRemoteEntries ?? [];
     if (strategy === 'keep-remote') {
+      writeVaultOptInPreference(ctx.userId, true);
+      store.setOptedIn(true);
       store.applySynced(remoteEntries, remoteVersion, new Date().toISOString());
       return true;
     }
@@ -372,7 +383,7 @@ class ConnectionVaultSyncService {
       strategy === 'merge' ? mergeVaultSnapshots(localEntries, remoteEntries) : localEntries;
     const generation = this.generation;
     store.setStatus('syncing');
-    return this.putSnapshot(nextEntries, remoteVersion, ctx, generation);
+    return this.putSnapshot(nextEntries, remoteVersion, ctx, generation, true);
   }
 
   disableLocalSyncOnly(): void {
@@ -408,8 +419,7 @@ class ConnectionVaultSyncService {
       );
       if (this.isStale(generation)) return false;
       if (res.status === 409) {
-        await this.enterConflictState(ctx, generation);
-        return false;
+        return this.enterConflictState(ctx, generation, true);
       }
       if (!res.ok) {
         store.setStatus('error', 'Could not remove your cloud connection backup.');

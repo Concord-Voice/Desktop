@@ -301,7 +301,7 @@ export function unpadAndParseVaultPlaintext(
  */
 export function buildVaultDescriptorsFromCatalog(
   entries: readonly ConnectionCatalogEntry[],
-  nowIso: string
+  fallbackIso: string
 ): ConnectionVaultDescriptor[] {
   const out: ConnectionVaultDescriptor[] = [];
   const seen = new Set<string>();
@@ -310,13 +310,14 @@ export function buildVaultDescriptorsFromCatalog(
     const origin = normalizeVaultOrigin(entry.origin);
     if (!origin || seen.has(origin)) continue;
     seen.add(origin);
+    const addedAt = entry.addedAt && isValidIsoTimestamp(entry.addedAt) ? entry.addedAt : null;
     out.push({
       origin,
       displayName: sanitizeOptionalText(entry.displayName, CONNECTION_VAULT_MAX_DISPLAY_NAME_LEN),
       label: sanitizeOptionalText(entry.label, CONNECTION_VAULT_MAX_LABEL_LEN),
       accountRef: null,
-      addedAt: entry.addedAt && isValidIsoTimestamp(entry.addedAt) ? entry.addedAt : null,
-      updatedAt: nowIso,
+      addedAt,
+      updatedAt: addedAt ?? fallbackIso,
     });
     if (out.length >= CONNECTION_VAULT_MAX_ENTRIES) break;
   }
@@ -351,7 +352,10 @@ export function mergeVaultSnapshots(
       merged.set(local.origin, local);
     }
   }
-  return [...merged.values()]
-    .sort((a, b) => entryTimestamp(b) - entryTimestamp(a))
-    .slice(0, CONNECTION_VAULT_MAX_ENTRIES);
+  const all = [...merged.values()].sort((a, b) => entryTimestamp(b) - entryTimestamp(a));
+  const live = all.filter((e) => !e.deletedAt).slice(0, CONNECTION_VAULT_MAX_ENTRIES);
+  const tombstones = all
+    .filter((e) => Boolean(e.deletedAt))
+    .slice(0, CONNECTION_VAULT_MAX_ENTRIES - live.length);
+  return [...live, ...tombstones];
 }

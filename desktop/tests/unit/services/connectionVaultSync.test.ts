@@ -417,13 +417,59 @@ describe('connectionVaultSyncService', () => {
     expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
     expect(useConnectionVaultStore.getState().status).toBe('error');
 
+    // Remove cloud backup: 409 followed by absent clears cleanly (already deleted)
     mockApiFetch
       .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ connection_vault: null }), { status: 200 })
       );
+    expect(await connectionVaultSyncService.removeCloudBackup()).toBe(true);
+    expect(useConnectionVaultStore.getState().optedIn).toBe(false);
+    expect(useConnectionVaultStore.getState().remoteVersion).toBe(0);
+    expect(useConnectionVaultStore.getState().status).toBe('disabled');
+
+    // Remove cloud backup: 409 followed by newer remote row enters conflict
+    const newerRemoveEnvelope = await makeEnvelope([entry('https://keep.example.org')], 7);
+    useConnectionVaultStore.getState().setOptedIn(true);
+    useConnectionVaultStore.getState().applySynced([entry('https://keep.example.org')], 6, NOW);
+    mockApiFetch
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            connection_vault: {
+              encrypted_data: newerRemoveEnvelope,
+              version: 7,
+              updated_at: NOW,
+            },
+          }),
+          { status: 200 }
+        )
+      );
     expect(await connectionVaultSyncService.removeCloudBackup()).toBe(false);
     expect(useConnectionVaultStore.getState().status).toBe('conflict');
+
+    // Enable-time conflict resolution persists opt-in for both merge and keep-remote
+    connectionVaultSyncService.reset();
+    localStorage.clear();
+    useConnectionVaultStore.getState().applyConflict([entry('https://cloud.example.org')], 2);
+    expect(await connectionVaultSyncService.resolveConflict('keep-remote', [])).toBe(true);
+    expect(useConnectionVaultStore.getState().optedIn).toBe(true);
+    expect(localStorage.getItem(`cv_connection_vault_opt_in:${USER_ID}`)).toBe('1');
+
+    connectionVaultSyncService.reset();
+    localStorage.clear();
+    useConnectionVaultStore.getState().applyConflict([entry('https://cloud.example.org')], 2);
+    mockApiFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ version: 3 }), { status: 200 })
+    );
+    expect(
+      await connectionVaultSyncService.resolveConflict('merge', [
+        entry('https://local.example.org'),
+      ])
+    ).toBe(true);
+    expect(useConnectionVaultStore.getState().optedIn).toBe(true);
+    expect(localStorage.getItem(`cv_connection_vault_opt_in:${USER_ID}`)).toBe('1');
 
     // pause/resume and disableLocalSyncOnly
     connectionVaultSyncService.pauseForRotation();
